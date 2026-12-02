@@ -11,6 +11,7 @@ input ENUM_LOGICAL_INSTRUMENT InpLogicalInstrument = LOGICAL_WDO; // Ativo lógi
 input string InpBrokerSymbol = ""; // Símbolo do broker (vazio = gráfico)
 input string InpBackendUrl = "http://127.0.0.1:9000/v1/analyze"; // URL da API FastAPI
 input int InpPollingIntervalMinutes = 1; // Intervalo da análise (minutos)
+input int InpSnapshotWindowHours = 24; // Histórico M5 enviado (horas; 24 a 168)
 input int InpHttpTimeoutMs = 3000; // Timeout da API (ms)
 input double InpMaxLossPerTrade = 0.0; // Perda máxima por operação (moeda da conta)
 input string InpRiskRewardPreference = "1:2"; // RR geométrico (1:2 ou 1:3)
@@ -23,6 +24,14 @@ input int InpDeviationPoints = 10; // Desvio máximo (pontos MT5)
 input bool InpUseFixture = false; // Usar fixture (somente teste)
 input bool InpFixtureNoSignal = false; // Fixture retorna sem sinal
 input string InpLogFileName = "AssistedTradingEA.jsonl"; // Arquivo de auditoria
+
+bool ValidateSnapshotWindowHours(const int hours, string &error)
+  {
+   if(hours >= 24 && hours <= 168)
+      return true;
+   error = "Janela M5 deve ficar entre 24 e 168 horas";
+   return false;
+  }
 
 string LogicalSymbolName()
   {

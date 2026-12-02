@@ -7,10 +7,10 @@ Captura contexto de mercado local no MetaTrader 5 e o envia ao backend Python pa
 ## Requirements
 
 ### Requirement: EA coleta os dados locais definidos
-O EA SHALL coletar candles M5 de uma janela móvel de sete dias para o símbolo configurado e SHALL incluir dados de ticks e volume disponíveis no terminal, identificando campos indisponíveis sem inventar valores.
+O EA SHALL coletar candles M5 da janela móvel configurada pelo operador, com padrão de 24 horas e intervalo de 24 a 168 horas inteiras, para o símbolo configurado. SHALL incluir dados de ticks e volume disponíveis no terminal, identificando campos indisponíveis sem inventar valores.
 
 #### Scenario: Histórico completo disponível
-- **WHEN** o histórico do símbolo cobre os sete dias solicitados
+- **WHEN** o histórico do símbolo cobre a janela configurada
 - **THEN** a requisição contém candles M5, timestamps e os campos de tick/volume disponíveis, associados ao símbolo e período
 
 #### Scenario: Histórico insuficiente ou inconsistente

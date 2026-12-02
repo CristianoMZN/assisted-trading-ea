@@ -1,6 +1,7 @@
 """Run the local API or update instrument-specific macro research."""
 
 import argparse
+import json
 import sys
 import uvicorn
 
@@ -15,6 +16,26 @@ def main(argv: list[str] | None = None) -> int:
         parsed = parser.parse_args(args[1:])
         from backend.macro_refresh import run_refresh_macro
         return run_refresh_macro(parsed.instrument)
+    if args and args[0] == "generate-test-request":
+        from scripts.hopscotch_snapshot import MIN_WINDOW_MINUTES, WINDOW_MINUTES_HELP, make_snapshot
+
+        parser = argparse.ArgumentParser(prog="python -m backend generate-test-request")
+        parser.add_argument("--instrument", choices=("WIN", "WDO"), required=True)
+        parser.add_argument("--broker-symbol", required=True)
+        parser.add_argument("--bid", required=True, type=float)
+        parser.add_argument("--ask", required=True, type=float)
+        parser.add_argument("--window-minutes", type=int, default=MIN_WINDOW_MINUTES, help=WINDOW_MINUTES_HELP)
+        parser.add_argument("--entry-strictness", type=int, help="0 to 100; omit to use the backend default")
+        parsed = parser.parse_args(args[1:])
+        if parsed.bid <= 0 or parsed.ask < parsed.bid:
+            parser.error("require 0 < bid <= ask")
+        try:
+            payload = make_snapshot(parsed.instrument, parsed.broker_symbol, parsed.bid,
+                                    parsed.ask, parsed.window_minutes, entry_strictness=parsed.entry_strictness)
+        except ValueError as exc:
+            parser.error(str(exc))
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     if args:
         raise SystemExit(f"Unknown command: {args[0]}")
     uvicorn.run("backend.main:app", host=server_host(), port=server_port(), log_level=log_level())

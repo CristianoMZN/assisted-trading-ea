@@ -4,7 +4,7 @@ Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura da
 
 ## Objetivo do MVP
 
-- Capturar candles M5 do símbolo configurado, cobrindo os sete dias anteriores, além dos dados de ticks e volume disponíveis no terminal.
+- Capturar candles M5 do símbolo configurado, com janela padrão de 24 horas ajustável pelo operador, além dos dados de ticks e volume disponíveis no terminal.
 - Enviar os dados ao endpoint Python configurado pelo operador, sem chaves de provedores no terminal.
 - Apresentar separadamente a resposta do backend, incluindo direção (compra, venda ou sem sinal), cenário, horário, confiança e evidências/fontes retornadas.
 - Receber do backend a entrada a mercado, stop loss, take profit e relação risco-retorno geométrica de 1:2 ou 1:3. O EA envia a preferência selecionada; a quantidade de contratos fica ajustável pelo cliente e deve respeitar os limites do símbolo.
@@ -16,7 +16,7 @@ Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura da
 
 ```text
 MetaTrader 5 (EA/painel)
-  ├─ candles M5 dos últimos 7 dias e dados de ticks/volume disponíveis
+  ├─ candles M5 da janela configurada (24 horas por padrão) e dados de ticks/volume disponíveis
   ├─ polling HTTP POST configurável (1 a 5 minutos) → backend FastAPI local
   ├─ exibição da decisão e boleta editável (quantidade)
   └─ decisão válida com automação ligada e gráfico sem posição → ordem a mercado com SL/TP
@@ -25,7 +25,7 @@ MetaTrader 5 (EA/painel)
                               └─ OpenRouter com chave BYOK local
 ```
 
-O EA não calcula indicadores nem consulta provedores diretamente, e não envia dados por tick individual. O backend local calcula SMA5/SMA20/RSI14/ATR14, registra evidências e versões, e só aceita uma decisão estruturada após validação de risco. Se dados, provedor, armazenamento ou evidência não estiverem disponíveis, não produz compra/venda. O EA envia snapshots enquanto a automação estiver ligada e não houver posição aberta no símbolo. A disponibilidade de negócios/ticks e volume agressor depende do broker; campos indisponíveis são identificados como ausentes, nunca inventados.
+O EA não calcula indicadores nem consulta provedores diretamente, e não envia dados por tick individual. O backend local calcula os indicadores SMA5/SMA20/RSI14/ATR14 que o histórico permite, registra evidências e versões, e só aceita uma decisão estruturada após validação de risco. Indicadores sem candles suficientes ficam indisponíveis. Se dados, provedor, armazenamento ou evidência não estiverem disponíveis, não produz compra/venda. O EA envia snapshots enquanto a automação estiver ligada e não houver posição aberta no símbolo. A disponibilidade de negócios/ticks e volume agressor depende do broker; campos indisponíveis são identificados como ausentes, nunca inventados.
 
 ## Limites e salvaguardas do MVP
 
@@ -41,9 +41,9 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 
 ## Configuração inicial
 
-- Período de coleta: M5, janela móvel fixa de sete dias.
+- Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
-- Fontes de notícias são configuradas no backend por `NEWS_RSS_URLS`; mercado de previsão permanece como `not_relevant` sem integração configurada.
+- Fontes RSS de notícias são configuradas no backend por `NEWS_RSS_URLS`. O contrato v1.1 da API documenta evidências técnicas, RSS e pesquisa macroeconômica; não há integração de mercado de previsão no fluxo atual.
 - O backend escuta em `127.0.0.1:9000` por padrão. Endpoint e timeout HTTP são configuráveis no EA; intervalo de polling é configurável de 1 a 5 minutos.
 - Boleta: direção, quantidade ajustável, entrada a mercado, stop loss e take profit retornados pelo backend.
 - Limites: propriedades de volume/preço e tick do broker, stop máximo, perda e custo por operação e perda diária definidos pelo cliente.
@@ -57,12 +57,12 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 cp .env.example .env
 chmod 600 .env
-# Edite .env e configure os modelos dos agentes e OPENROUTER_API_KEY
+# Edite .env, configure AGENT_*_ENABLED, os modelos dos agentes e OPENROUTER_API_KEY
 .venv/bin/alembic upgrade head
 .venv/bin/python -m backend
 ```
 
-Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local um modelo para `OPENROUTER_MODEL_TECHNICAL_INTERPRETATION` e outro para `OPENROUTER_MODEL_DECISION`, além da chave OpenRouter; esse arquivo é ignorado pelo Git. `NEWS_RSS_URLS` aceita até cinco feeds HTTPS. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
+Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED`, `AGENT_NEWS_ANALYSIS_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, os modelos dos agentes e a chave OpenRouter; esse arquivo é ignorado pelo Git. `NEWS_RSS_URLS` aceita até cinco feeds HTTPS. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
 
 ## Instalar e importar no MetaTrader 5
 

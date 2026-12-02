@@ -10,6 +10,47 @@ CONTRACT_VERSION = "1.1"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 9000
 
+_AGENT_SETTINGS = {
+    "decision": "AGENT_DECISION_ENABLED",
+    "news_analysis": "AGENT_NEWS_ANALYSIS_ENABLED",
+    "technical_interpretation": "AGENT_TECHNICAL_INTERPRETATION_ENABLED",
+}
+_LEGACY_AGENT_SWITCHES = {
+    "decision": ("OPENROUTER_MODEL_DECISION",),
+    "news_analysis": ("OPENROUTER_MODEL_NEWS_ANALYSIS",),
+    "technical_interpretation": (
+        "TECHNICAL_INTERPRETATION",
+        "OPENROUTER_MODEL_TECHNICAL_INTERPRETATION",
+    ),
+}
+_BOOLEAN_VALUES = {
+    "true": True, "1": True, "yes": True, "on": True,
+    "false": False, "0": False, "no": False, "off": False,
+}
+
+
+def agent_enabled(agent: str) -> bool:
+    """Return whether an agent is enabled, accepting legacy boolean aliases."""
+    try:
+        setting_name = _AGENT_SETTINGS[agent]
+    except KeyError as exc:
+        raise ValueError(f"Unknown analysis agent: {agent}") from exc
+
+    configured = os.getenv(setting_name)
+    if configured is not None:
+        value = _BOOLEAN_VALUES.get(configured.strip().lower())
+        if value is None:
+            raise ValueError(f"{setting_name} must be a boolean value")
+        return value
+
+    # Older deployments used names that overlap with model IDs. Honor them only
+    # when their value is an unambiguous boolean; normal model IDs remain intact.
+    for legacy_name in _LEGACY_AGENT_SWITCHES[agent]:
+        legacy_value = os.getenv(legacy_name, "").strip().lower()
+        if legacy_value in _BOOLEAN_VALUES:
+            return _BOOLEAN_VALUES[legacy_value]
+    return True
+
 
 def server_host() -> str:
     return os.getenv("BACKEND_HOST", DEFAULT_HOST)
@@ -59,6 +100,18 @@ def market_snapshot_max_age_seconds() -> int:
     return seconds
 
 
+def decision_entry_strictness() -> int:
+    setting = "AGENT_DECISION_ENTRY_STRICTNESS"
+    message = f"{setting} must be an integer from 0 through 100"
+    try:
+        value = int(os.getenv(setting, "50"))
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    if not 0 <= value <= 100:
+        raise ValueError(message)
+    return value
+
+
 def openrouter_model(agent: str = "decision") -> str:
     """Return the configured OpenRouter model for an analysis agent.
 
@@ -74,8 +127,14 @@ def openrouter_model(agent: str = "decision") -> str:
     except KeyError as exc:
         raise ValueError(f"Unknown OpenRouter agent: {agent}") from exc
     configured = os.getenv(setting_name, "").strip()
+    if configured.lower() in _BOOLEAN_VALUES:
+        configured = ""
     if agent == "news_analysis" and not configured:
         configured = os.getenv("OPENROUTER_MODEL_TECHNICAL_INTERPRETATION", "").strip()
+        if configured.lower() in _BOOLEAN_VALUES:
+            configured = ""
+    if configured:
+        return configured
     return configured or os.getenv("OPENROUTER_MODEL", "").strip()
 
 

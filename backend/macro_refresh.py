@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from backend.config import agent_enabled
 from backend.database import get_session_factory
 from backend.macro_repository import MacroRepository
 from backend.news import RSSNewsAdapter
@@ -31,6 +32,8 @@ def _provider_key() -> str | None:
 async def refresh_macro(instrument: str) -> tuple[bool, str]:
     if instrument not in ("WIN", "WDO"):
         raise ValueError("instrument must be WIN or WDO")
+    if not agent_enabled("news_analysis"):
+        return True, f"instrument={instrument} state=disabled agent=news_analysis"
     as_of = datetime.now(timezone.utc)
     rss_evidence: list[dict] = []
     try:

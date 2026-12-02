@@ -1,7 +1,7 @@
 # multi-agent-market-analysis Specification
 
 ## Purpose
-Define a análise coordenada de contexto jornalístico e técnico e sua consolidação em uma decisão operacional validada antes de chegar ao EA.
+Define the conditional execution of news and technical subagents and the consolidation of their available outputs into an operational decision validated before reaching the EA.
 
 ## Requirements
 
@@ -19,6 +19,8 @@ A análise jornalística SHALL usar fontes configuradas e retornar evidências p
 ### Requirement: Análise técnica usa somente dados recebidos
 A análise técnica SHALL derivar indicadores e condições do snapshot recebido, identificar dados insuficientes e manter cálculos observáveis reproduzíveis fora da geração de texto do modelo.
 
+Com cinco a 19 candles M5 válidos, SHALL calcular somente os indicadores possíveis e identificar os demais como indisponíveis; a interpretação técnica e a decisão SHALL receber essa limitação e nenhuma decisão SHALL ser acionável. Com menos de cinco candles, SHALL retornar dados insuficientes sem chamar os modelos.
+
 #### Scenario: Snapshot contém dados suficientes
 - **WHEN** o snapshot contém candles e campos necessários para os indicadores configurados
 - **THEN** a análise técnica retorna valores, período utilizado e interpretação associada aos dados
@@ -31,6 +33,24 @@ A análise técnica SHALL derivar indicadores e condições do snapshot recebido
 A etapa de decisão SHALL usar a chave OpenRouter fornecida pelo próprio operador e um modelo configurado, produzindo apenas a decisão estruturada, confiança calibrada e justificativa curta a partir das evidências fornecidas.
 
 Os agentes de interpretação técnica e decisão SHALL aceitar configurações de modelo independentes. A interpretação técnica SHALL ser executada antes da decisão e fornecida como evidência contextual, sem substituir os indicadores ou as validações determinísticas.
+
+DECISION SHALL be the principal agent and SHALL receive the active subagent list and outputs from NEWS and technical interpretation. Each subagent SHALL be called only when its boolean configuration flag is enabled. DECISION SHALL review the available outputs against the original snapshot, deterministic indicators, and attributed evidence; an inactive subagent SHALL not be represented as having produced an analysis.
+
+NEWS SHALL run for the current analysis request when enabled. When NEWS is disabled, the backend SHALL skip RSS collection, web research, and any macro-cache prerequisite, then continue with the other enabled agents. When technical interpretation is disabled, DECISION SHALL receive the snapshot and deterministic indicators without a model interpretation.
+
+DECISION SHALL receive the effective entry strictness from the optional request preference `entry_strictness` (integer 0–100) or, when omitted, from `AGENT_DECISION_ENTRY_STRICTNESS` (default 50). The setting SHALL guide the evidence threshold for proposing an entry. Deterministic risk checks apply at every level.
+
+#### Scenario: NEWS is disabled
+- **WHEN** `AGENT_NEWS_ANALYSIS_ENABLED` is false for an analysis request
+- **THEN** the backend skips RSS and web research, does not require macro cache, and passes only the other enabled agent outputs to DECISION
+
+#### Scenario: Technical interpretation is disabled
+- **WHEN** `AGENT_TECHNICAL_INTERPRETATION_ENABLED` is false
+- **THEN** the backend skips that model call and DECISION receives the deterministic indicators without a technical model output
+
+#### Scenario: Decision reviews enabled subagents
+- **WHEN** one or both subagents are enabled and return valid structured output
+- **THEN** DECISION receives their outputs with the active-agent list and produces the final candidate for deterministic validation
 
 #### Scenario: Decisão recebida do modelo
 - **WHEN** o provedor retorna uma resposta que corresponde ao formato de decisão

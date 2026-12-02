@@ -36,6 +36,35 @@ class BackendContractTests(unittest.TestCase):
         validate_request(self.request)
         self.validate_response()
 
+    def test_window_accepts_24_hours_intermediate_duration_and_seven_days(self):
+        for start in ("2026-11-24T14:05:00Z", "2026-11-22T14:05:00Z", "2026-11-18T14:05:00Z"):
+            with self.subTest(start=start):
+                request = copy.deepcopy(self.request)
+                request["window"]["from"] = start
+                request["history_first_available_at"] = "2026-11-18T14:00:00Z"
+                validate_request(request)
+
+    def test_window_end_can_lag_capture_by_five_minutes(self):
+        request = copy.deepcopy(self.request)
+        request["window"]["from"] = "2026-11-24T14:00:00Z"
+        request["window"]["to"] = "2026-11-25T14:00:00Z"
+        validate_request(request)
+
+    def test_window_rejects_durations_just_outside_the_limits(self):
+        for start in ("2026-11-24T14:05:01Z", "2026-11-18T14:04:59Z"):
+            with self.subTest(start=start):
+                request = copy.deepcopy(self.request)
+                request["window"]["from"] = start
+                request["history_first_available_at"] = "2026-11-18T14:00:00Z"
+                with self.assertRaisesRegex(ContractError, "between 24 hours and 7 days"):
+                    validate_request(request)
+
+    def test_window_requires_m5(self):
+        request = copy.deepcopy(self.request)
+        request["timeframe"] = "M15"
+        with self.assertRaisesRegex(ContractError, "timeframe must be M5"):
+            validate_request(request)
+
     def test_request_requires_valid_risk_preferences(self):
         request = copy.deepcopy(self.request)
         request["preferences"]["max_loss_per_trade"] = 0
@@ -62,7 +91,7 @@ class BackendContractTests(unittest.TestCase):
 
     def test_history_must_reach_start_of_window(self):
         request = copy.deepcopy(self.request)
-        request["history_first_available_at"] = "2026-11-19T14:05:00Z"
+        request["history_first_available_at"] = "2026-11-25T14:05:00Z"
         with self.assertRaisesRegex(ContractError, "available history must reach"):
             validate_request(request)
 

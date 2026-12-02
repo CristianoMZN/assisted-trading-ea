@@ -19,32 +19,79 @@
     "take_profit": 5424.5,
     "risk_reward": "1:2",
     "scenario": "Exemplo contratual; não é recomendação de mercado.",
-    "confidence": "medium"
+    "confidence": "medium",
+    "estimated_loss": 2.5,
+    "net_expected_reward": 0.5
   },
   "sources": [
     {
       "type": "technical",
       "status": "valid",
-      "source": "backend-analysis",
+      "source": "backend-indicators",
       "observed_at": "2026-11-25T14:05:00Z",
       "valid_until": "2026-11-25T14:06:00Z",
-      "summary": "Exemplo contratual."
+      "summary": "Interpretação técnica ilustrativa.",
+      "data": {
+        "status": "ready",
+        "version": "technical-indicators-v2",
+        "missing": [],
+        "periods": {
+          "sma_fast": 5,
+          "sma_slow": 20,
+          "rsi": 14,
+          "atr": 14
+        },
+        "observations": 288,
+        "observed_at": "2026-11-25T14:00:00Z",
+        "values": {
+          "sma_5": 5422.0,
+          "sma_20": 5421.5,
+          "rsi_14": 60.0,
+          "atr_14": 1.0,
+          "last_close": 5422.5
+        },
+        "interpretation": {
+          "trend": "uptrend",
+          "momentum": "neutral"
+        },
+        "model_interpretation": {
+          "trend": "bullish",
+          "momentum": "positive",
+          "summary": "Indicadores mostram tendência de alta.",
+          "model_id": "example/technical-model"
+        }
+      }
     },
     {
       "type": "news",
-      "status": "valid",
-      "source": "backend-news-provider",
+      "status": "available",
+      "source": "example-feed.example",
       "observed_at": "2026-11-25T14:00:00Z",
       "valid_until": "2026-11-25T14:10:00Z",
-      "summary": "Exemplo contratual."
+      "summary": "Notícia de exemplo.",
+      "data": [
+        {
+          "title": "Notícia ilustrativa",
+          "summary": "Resumo ilustrativo da notícia.",
+          "published_at": "2026-11-25T13:55:00Z",
+          "source": "example-feed.example"
+        }
+      ]
     },
     {
-      "type": "prediction_market",
-      "status": "not_relevant",
-      "source": "Polymarket",
+      "type": "macroeconomic_news",
+      "status": "no_relevant_news",
+      "source": "openrouter-web-research",
       "observed_at": "2026-11-25T14:00:00Z",
       "valid_until": "2026-11-25T14:10:00Z",
-      "summary": "Nenhum mercado pertinente neste exemplo."
+      "summary": "Nenhuma notícia macroeconômica relevante encontrada.",
+      "data": {
+        "instrument": "WDO",
+        "items": [],
+        "completed_at": "2026-11-25T14:00:00Z",
+        "model_id": "example/news-model",
+        "prompt_version": "macroeconomic-news-v7"
+      }
     }
   ]
 }

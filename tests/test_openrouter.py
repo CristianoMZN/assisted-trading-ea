@@ -4,7 +4,7 @@ import unittest
 
 import httpx
 
-from backend.openrouter import OpenRouterClient, OpenRouterError, validate_candidate, validate_news_analysis
+from backend.openrouter import OpenRouterClient, OpenRouterError, validate_candidate, validate_news_analysis, validate_technical_interpretation
 
 
 def candidate(action="BUY"):
@@ -100,8 +100,66 @@ class OpenRouterClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v2")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v4")
         self.assertIn("at most 240 characters", load_prompt("decision"))
+        self.assertIn("`entry_strictness`", load_prompt("decision"))
+
+    def test_technical_summary_diagnostic_does_not_expose_model_text(self):
+        base = {"trend": "sideways", "momentum": "mixed", "summary": "Resumo curto."}
+        for summary, diagnostic in (
+            (None, "must be a string"),
+            ("   ", "must be non-empty"),
+            ("private " + "x" * 241, "exceeds 240 characters"),
+        ):
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenRouterError) as caught:
+                validate_technical_interpretation({**base, "summary": summary})
+            self.assertIn(diagnostic, caught.exception.message)
+            self.assertNotIn("private", caught.exception.message)
+
+    def test_technical_interpretation_retries_one_invalid_summary(self):
+        from backend.prompts import PROMPT_VERSIONS, load_prompt
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v2")
+        self.assertIn("no máximo 180 caracteres", load_prompt("technical_interpretation"))
+        prompts = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            prompts.append(body["messages"][0]["content"])
+            summary = "x" * 241 if len(prompts) == 1 else "Viés indefinido; sinais técnicos mistos."
+            return provider_response({"trend": "unclear", "momentum": "mixed", "summary": summary})
+
+        client = OpenRouterClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
+        result = self.run_async(client.interpret_technical({"snapshot": {"candles": []}}))
+        self.assertEqual(result["summary"], "Viés indefinido; sinais técnicos mistos.")
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("exceeds 240 characters", prompts[1])
+
+    def test_technical_interpretation_stops_after_two_invalid_summaries(self):
+        calls = []
+
+        def respond(_request):
+            calls.append(1)
+            return provider_response({"trend": "unclear", "momentum": "mixed", "summary": "private " + "x" * 241})
+
+        client = OpenRouterClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
+        with self.assertRaises(OpenRouterError) as caught:
+            self.run_async(client.interpret_technical({"snapshot": {"candles": []}}))
+        self.assertEqual(caught.exception.code, "invalid_model_output")
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("private", caught.exception.message)
+
+    def test_technical_interpretation_does_not_retry_provider_failure(self):
+        calls = []
+
+        def timeout(_request):
+            calls.append(1)
+            raise httpx.ReadTimeout("provider timeout")
+
+        client = OpenRouterClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(timeout))
+        with self.assertRaises(OpenRouterError) as caught:
+            self.run_async(client.interpret_technical({"snapshot": {"candles": []}}))
+        self.assertEqual(caught.exception.code, "provider_timeout")
+        self.assertEqual(len(calls), 1)
 
     def test_news_request_requires_schema_capable_provider(self):
         def respond(request):

@@ -35,6 +35,7 @@ Copie `.env.example` para `.env` e informe nele `OPENROUTER_MODEL_NEWS_ANALYSIS`
 | `InpBrokerSymbol` | Símbolo exato do broker, como `WDOZ26` | Pode ficar vazio para usar o símbolo do gráfico atual. |
 | `InpBackendUrl` | `http://127.0.0.1:9000/v1/analyze` | Use o endereço local do serviço; não um URL de teste como webhook.site. |
 | `InpPollingIntervalMinutes` | 1 a 5 | Intervalo entre snapshots/análises, em minutos. |
+| `InpSnapshotWindowHours` | 24 a 168; padrão 24 | Duração em horas inteiras da janela de candles M5. Fins de semana e fechamentos podem reduzir a quantidade de candles recebidos. |
 | `InpHttpTimeoutMs` | 250 a 30000 | Tempo máximo de espera pela resposta, em milissegundos. |
 | `InpMaxLossPerTrade` | Perda máxima tolerada por operação | Moeda da conta; inclui o custo de ida e volta configurado. Zero bloqueia a automação. |
 | `InpRiskRewardPreference` | `1:2` ou `1:3` | Razão geométrica entre distância até o stop e até o alvo. |
@@ -61,7 +62,7 @@ No terminal, abra **Ferramentas → Opções → Expert Advisors** e adicione o 
 
 O EA começa com automação desligada. O painel separa **Mercado e estado**, **Recomendação e risco** e **Ações**. Ajuste quantidade, intervalo e limites de risco nos campos da boleta.
 
-Com a automação desligada, clique **ANALISAR AGORA** para enviar um snapshot M5 de sete dias ao backend. A análise manual exibe processamento, decisão, níveis, confiança e validade, sem enviar ordem. Confira a recomendação e clique **APLICAR RECOMENDAÇÃO** para solicitar a execução. O botão só fica habilitado para uma recomendação acionável e vigente, sem posição/ordem aberta, execução pendente ou bloqueio ativo.
+Com a automação desligada, clique **ANALISAR AGORA** para enviar ao backend os candles M5 da janela configurada (24 horas por padrão). A análise manual exibe processamento, decisão, níveis, confiança e validade, sem enviar ordem. Confira a recomendação e clique **APLICAR RECOMENDAÇÃO** para solicitar a execução. O botão só fica habilitado para uma recomendação acionável e vigente, sem posição/ordem aberta, execução pendente ou bloqueio ativo.
 
 O EA revalida validade e símbolo e repete as verificações de exposição, volume, preço, stop, relação risco-retorno, perda máxima, permissão de negociação, distância mínima do broker e custos antes de enviar. Se uma condição falhar, a boleta mostra o motivo e nenhuma ordem é enviada. `no_signal`, erro HTTP, resposta inválida ou expirada não podem ser aplicados. Uma análise nova substitui a anterior; alterar volume ou parâmetros de risco também invalida a recomendação atual e exige nova análise.
 

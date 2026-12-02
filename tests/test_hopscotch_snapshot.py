@@ -23,7 +23,22 @@ class HopscotchSnapshotTests(unittest.TestCase):
                 validate_request(body)
                 sent = datetime.fromisoformat(body["sent_at"].replace("Z", "+00:00"))
                 self.assertLess((datetime.now(timezone.utc) - sent).total_seconds(), 2)
-                self.assertEqual(len(body["candles"]), 20)
+                self.assertEqual(len(body["candles"]), 288)
+                self.assertEqual(body["window"]["to"], body["sent_at"])
+
+    def test_window_minutes_can_reach_seven_days_in_five_minute_steps(self):
+        for minutes, count in ((1440, 288), (1445, 289), (10080, 2016)):
+            with self.subTest(minutes=minutes):
+                body = make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5, minutes)
+                validate_request(body)
+                self.assertEqual(body["timeframe"], "M5")
+                self.assertEqual(len(body["candles"]), count)
+
+    def test_window_minutes_rejects_out_of_range_or_off_step_values(self):
+        for minutes in (1435, 1441, 10085):
+            with self.subTest(minutes=minutes):
+                with self.assertRaisesRegex(ValueError, "between 24 hours and 7 days"):
+                    make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5, minutes)
 
     def test_generated_post_keeps_contract_11_for_both_instruments(self):
         engine = create_engine("sqlite://")

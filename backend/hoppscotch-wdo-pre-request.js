@@ -2,6 +2,7 @@
 // The raw JSON request body must contain only: <<freshMarketSnapshot>>
 // Edit these inputs before pressing Send. A new snapshot is generated on every Send.
 const input = {
+  windowMinutes: 24 * 60, // 24 horas; use 7 * 24 * 60 para 7 dias
   brokerSymbol: "WDOZ26",
   bid: 5422.0,
   ask: 5422.5,
@@ -12,12 +13,23 @@ const input = {
   stopsLevelPoints: 0,
   digits: 1,
   riskReward: "1:2",
+  entryStrictness: null, // null usa o padrão do backend; informe um inteiro de 0 a 100
   maxStopPoints: 100.0,
   maxLossPerTrade: 200.0,
   roundTripCostPerContract: 1.5,
   dailyLossLimit: 500.0,
   contracts: 1.0,
 };
+
+if (!Number.isInteger(input.windowMinutes) || input.windowMinutes < 24 * 60 ||
+    input.windowMinutes > 7 * 24 * 60 || input.windowMinutes % 5 !== 0) {
+  throw new Error("A janela M5 deve ficar entre 24 horas e 7 dias, em passos de 5 minutos");
+}
+
+if (input.entryStrictness !== null &&
+    (!Number.isInteger(input.entryStrictness) || input.entryStrictness < 0 || input.entryStrictness > 100)) {
+  throw new Error("O rigor de entrada deve ser um inteiro de 0 a 100");
+}
 
 if (!(typeof input.brokerSymbol === "string" && input.brokerSymbol.length > 0 &&
       [input.bid, input.ask, input.tickSize, input.point, input.tickValueLoss,
@@ -38,6 +50,7 @@ const iso = (milliseconds) => new Date(milliseconds).toISOString();
 const minute = 60_000;
 const tick = input.tickSize;
 const base = Math.round(input.ask / tick) * tick;
+const candleCount = input.windowMinutes / 5;
 const requestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
   ? crypto.randomUUID()
   : "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (digit) => {
@@ -45,10 +58,10 @@ const requestId = typeof crypto !== "undefined" && typeof crypto.randomUUID === 
       return (digit === "x" ? value : (value & 3) | 8).toString(16);
     });
 
-const candles = Array.from({ length: 20 }, (_, index) => {
-  const close = base + (index - 19) * tick;
+const candles = Array.from({ length: candleCount }, (_, index) => {
+  const close = base + (index - candleCount + 1) * tick;
   return {
-    timestamp: iso(now.getTime() - (20 - index) * 5 * minute),
+    timestamp: iso(now.getTime() - (candleCount - index) * 5 * minute),
     open: close - tick,
     high: close + tick,
     low: close - 2 * tick,
@@ -76,11 +89,11 @@ const snapshot = {
   },
   timeframe: "M5",
   window: {
-    from: iso(now.getTime() - 7 * 24 * 60 * minute),
+    from: iso(now.getTime() - input.windowMinutes * minute),
     to: now.toISOString(),
   },
   server_utc_offset_seconds: -10800,
-  history_first_available_at: iso(now.getTime() - 7 * 24 * 60 * minute - 5 * minute),
+  history_first_available_at: iso(now.getTime() - (input.windowMinutes + 5) * minute),
   current_quote: {
     timestamp: now.toISOString(),
     bid: input.bid,
@@ -100,6 +113,7 @@ const snapshot = {
   candles,
   unavailable_fields: ["real_volume", "buy_volume", "sell_volume"],
   preferences: {
+    ...(input.entryStrictness === null ? {} : { entry_strictness: input.entryStrictness }),
     risk_reward: input.riskReward,
     max_stop_points: input.maxStopPoints,
     max_loss_per_trade: input.maxLossPerTrade,

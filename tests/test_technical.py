@@ -28,14 +28,24 @@ class TechnicalAnalysisTests(unittest.TestCase):
         second = calculate_indicators(snapshot)
         self.assertEqual(first, second)
         self.assertEqual(first["status"], "ready")
-        self.assertEqual(first["version"], "technical-indicators-v1")
+        self.assertEqual(first["version"], "technical-indicators-v2")
         self.assertEqual(first["periods"], {"sma_fast": 5, "sma_slow": 20, "rsi": 14, "atr": 14})
         self.assertEqual(first["interpretation"]["trend"], "uptrend")
 
     def test_insufficient_candles_are_reported_without_inference(self):
-        result = calculate_indicators({"candles": candles(10)})
+        result = calculate_indicators({"candles": candles(4)})
         self.assertEqual(result["status"], "insufficient")
-        self.assertIn("at_least_20_candles", result["missing"])
+        self.assertIn("at_least_5_candles", result["missing"])
+
+    def test_one_hour_of_m5_candles_provides_partial_indicators(self):
+        result = calculate_indicators({"candles": candles(12)})
+        self.assertEqual(result["status"], "partial")
+        self.assertIsNotNone(result["values"]["sma_5"])
+        self.assertIsNone(result["values"]["sma_20"])
+        self.assertIsNone(result["values"]["rsi_14"])
+        self.assertIsNone(result["values"]["atr_14"])
+        self.assertEqual(result["missing"], ["sma_20", "rsi_14", "atr_14"])
+        self.assertEqual(result["interpretation"], {"trend": "unclear", "momentum": "unclear"})
 
     def test_missing_ohlc_field_is_reported(self):
         result = calculate_indicators({"candles": candles(missing_close_at=3)})
@@ -47,7 +57,7 @@ class TechnicalAnalysisTests(unittest.TestCase):
         self.assertIn(PROMPT_VERSIONS["decision"], load_prompt("decision"))
         self.assertIn(PROMPT_VERSIONS["technical_interpretation"], load_prompt("technical_interpretation"))
         self.assertEqual(len(version_records()), 4)
-        self.assertIn({"component": "technical_indicators", "version": "technical-indicators-v1"}, version_records())
+        self.assertIn({"component": "technical_indicators", "version": "technical-indicators-v2"}, version_records())
 
 
 if __name__ == "__main__":

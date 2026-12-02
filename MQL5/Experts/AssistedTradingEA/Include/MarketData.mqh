@@ -37,16 +37,19 @@ string NewRequestId()
                        (ushort)(c & 0x0FFF), (ushort)(d & 0x3FFF), e, (ushort)MathRand());
   }
 
-bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const double contracts,
+bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const int window_hours,
+                         const double contracts,
                          const string risk_reward_preference, const double max_stop_points,
                          const double max_loss_per_trade, const double round_trip_cost,
                          const double daily_loss_limit,
                          string &request_id, string &body, string &error)
   {
    error = "";
+   if(!ValidateSnapshotWindowHours(window_hours, error))
+      return false;
    request_id = NewRequestId();
    datetime to_time = TimeGMT();
-   datetime from_time = to_time - 7 * 24 * 60 * 60;
+   datetime from_time = to_time - window_hours * 60 * 60;
    int server_utc_offset = (int)(TimeTradeServer() - TimeGMT());
    datetime from_server_time = from_time + server_utc_offset;
    datetime to_server_time = to_time + server_utc_offset;
@@ -64,7 +67,7 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
    if(!SeriesInfoInteger(symbol, PERIOD_M5, SERIES_FIRSTDATE, first_history_time) ||
       first_history_time == 0 || first_history_time > (long)from_server_time)
      {
-      error = "Histórico M5 não cobre o início da janela móvel de sete dias";
+      error = "Histórico M5 não cobre o início da janela configurada";
       return false;
      }
 
@@ -189,7 +192,7 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
      }
    if(written == 0)
      {
-      error = "Nenhum candle M5 válido dentro da janela de sete dias";
+      error = "Nenhum candle M5 válido dentro da janela configurada";
       return false;
      }
 

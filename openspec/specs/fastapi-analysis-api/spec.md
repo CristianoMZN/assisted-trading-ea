@@ -10,10 +10,12 @@ O serviço SHALL expor uma rota de health que informe se a API está operacional
 
 #### Scenario: Serviço operacional
 - **WHEN** o EA ou operador consulta a rota de health
-- **THEN** a resposta indica estado operacional e versão do serviço
+- **THEN** a resposta indica estado operacional, versão do serviço e flags ativos dos agentes
 
 ### Requirement: API valida e analisa snapshots do EA
 A rota de análise SHALL aceitar apenas snapshots compatíveis com a versão do contrato, validar campos obrigatórios e retornar uma resposta versionada com decisão, evidências e parâmetros da boleta quando aplicável.
+
+A duração da janela M5 SHALL ser configurável entre 24 horas e 7 dias, inclusive. O fim da janela SHALL ser anterior ou igual a `sent_at`, com atraso máximo de cinco minutos.
 
 #### Scenario: Snapshot válido
 - **WHEN** a requisição contém snapshot e preferências válidos para a versão declarada
@@ -22,6 +24,13 @@ A rota de análise SHALL aceitar apenas snapshots compatíveis com a versão do 
 #### Scenario: Snapshot inválido ou versão incompatível
 - **WHEN** faltam campos obrigatórios ou a versão não é suportada
 - **THEN** a API retorna erro estruturado e não produz recomendação acionável
+
+### Requirement: O snapshot de teste usa a rota de análise oficial
+O backend SHALL oferecer uma ferramenta de linha de comando que gere um `market_snapshot` sintético atualizado conforme o contrato. O operador SHALL enviar esse JSON a `POST /v1/analyze`, a única rota de análise, que executará o fluxo determinado pela configuração normal dos agentes.
+
+#### Scenario: Snapshot sintético enviado pelo Hoppscotch
+- **WHEN** o operador gera um snapshot válido e o envia para `POST /v1/analyze`
+- **THEN** a API processa a requisição pelo fluxo normal e correlaciona a resposta pelo `request_id`
 
 ### Requirement: Resposta sem operação explica a decisão
 Uma resposta `no_signal` SHALL incluir código de motivo estável e explicação curta voltada à operação, sem expor raciocínio privado do modelo.

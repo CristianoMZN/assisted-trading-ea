@@ -312,7 +312,8 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
   {
    string display_status = status;
    ObjectSetString(0, PANEL_PREFIX + "SYMBOL", OBJPROP_TEXT,
-                   "Ativo: " + LogicalSymbolName() + " → " + symbol + " · M5 · janela 7 dias");
+                   "Ativo: " + LogicalSymbolName() + " → " + symbol + " · M5 · janela " +
+                   IntegerToString(InpSnapshotWindowHours) + "h");
    ObjectSetString(0, PANEL_PREFIX + "STATUS", OBJPROP_TEXT, "Estado: " + status);
    string decision = "Decisão: sem sinal";
    string levels = "Entrada: —  |  Stop Loss: —  |  Take Profit: —";

@@ -1,0 +1,10 @@
+{
+  "status": "ok",
+  "service_version": "0.1.0",
+  "contract_version": "1.1",
+  "agents": {
+    "decision": true,
+    "news_analysis": true,
+    "technical_interpretation": true
+  }
+}

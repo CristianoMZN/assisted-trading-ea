@@ -261,14 +261,29 @@ class OpenRouterClient:
         )
 
     async def interpret_technical(self, context: dict) -> dict:
-        return await self._complete(
-            context,
-            agent="technical_interpretation",
-            model=self.technical_model,
-            schema=TECHNICAL_INTERPRETATION_SCHEMA,
-            prompt=load_prompt("technical_interpretation"),
-            schema_name="technical_interpretation",
-        )
+        prompt = load_prompt("technical_interpretation")
+
+        async def complete_with_prompt(instructions: str) -> dict:
+            return await self._complete(
+                context,
+                agent="technical_interpretation",
+                model=self.technical_model,
+                schema=TECHNICAL_INTERPRETATION_SCHEMA,
+                prompt=instructions,
+                schema_name="technical_interpretation",
+            )
+
+        try:
+            return await complete_with_prompt(prompt)
+        except OpenRouterError as exc:
+            if exc.code != "invalid_model_output":
+                raise
+            corrected_prompt = (
+                prompt + "\n\nA resposta anterior foi rejeitada por formato: " + exc.message +
+                " Retorne novamente apenas o JSON exigido. O campo summary deve ser "
+                "uma frase em português com 1 a 180 caracteres."
+            )
+            return await complete_with_prompt(corrected_prompt)
 
     async def decide(self, context: dict) -> dict:
         return await self._complete(
@@ -288,8 +303,13 @@ def validate_technical_interpretation(value: Any) -> dict:
         raise OpenRouterError("invalid_model_output", "Technical interpretation contains an unsupported trend.", retryable=False)
     if value.get("momentum") not in ("positive", "negative", "mixed", "unclear"):
         raise OpenRouterError("invalid_model_output", "Technical interpretation contains unsupported momentum.", retryable=False)
-    if not isinstance(value.get("summary"), str) or not value["summary"].strip() or len(value["summary"]) > 240:
-        raise OpenRouterError("invalid_model_output", "Technical interpretation summary is missing or too long.", retryable=False)
+    summary = value.get("summary")
+    if not isinstance(summary, str):
+        raise OpenRouterError("invalid_model_output", "Technical interpretation summary must be a string.", retryable=False)
+    if not summary.strip():
+        raise OpenRouterError("invalid_model_output", "Technical interpretation summary must be non-empty.", retryable=False)
+    if len(summary) > 240:
+        raise OpenRouterError("invalid_model_output", "Technical interpretation summary exceeds 240 characters.", retryable=False)
     return value
 
 

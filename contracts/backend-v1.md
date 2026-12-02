@@ -1,40 +1,181 @@
 # Contrato EA ↔ backend Python, versão 1
 
-O EA faz `POST` periódico para `POST /v1/analyze` no backend Python/FastAPI configurado pelo cliente, com intervalo selecionável de 1 a 5 minutos. Não faz polling quando já existe posição aberta no símbolo. O backend valida a requisição, calcula indicadores, lê o contexto macro previamente salvo para o mesmo instrumento, consulta os modelos técnico e de decisão e aplica validações determinísticas de risco. A requisição não coleta RSS nem pesquisa a web. Mensagens usam UTF-8 e timestamps ISO 8601 em UTC. Versão desconhecida, corpo inválido ou resposta vencida sempre resulta em sem sinal.
+O EA faz `POST` periódico para `POST /v1/analyze` no backend Python/FastAPI configurado pelo cliente, com intervalo selecionável de 1 a 5 minutos. Não faz polling quando já existe posição aberta no símbolo. O backend valida a requisição e calcula indicadores reproduzíveis. Conforme os flags do processo, executa os subagentes NEWS e interpretação técnica, aguarda seus resultados e os envia ao agente DECISION para revisão e decisão final. Aplica validações determinísticas de risco antes de responder. Se NEWS estiver desativado, a rota não coleta RSS, não pesquisa a web e não exige cache macro. Mensagens usam UTF-8 e timestamps ISO 8601 com fuso horário. Versão incompatível retorna erro HTTP, corpo inválido retorna erro HTTP e snapshot vencido retorna `no_signal` sem decisão acionável.
+
+## Superfície HTTP
+
+A aplicação expõe exatamente duas rotas: `GET /health` e `POST /v1/analyze`. As rotas automáticas de documentação do FastAPI (`/docs`, `/redoc` e `/openapi.json`) estão desativadas. Não adicionar rotas alternativas de análise, administração ou teste; geradores e ferramentas de teste devem usar o mesmo `POST /v1/analyze` que o EA.
+
+### `GET /health`
+
+Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os três flags efetivos dos agentes:
+
+```json
+{
+  "status": "ok",
+  "service_version": "0.1.0",
+  "contract_version": "1.1",
+  "agents": {
+    "decision": true,
+    "news_analysis": true,
+    "technical_interpretation": true
+  }
+}
+```
+
+Os valores booleanos variam conforme a configuração do processo. O exemplo também está em [`contracts/examples/health.json`](examples/health.json).
+
+Um valor inválido em `AGENT_DECISION_ENABLED`, `AGENT_NEWS_ANALYSIS_ENABLED` ou `AGENT_TECHNICAL_INTERPRETATION_ENABLED` pode causar erro HTTP 500 não estruturado durante a leitura do health check; use somente valores booleanos aceitos, conforme `backend/config.py`.
+
+Para testar pelo Hoppscotch, gere um snapshot sintético atualizado com `.venv/bin/python -m backend generate-test-request ...` e envie-o para o mesmo `POST /v1/analyze` usado pelo EA. Assim, o teste exercita o contrato e o fluxo de análise configurado na rota real.
 
 ## Requisição `market_snapshot`
 
-- `schema_version`: exatamente `1.1`.
-- `message_type`: `market_snapshot`.
-- `request_id`: UUID para correlacionar resposta e log.
-- `sent_at`: instante UTC da captura.
-- `instrument`: `logical_symbol` (`WIN` ou `WDO`) e `broker_symbol` configurado.
-- `symbol_properties`: `point`, `tick_size`, `tick_value_loss`, `tick_value_profit`, `stops_level_points` e `digits` obtidos do broker no momento da captura. Tick values estão na moeda da conta para um contrato por tick; valores ausentes/inválidos impedem recomendação acionável.
-- `timeframe`: `M5`.
-- `window`: `from` e `to` em UTC cobrindo a janela móvel de sete dias.
-- `server_utc_offset_seconds`: diferença usada pelo EA para converter timestamps das barras do horário do servidor para UTC no momento da captura.
-- `history_first_available_at`: primeiro horário local de histórico M5 disponível após sincronização; precisa ser anterior ou igual ao início da janela solicitada.
-- `current_quote`: bid/ask/last, volume, flags e timestamp do último tick disponível; o backend pode usar a cotação para avaliar entrada a mercado.
-- `tick_flow`: volume agregado de negócios com flags de compra/venda durante o intervalo desde o polling anterior. `classification_available` indica se o broker classificou negócios por lado; quando não, volumes ficam `null` e não podem ser tratados como zero.
-- `candles`: candles M5 disponíveis dentro da janela, ordenados do mais antigo ao mais recente. Cada candle leva `timestamp`, OHLC, `tick_volume`, `real_volume`, `buy_volume` e `sell_volume`; volume real/agressor pode ser `null` quando o broker não o fornece.
-- `unavailable_fields`: nomes dos campos de mercado que a instância não forneceu. Ausência não pode ser convertida em zero nem inferida.
-- `preferences`: `risk_reward` (`1:2` ou `1:3`), `max_stop_points`, `max_loss_per_trade`, `round_trip_cost_per_contract`, `daily_loss_limit` e `contracts`; números finitos não negativos, com stop máximo, contratos e perdas máximas maiores que zero. Valores monetários usam a moeda da conta. `contracts` é a quantidade escolhida no EA e não concede ao backend autoridade para enviar ordens.
+O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada de string JSON quando um cliente envia o objeto JSON serializado como texto. O validador exige os campos abaixo; propriedades extras atualmente são ignoradas, mas clientes devem enviar apenas o contrato documentado.
 
-O período de sete dias é de calendário. Fechamentos de mercado e fins de semana podem reduzir a quantidade de candles; cada candle enviado deve ser válido e temporalmente dentro da janela.
+| Campo | Tipo | Obrigatório | Validação e significado |
+| --- | --- | --- | --- |
+| `schema_version` | string | sim | Exatamente `1.1`. Versão diferente retorna HTTP 400. |
+| `message_type` | string | sim | Exatamente `market_snapshot`. |
+| `request_id` | string UUID | sim | UUID válido. É devolvido na resposta para correlação. |
+| `sent_at` | timestamp ISO 8601 | sim | Deve conter fuso horário. Representa o instante da captura; timestamps são normalizados para UTC para comparação. |
+| `instrument` | objeto | sim | Identifica o ativo lógico e o símbolo do broker. |
+| `symbol_properties` | objeto | sim | Especificações do símbolo do broker no momento da captura. |
+| `timeframe` | string | sim | Exatamente `M5`. |
+| `window` | objeto | sim | Janela solicitada, com `from` e `to`. Duração de 24 horas a 7 dias, inclusive; `to` deve ser igual ou anterior a `sent_at`, com no máximo 5 minutos de diferença. |
+| `server_utc_offset_seconds` | inteiro | sim | Deslocamento do horário do servidor em segundos usado na conversão das barras para UTC. |
+| `history_first_available_at` | timestamp ISO 8601 | sim | Primeiro histórico M5 disponível. Deve ser igual ou anterior a `window.from`. |
+| `current_quote` | objeto | sim | Último tick conhecido. A cotação deve ter no máximo 5 minutos de diferença para `sent_at`; o limite de idade configurado do snapshot também se aplica no processamento. |
+| `tick_flow` | objeto | sim | Volume agregado no intervalo anterior, de 1 a 5 minutos, terminando exatamente em `sent_at`. |
+| `candles` | array de objetos | sim | Não vazio, cronológico sem timestamps repetidos, dentro da janela e com OHLC coerente. Cada barra é M5. |
+| `unavailable_fields` | array de strings | sim | Campos de mercado indisponíveis no broker/terminal. A lista pode ser vazia. Ausência não deve ser codificada como zero. |
+| `preferences` | objeto | sim | Parâmetros de análise e limites usados para validar uma eventual decisão. Valores monetários estão na moeda da conta. |
+
+### Campos aninhados da requisição
+
+| Objeto e campo | Tipo e regra |
+| --- | --- |
+| `instrument.logical_symbol` | string `WIN` ou `WDO`. |
+| `instrument.broker_symbol` | string não vazia, por exemplo `WDOZ26`; deve corresponder ao símbolo usado pelo terminal. |
+| `symbol_properties.point` | número finito positivo: unidade de ponto do símbolo. |
+| `symbol_properties.tick_size` | número finito positivo: variação mínima negociável de preço. Preços de entrada, stop e alvo devem respeitá-la. |
+| `symbol_properties.tick_value_loss` | número finito positivo: valor monetário de um tick por contrato em caso de perda. |
+| `symbol_properties.tick_value_profit` | número finito positivo: valor monetário de um tick por contrato em caso de ganho. |
+| `symbol_properties.stops_level_points` | inteiro não negativo: distância mínima do broker para stop/alvo, expressa em pontos. |
+| `symbol_properties.digits` | inteiro de 0 a 12: casas decimais do preço do símbolo. |
+| `window.from`, `window.to` | timestamps ISO 8601 com fuso horário. A janela é inclusiva para a validação dos timestamps dos candles. |
+| `current_quote.timestamp` | timestamp ISO 8601; deve ser igual ou anterior a `sent_at`, com diferença máxima de 5 minutos. |
+| `current_quote.bid`, `ask`, `last` | números finitos; `bid >= 0`, `ask >= bid` e `last >= 0`. BUY usa `ask` para conferir o preço de referência e SELL usa `bid`. |
+| `current_quote.volume` | inteiro não negativo. |
+| `current_quote.volume_real` | número não negativo ou `null` quando indisponível. |
+| `current_quote.flags` | inteiro com flags de tick fornecidas pelo terminal. |
+| `tick_flow.from`, `tick_flow.to` | timestamps ISO 8601. `to` precisa ser exatamente igual a `sent_at`; o intervalo precisa cobrir de 60 a 300 segundos. |
+| `tick_flow.classification_available` | booleano. Indica se o broker classificou o fluxo por lado. |
+| `tick_flow.buy_volume`, `sell_volume` | Com classificação disponível: números não negativos. Sem classificação: ambos devem ser `null`, nunca zero por convenção. |
+| `candles[].timestamp` | timestamp ISO 8601 dentro de `window.from` e `window.to`; deve aumentar estritamente ao longo do array. |
+| `candles[].open`, `high`, `low`, `close` | números finitos com `low <= min(open, close) <= max(open, close) <= high`. |
+| `candles[].tick_volume`, `real_volume`, `buy_volume`, `sell_volume` | inteiro não negativo ou `null` se não fornecido pelo broker. |
+| `preferences.risk_reward` | enum string `1:2` ou `1:3`. |
+| `preferences.max_stop_points` | número finito maior que zero. |
+| `preferences.max_loss_per_trade` | número finito maior que zero, na moeda da conta. |
+| `preferences.round_trip_cost_per_contract` | número finito não negativo, na moeda da conta por contrato, ida e volta. |
+| `preferences.daily_loss_limit` | número finito maior que zero, na moeda da conta. O backend recebe esse valor para contexto/auditoria; o bloqueio diário é aplicado pelo EA. |
+| `preferences.contracts` | número finito maior que zero. Quantidade para estimativas; não autoriza o backend a enviar ordens. |
+| `preferences.entry_strictness` | inteiro opcional de 0 a 100, inclusive. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` do backend, cujo padrão é 50. Valores presentes inválidos, inclusive `null`, retornam HTTP 422 `invalid_request`. |
+
+O rigor de entrada orienta o DECISION. Em 0, um gatilho M5 concreto pode bastar. Em 50, o agente busca confirmação no contexto. Em 100, exige evidências fortes e convergentes. Qualquer valor permite `NO_SIGNAL` e todas as propostas passam pelas mesmas validações de risco. O valor efetivo aparece no log do backend quando o DECISION é chamado.
+
+### Idade e quantidade de candles
+
+Além das relações temporais acima, o backend calcula um prazo de validade a partir do menor entre `sent_at` e `current_quote.timestamp`, acrescido de `MARKET_SNAPSHOT_MAX_AGE_SECONDS` (padrão de 30 segundos; configurável de 1 a 300). Se o prazo já tiver vencido quando a análise começa ou terminar, a resposta é `no_signal` com `stale_market_snapshot`.
+
+O contrato estrutural aceita um array não vazio, mas a análise exige pelo menos 5 candles OHLC válidos. Com menos de 5, retorna `insufficient_market_data`. De 5 a 19 candles, os indicadores disponíveis são calculados parcialmente e uma proposta do modelo não pode virar resposta acionável. A partir de 20 candles ficam disponíveis SMA5, SMA20, RSI14 e ATR14. Fins de semana e fechamentos de mercado podem reduzir o número de candles; não invente barras para preencher lacunas.
+
+O arquivo examples/request-valid.json ilustra o formato estrutural, mas contém apenas um candle para manter a fixture curta; se enviado ao endpoint, produz HTTP 200 no_signal com insufficient_market_data. Para uma análise de teste com indicadores completos, gere um snapshot novo pelo comando descrito em backend/README.md.
 
 ## Resposta `analysis_response`
 
-- `schema_version`: exatamente `1.1`; `message_type`: `analysis_response`; `request_id`: igual ao pedido.
-- `created_at` e `expires_at`: timestamps UTC definidos ao concluir a análise; a resposta só é acionável enquanto `now < expires_at`. O prazo acionável não ultrapassa a validade do snapshot, da cotação, do contexto macro ou a janela de um minuto da resposta.
-- `instrument`: deve corresponder ao pedido.
-- `status`: `actionable` ou `no_signal`; indisponibilidade operacional é devolvida como envelope HTTP `error` (por exemplo, HTTP 503), não como decisão.
-- `decision`: objeto para `actionable`, `null` para `no_signal`. Deve conter `direction` (`BUY`/`SELL`), `entry_type` (`MARKET`), preço de referência, `stop_loss`, `take_profit`, `risk_reward` (`1:2`/`1:3`), `scenario` e `confidence` (`low`/`medium`/`high`). O backend decide todos esses valores, exceto quantidade, que o cliente ajusta no EA.
-- `reason_code` e `reason`: obrigatórios em `no_signal`, ambos `null` em `actionable`. `reason_code` é um identificador estável em `snake_case`; `reason` é uma explicação operacional curta e não contém raciocínio privado do modelo.
-- `sources`: lista de blocos (`technical`, `news`, `macroeconomic_news`) com `status`, `source`, `observed_at`, `valid_until` e `summary`; campos sem fonte/horário confiável não podem ser usados como evidência validada. `macroeconomic_news` conserva `cache_id`, instrumento, itens, modelo, versão do prompt e horários originais da pesquisa. Blocos `news` conservam o estado de cada feed RSS, inclusive `unavailable`, distinto de `no_relevant_news` da pesquisa macro.
+- `schema_version`: string exatamente `1.1`; `message_type`: string exatamente `analysis_response`; `request_id`: o UUID recebido.
+- `created_at`, `expires_at`: timestamps ISO 8601 UTC. A resposta expira no máximo um minuto após a conclusão e uma decisão acionável também não ultrapassa a validade do snapshot/cotação. O cliente deve ignorar decisões quando `now >= expires_at`.
+- `instrument`: objeto ecoado da requisição (`logical_symbol`, `broker_symbol`).
+- `status`: `actionable` ou `no_signal` em conclusão HTTP 200. Falhas operacionais usam o envelope `error` e status HTTP não-200.
+- `decision`: preenchido quando `status=actionable`, `null` quando `status=no_signal`.
+- `reason_code`, `reason`: obrigatórios como texto não vazio quando `status=no_signal`; ambos `null` quando `status=actionable`.
+- `sources`: evidências efetivamente usadas ou calculadas. Cada bloco contém `type`, `status`, `source`, `observed_at`, `valid_until`, `summary` e `data`; todos os tipos de evidência produzidos atualmente incluem `data`.
 
-Para snapshot tecnicamente suficiente sem contexto macro atual do mesmo instrumento, a API retorna HTTP 503 no envelope de erro 1.1, com `error.code: macro_context_unavailable`, `request_id` e nenhum campo `decision`. Dados técnicos insuficientes retornam HTTP 200 `no_signal` com `reason_code: insufficient_market_data`. Se `sent_at`, a cotação ou o contexto macro vencerem antes ou durante os modelos, a resposta é HTTP 200 `no_signal`, `reason_code: stale_market_snapshot`, sem preços acionáveis. O limite inicial de idade de `sent_at` e `current_quote.timestamp` é 30 segundos, configurável em `MARKET_SNAPSHOT_MAX_AGE_SECONDS`.
+### Campos de `decision` em resposta acionável
 
-O backend persiste as evidências e versões macro, técnica e decisão vinculadas ao `cache_id` em `analyses.macro_execution_id`. Registra durações de indicadores, leitura do cache, modelos e persistência em milissegundos no log local, sem credenciais ou respostas brutas do provedor.
+| Campo | Tipo | Regra |
+| --- | --- | --- |
+| `direction` | string | `BUY` ou `SELL`. |
+| `entry_type` | string | Atualmente sempre `MARKET`. |
+| `reference_price` | número | Preço de entrada: BUY deve coincidir com `current_quote.ask` e SELL com `current_quote.bid`, dentro de um tick. |
+| `stop_loss`, `take_profit` | número | Preços positivos alinhados ao tick. BUY: `stop_loss < reference_price < take_profit`. SELL: `take_profit < reference_price < stop_loss`. |
+| `risk_reward` | string | `1:2` ou `1:3`; deve corresponder a `preferences.risk_reward` e à razão entre as distâncias dentro de um tick. |
+| `scenario` | string | Explicação curta, não vazia, até 240 caracteres. |
+| `confidence` | string | `low`, `medium` ou `high`. |
+| `estimated_loss` | número | Perda bruta estimada mais custo de ida e volta para `preferences.contracts`, na moeda da conta. Incluído pelo backend após validação de risco. |
+| `net_expected_reward` | número | Retorno bruto estimado menos custo de ida e volta para a quantidade configurada, na moeda da conta; precisa ser positivo. Incluído pelo backend após validação de risco. |
+
+O modelo propõe uma decisão, mas o backend valida-a deterministicamente antes de criar `status=actionable`. Confere símbolo/tick, distância mínima do broker, preço de referência, stop máximo, RR, perda máxima incluindo custos e retorno líquido positivo. Nenhuma ordem é enviada pelo endpoint.
+
+### `reason_code` de respostas HTTP 200 `no_signal`
+
+| Código | Quando ocorre |
+| --- | --- |
+| `insufficient_market_data` | Menos de 5 candles válidos ou análise parcial (5–19 candles) que não pode sustentar a proposta acionável. |
+| `stale_market_snapshot` | Snapshot/cotação expirou antes ou durante a análise. |
+| `decision_agent_disabled` | Agente DECISION desligado na configuração. |
+| `model_no_signal` | Agente DECISION concluiu que não há operação proposta. |
+| `invalid_direction` | A direção candidata não é `BUY` ou `SELL`. |
+| `symbol_properties_unavailable` | Dados de tick ou distância mínima não permitem validar risco. |
+| `invalid_prices` | Entrada, stop ou alvo não é preço positivo válido. |
+| `entry_price_mismatch` | Entrada diverge da cotação enviada por mais de um tick. |
+| `invalid_price_order` | Ordem geométrica dos preços não é válida para BUY/SELL. |
+| `off_tick` | Algum preço não respeita o tick size do símbolo. |
+| `stop_level_violation` | Stop ou alvo viola a distância mínima do broker. |
+| `risk_limit_unconfigured` | Limite, quantidade ou custo necessário está inválido/ausente para validar a operação. |
+| `max_stop_exceeded` | Distância do stop excede `max_stop_points`. |
+| `risk_reward_mismatch` | RR da proposta não corresponde à preferência ou às distâncias de preço. |
+| `max_loss_exceeded` | Perda estimada incluindo custos ultrapassa `max_loss_per_trade`. |
+| `net_return_non_positive` | Custos eliminam o retorno líquido esperado. |
+
+### Envelope de erro
+
+Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido quando uma string estava disponível na requisição; caso contrário, é `null`.
+
+```json
+{
+  "schema_version": "1.1",
+  "message_type": "error",
+  "request_id": "123e4567-e89b-42d3-a456-426614174000",
+  "error": {
+    "code": "invalid_request",
+    "message": "Descrição segura do problema.",
+    "retryable": false
+  }
+}
+```
+
+| HTTP | `error.code` | Condição e tratamento |
+| --- | --- | --- |
+| 400 | `unsupported_schema_version` | `schema_version` não é `1.1`; corrigir cliente, não repetir sem mudança. |
+| 422 | `invalid_request` | JSON objeto foi decodificado, mas não cumpre o contrato; `message` descreve o campo/regra inválida. Corrigir a requisição. |
+| 503 | `provider_key_missing` | Credencial OpenRouter não configurada. |
+| 503 | `model_not_configured` | Modelo requerido pelo agente ativo não configurado. |
+| 503 | `credential_storage_unavailable` | O armazenamento local da credencial não pôde ser consultado. |
+| 503 | `provider_timeout` | Timeout do provedor; `retryable=true`. |
+| 503 | `provider_unavailable` | Provedor inacessível ou resposta HTTP de falha; repetibilidade depende do status do provedor (429/5xx são repetíveis). |
+| 503 | `model_parameters_unsupported` | Modelo não suporta combinação de ferramentas/saída estruturada solicitada. |
+| 503 | `invalid_model_output` | Resposta do modelo ausente ou não conforme ao schema. |
+| 503 | `research_unavailable` | A pesquisa NEWS obrigatória não foi concluída; `retryable=true`. |
+| 503 | `storage_unavailable` | Persistência local indisponível, por exemplo migrações ausentes; `retryable=true`. |
+
+O FastAPI valida a sintaxe JSON antes de chamar a função da rota. JSON malformado no fio ou corpo vazio, portanto, pode gerar HTTP 422 no formato padrão do FastAPI (`detail`), sem o envelope acima. Um JSON válido cujo valor é array, string não decodificável ou outro tipo que não objeto recebe `invalid_request`. O backend também aceita uma camada de string JSON válida para compatibilidade com clientes que serializam variável de corpo. Falhas internas não tratadas podem retornar HTTP 500 no formato padrão do FastAPI; não fazem parte dos envelopes de erro controlados da aplicação.
+
+Dados técnicos insuficientes retornam HTTP 200 `no_signal` com `reason_code: insufficient_market_data`. Se `sent_at` ou a cotação vencer antes ou durante os modelos, a resposta é HTTP 200 `no_signal`, `reason_code: stale_market_snapshot`, sem preços acionáveis. O limite inicial de idade de `sent_at` e `current_quote.timestamp` é 30 segundos, configurável em `MARKET_SNAPSHOT_MAX_AGE_SECONDS`. A validade da resposta acionável é limitada a um minuto após a conclusão e pela validade do snapshot/cotação; a validade de contexto macro não altera esse prazo. Se o agente principal DECISION estiver desativado, a rota retorna `no_signal` com `reason_code: decision_agent_disabled`.
+
+O backend persiste as evidências e versões dos agentes executados junto ao resultado. Registra durações de indicadores, subagentes, decisão e persistência em milissegundos no log local, sem credenciais ou respostas brutas do provedor. `GET /health` informa os flags ativos.
 
 O EA verifica envelope, validade, símbolo, direção, preços e relação risco-retorno dentro de um tick do símbolo. Relação 1:2 significa distância entrada-stop : entrada-alvo = 1:2; 1:3 significa 1:3, com orientação compatível com compra/venda. O EA não recalcula a decisão. Correlação da resposta é feita por `request_id`.
 
@@ -47,6 +188,18 @@ Em falha HTTP ou de aplicação, o servidor pode devolver `schema_version`, `mes
 ## Execução
 
 O contrato não envia ordem ao backend. `preferences.contracts` é informativo para estimativa e auditoria; depois de receber decisão válida, o EA usa a quantidade configurada no painel. A automação inicia desligada e deve ser ligada manualmente no painel; enquanto ativa, uma decisão válida gera ordem a mercado sem confirmação por operação, desde que limites de risco, símbolo e demais validações estejam configurados e válidos. O polling pausa enquanto houver posição no símbolo e retoma após encerramento.
+
+### Tipos e dados de sources
+
+Todo bloco tem type, status, source, observed_at, valid_until e summary; também pode conter data.
+
+| type | Quando aparece | Dados e status |
+| --- | --- | --- |
+| technical | Sempre, com os indicadores calculados do snapshot. | data contém o status do cálculo (ready, partial ou insufficient), versão, valores, campos ausentes e interpretação determinística. Com o agente técnico ativo, também contém model_interpretation (trend, momentum, summary, model_id). O status do bloco é valid ou insufficient. |
+| news | Um bloco por feed configurado quando NEWS está ativo; sem feeds, um bloco configuration. | data é uma lista de notícias (title, summary, published_at, source). Status: available, empty, unavailable ou not_configured. |
+| macroeconomic_news | Quando NEWS está ativo e a pesquisa termina com available ou no_relevant_news. | data contém instrument, items, completed_at, model_id e prompt_version. Pesquisa unavailable não gera bloco: o endpoint responde HTTP 503 research_unavailable. |
+
+DECISION e os dois subagentes só rodam quando AGENT_DECISION_ENABLED está ativo. NEWS e interpretação técnica também precisam de seus próprios flags habilitados. Se DECISION estiver desativado, a análise responde decision_agent_disabled sem chamar subagentes, mesmo que seus flags estejam ativos. NEWS desativado não coleta feeds nem faz pesquisa macro.
 
 ## Fixtures e validação
 

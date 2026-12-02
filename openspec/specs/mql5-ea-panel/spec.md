@@ -7,7 +7,7 @@ Apresenta no gráfico do MetaTrader 5 o estado da captura e a decisão recebida 
 ## Requirements
 
 ### Requirement: EA apresenta painel de análise e boleta
-O EA SHALL apresentar símbolo negociável, timeframe M5, janela de dados de sete dias, direção recebida (compra, venda ou sem sinal), cenário, horário, confiança, relação risco-retorno e estado da conexão/resposta. O painel SHALL organizar recomendação, estado operacional e configurações em áreas visualmente distintas e SHALL destacar a decisão e os níveis de preço.
+O EA SHALL apresentar símbolo negociável, timeframe M5, duração configurada da janela de dados (24 a 168 horas inteiras, com padrão de 24 horas), direção recebida (compra, venda ou sem sinal), cenário, horário, confiança, relação risco-retorno e estado da conexão/resposta. O painel SHALL organizar recomendação, estado operacional e configurações em áreas visualmente distintas e SHALL destacar a decisão e os níveis de preço.
 
 #### Scenario: Análise disponível
 - **WHEN** uma resposta válida é recebida para o símbolo configurado

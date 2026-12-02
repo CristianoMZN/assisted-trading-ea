@@ -228,6 +228,8 @@ bool CanEnableAutomation(string &error)
       error = "Intervalo de polling deve ser de 1 a 5 minutos";
       return false;
      }
+   if(!ValidateSnapshotWindowHours(InpSnapshotWindowHours, error))
+      return false;
    if(InpHttpTimeoutMs < 250 || InpHttpTimeoutMs > 30000)
      {
       error = "Timeout HTTP deve ficar entre 250 e 30000 ms";
@@ -530,7 +532,7 @@ void RunAnalysis(const bool manual)
    UpdatePanel();
    string body;
    string build_error;
-   if(!BuildMarketSnapshot(g_symbol, g_poll_interval_minutes, g_contracts,
+   if(!BuildMarketSnapshot(g_symbol, g_poll_interval_minutes, InpSnapshotWindowHours, g_contracts,
                            g_risk_reward_preference, g_max_stop_points, g_max_loss_per_trade,
                            g_round_trip_cost_per_contract, g_daily_loss_limit,
                            g_last_request_id, body, build_error))

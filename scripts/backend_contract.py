@@ -8,6 +8,8 @@ from uuid import UUID
 
 
 VERSION = "1.1"
+MIN_WINDOW_MINUTES = 24 * 60
+MAX_WINDOW_MINUTES = 7 * 24 * 60
 
 
 class ContractError(ValueError):
@@ -59,6 +61,10 @@ def _preferences(value: object) -> dict:
     _require(preferences["max_loss_per_trade"] > 0, "preferences.max_loss_per_trade must be positive")
     _require(preferences["daily_loss_limit"] > 0, "preferences.daily_loss_limit must be positive")
     _require(preferences["contracts"] > 0, "preferences.contracts must be positive")
+    if "entry_strictness" in preferences:
+        strictness = preferences["entry_strictness"]
+        _require(type(strictness) is int and 0 <= strictness <= 100,
+                 "preferences.entry_strictness must be an integer from 0 through 100")
     return preferences
 
 
@@ -92,8 +98,10 @@ def validate_request(payload: object) -> None:
     _required(window, ("from", "to"), "window")
     start = _timestamp(window["from"], "window.from")
     end = _timestamp(window["to"], "window.to")
-    _require(end - start == timedelta(days=7), "window must cover exactly seven calendar days")
-    _require(end == sent_at, "window.to must equal sent_at")
+    _require(timedelta(minutes=MIN_WINDOW_MINUTES) <= end - start <= timedelta(minutes=MAX_WINDOW_MINUTES),
+             "window must cover between 24 hours and 7 days")
+    _require(timedelta(0) <= sent_at - end <= timedelta(minutes=5),
+             "window.to must be no later than sent_at and at most 5 minutes earlier")
     _require(isinstance(request["server_utc_offset_seconds"], int), "server_utc_offset_seconds must be an integer")
     history_first = _timestamp(request["history_first_available_at"], "history_first_available_at")
     _require(history_first <= start, "available history must reach the beginning of the requested window")
