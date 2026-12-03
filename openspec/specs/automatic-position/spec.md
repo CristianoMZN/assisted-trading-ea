@@ -36,12 +36,31 @@ O painel SHALL exibir o estado, o sinal e os níveis calculados sem botões de a
 - **WHEN** uma atualização de cotação chega e os filtros não confirmam uma entrada
 - **THEN** o EA mantém-se sem posição
 
+### Requirement: Parâmetros base e símbolo do gráfico
+O EA SHALL iniciar com um contrato (`InpVolume=1.0`), stop de 5.0 unidades de preço (`InpStopPriceUnits=5.0`) e RR 1:2 (`InpRiskReward=AP_RR_1_2`). O RR SHALL aceitar 1:2 ou 1:3. O símbolo negociado SHALL ser sempre o símbolo do gráfico associado (`_Symbol`), sem input de símbolo alternativo.
+
+#### Scenario: Parâmetros padrão
+- **WHEN** o EA é carregado sem preset que sobrescreva as entradas
+- **THEN** usa 1 contrato, stop de 5.0 unidades de preço e RR 1:2
+
+#### Scenario: Símbolo do gráfico
+- **WHEN** o EA é carregado em um gráfico de um contrato negociável
+- **THEN** indicadores, cotações e ordens usam o nome do contrato daquele gráfico
+
 ### Requirement: Entrada e proteção de risco
-Uma entrada SHALL usar ordem a mercado, stop de distância fixa em pontos MT5 e take profit calculado pela distância do stop vezes 2 ou 3. O EA SHALL validar volume e distância mínima de stop do broker, estimar perda e retorno, considerar custo informado e respeitar limite diário opcional.
+Uma entrada SHALL usar ordem a mercado e stop de distância fixa em unidades de preço do símbolo (não `SYMBOL_POINT`). O stop SHALL ser arredondado para fora da entrada ao tick negociável; o take profit SHALL usar a distância efetiva do SL vezes 2 ou 3. O EA SHALL validar os preços finais contra `SYMBOL_TRADE_STOPS_LEVEL`, estimar perda e retorno, considerar custo informado e respeitar limite diário opcional. Se os níveis não respeitarem as regras do broker, SHALL bloquear a entrada com o motivo.
 
 #### Scenario: RR selecionado
 - **WHEN** a ordem é preparada com stop configurado e RR 1:2 ou 1:3
 - **THEN** o take profit usa duas ou três vezes a distância do stop, respectivamente
+
+#### Scenario: Distância de stop não coincide com tick
+- **WHEN** a distância configurada não é múltipla do tick do símbolo
+- **THEN** o SL é arredondado para fora da entrada e o TP preserva o RR sobre a distância efetiva do SL
+
+#### Scenario: Stops do broker impedem a entrada
+- **WHEN** os níveis alinhados ao tick não respeitam o `StopsLevel` do broker
+- **THEN** o EA não envia a ordem e informa a validação que bloqueou a entrada
 
 #### Scenario: Uma posição já está aberta
 - **WHEN** há posição no símbolo atual ou posição gerenciada com o Magic ID do EA

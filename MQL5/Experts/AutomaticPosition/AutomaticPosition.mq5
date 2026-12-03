@@ -25,8 +25,8 @@ input double InpBuyRsiMinimum = 50.0;                    // RSI mínimo para com
 input double InpBuyRsiMaximum = 70.0;                    // RSI máximo para compra
 input double InpSellRsiMinimum = 30.0;                   // RSI mínimo para venda
 input double InpSellRsiMaximum = 50.0;                   // RSI máximo para venda
-input double InpVolume = 1.0;                            // Volume/contratos
-input double InpStopPoints = 100.0;                      // Distância fixa do stop em pontos MT5
+input double InpVolume = 1.0;                            // Contratos/volume do símbolo
+input double InpStopPriceUnits = 5.0;                    // Distância fixa do stop em unidades de preço
 input ENUM_AP_RISK_REWARD InpRiskReward = AP_RR_1_2;     // Relação risco-retorno
 input double InpRoundTripCostPerContract = 0.0;          // Custo de compra + venda por contrato, moeda da conta
 input double InpDailyLossLimit = 0.0;                    // Limite diário de perda, 0 desativa
@@ -58,13 +58,74 @@ int RewardMultiple()
    return (InpRiskReward == AP_RR_1_3 ? 3 : 2);
   }
 
-double NormalizePriceToTick(const string symbol, const double price)
+double NormalizePriceToTick(const string symbol, const double price, const bool round_up)
   {
    double tick_size = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
    int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
    if(tick_size <= 0)
       return NormalizeDouble(price, digits);
-   return NormalizeDouble(MathRound(price / tick_size) * tick_size, digits);
+   double ticks = price / tick_size;
+   double aligned_ticks = (round_up ? MathCeil(ticks - 0.000000001) : MathFloor(ticks + 0.000000001));
+   return NormalizeDouble(aligned_ticks * tick_size, digits);
+  }
+
+bool CalculateTradeLevels(const ENUM_AP_SIGNAL signal, double &entry, double &sl,
+                          double &tp, string &error)
+  {
+   error = "";
+   MqlTick tick;
+   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
+   double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   long stops_level = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
+   if(signal == AP_SIGNAL_NONE || point <= 0 || tick_size <= 0 ||
+      !SymbolInfoTick(_Symbol, tick) || tick.ask <= 0 || tick.bid <= 0)
+     {
+      error = "Cotação ou propriedades de preço do símbolo indisponíveis";
+      return false;
+     }
+   if(stops_level < 0)
+     {
+      error = "StopsLevel do símbolo indisponível";
+      return false;
+     }
+
+   bool buy = (signal == AP_SIGNAL_BUY);
+   entry = (buy ? tick.ask : tick.bid);
+   double requested_stop_distance = InpStopPriceUnits;
+   double stop_ticks = MathCeil(requested_stop_distance / tick_size - 0.000000001);
+   stop_ticks = MathMax(1.0, stop_ticks);
+   double executable_stop_distance = stop_ticks * tick_size;
+   sl = NormalizePriceToTick(_Symbol,
+                             entry + (buy ? -executable_stop_distance : executable_stop_distance),
+                             !buy);
+   double actual_stop_distance = (buy ? entry - sl : sl - entry);
+   double target_distance = actual_stop_distance * RewardMultiple();
+   tp = NormalizePriceToTick(_Symbol,
+                             entry + (buy ? target_distance : -target_distance),
+                             buy);
+
+   if(sl <= 0 || tp <= 0 ||
+      (buy && (sl >= entry || tp <= entry)) || (!buy && (sl <= entry || tp >= entry)))
+     {
+      error = "SL/TP inválido após alinhamento ao tick do símbolo";
+      return false;
+     }
+
+   // Stops level é expresso em pontos MT5. Valida os preços finais contra o lado
+   // de fechamento da cotação, sem trocar silenciosamente a distância configurada.
+   double minimum_distance = (double)stops_level * point;
+   double sl_distance_from_close = (buy ? tick.bid - sl : sl - tick.ask);
+   double tp_distance_from_close = (buy ? tp - tick.bid : tick.ask - tp);
+   if(sl_distance_from_close + tick_size * 0.000000001 < minimum_distance ||
+      tp_distance_from_close + tick_size * 0.000000001 < minimum_distance)
+     {
+      error = StringFormat("SL/TP não respeitam o StopsLevel do broker (mínimo %s; distância SL %s; TP %s)",
+                           DoubleToString(minimum_distance, _Digits),
+                           DoubleToString(sl_distance_from_close, _Digits),
+                           DoubleToString(tp_distance_from_close, _Digits));
+      return false;
+     }
+   return true;
   }
 
 bool WriteEvent(const string event_name, const string detail)
@@ -78,10 +139,10 @@ bool WriteEvent(const string event_name, const string detail)
       return false;
      }
    FileSeek(file, 0, SEEK_END);
-   string line = StringFormat("%s|%s|%s|%s|volume=%s|stop_points=%s|rr=%s\r\n",
+   string line = StringFormat("%s|%s|%s|%s|volume=%s|stop_price_units=%s|rr=%s\r\n",
                               TimeToString(TimeTradeServer(), TIME_DATE | TIME_SECONDS),
                               _Symbol, event_name, detail, DoubleToString(InpVolume, 4),
-                              DoubleToString(InpStopPoints, 2), RiskRewardText());
+                              DoubleToString(InpStopPriceUnits, 2), RiskRewardText());
    bool ok = (FileWriteString(file, line) > 0);
    FileFlush(file);
    FileClose(file);
@@ -97,11 +158,11 @@ void UpdatePanel()
                                  DoubleToString(g_preview_entry, _Digits),
                                  DoubleToString(g_preview_sl, _Digits),
                                  DoubleToString(g_preview_tp, _Digits)));
-   string text = StringFormat("AutomaticPosition | %s %s\nAutomação: %s · análise em cada atualização de cotação\nEstratégia: cruzamento EMA %d/%d + RSI %d\nStop: %s pontos | RR %s | Custo ida e volta: %s\nRecomendação: %s · %s\n%s\n%s · %s",
+   string text = StringFormat("AutomaticPosition | %s %s\nAutomação: %s · análise em cada atualização de cotação\nEstratégia: cruzamento EMA %d/%d + RSI %d\nContratos: %s | Stop: %s unidades de preço | RR %s | Custo ida e volta: %s\nRecomendação: %s · %s\n%s\n%s · %s",
                               _Symbol, EnumToString(InpTimeframe),
                               (g_automation_enabled ? "LIGADA" : "DESLIGADA"),
                               InpFastEmaPeriod, InpSlowEmaPeriod, InpRsiPeriod,
-                              DoubleToString(InpStopPoints, 1), RiskRewardText(),
+                              DoubleToString(InpVolume, 2), DoubleToString(InpStopPriceUnits, 1), RiskRewardText(),
                               DoubleToString(InpRoundTripCostPerContract, 2),
                               recommendation, levels, g_status, g_signal_text);
    ObjectSetString(0, g_label_name, OBJPROP_TEXT, text);
@@ -119,7 +180,7 @@ bool ValidateSettings(string &error)
       error = "Parâmetros do RSI inválidos";
    else if(!MathIsValidNumber(InpVolume) || InpVolume <= 0)
       error = "Volume precisa ser positivo";
-   else if(!MathIsValidNumber(InpStopPoints) || InpStopPoints <= 0)
+   else if(!MathIsValidNumber(InpStopPriceUnits) || InpStopPriceUnits <= 0)
       error = "Stop fixo precisa ser positivo";
    else if(!MathIsValidNumber(InpRoundTripCostPerContract) || InpRoundTripCostPerContract < 0)
       error = "Custo de ida e volta não pode ser negativo";
@@ -229,17 +290,8 @@ bool HasManagedPosition()
 
 bool BuildPreviewPrices(const ENUM_AP_SIGNAL signal, double &entry, double &sl, double &tp)
   {
-   MqlTick tick;
-   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-   if(signal == AP_SIGNAL_NONE || point <= 0 || !SymbolInfoTick(_Symbol, tick) ||
-      tick.ask <= 0 || tick.bid <= 0)
-      return false;
-   bool buy = (signal == AP_SIGNAL_BUY);
-   entry = (buy ? tick.ask : tick.bid);
-   double distance = InpStopPoints * point;
-   sl = NormalizePriceToTick(_Symbol, entry + (buy ? -distance : distance));
-   tp = NormalizePriceToTick(_Symbol, entry + (buy ? distance : -distance) * RewardMultiple());
-   return true;
+   string error;
+   return CalculateTradeLevels(signal, entry, sl, tp, error);
   }
 
 bool SendSignal(const ENUM_AP_SIGNAL signal, const string description)
@@ -266,20 +318,15 @@ bool SendSignal(const ENUM_AP_SIGNAL signal, const string description)
       WriteEvent("entry_blocked_quote", g_status);
       return false;
      }
-   double point = SymbolInfoDouble(_Symbol, SYMBOL_POINT);
-   double tick_size = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
-   long stops_level = SymbolInfoInteger(_Symbol, SYMBOL_TRADE_STOPS_LEVEL);
-   double stop_distance = InpStopPoints * point;
-   if(point <= 0 || tick_size <= 0 || InpStopPoints < (double)stops_level)
+   double entry = 0.0, sl = 0.0, tp = 0.0;
+   string levels_error;
+   if(!CalculateTradeLevels(signal, entry, sl, tp, levels_error))
      {
-      g_status = StringFormat("Stop %.1f pontos menor que o mínimo do broker (%d)", InpStopPoints, (int)stops_level);
+      g_status = levels_error;
       WriteEvent("entry_blocked_stop_level", g_status);
       return false;
      }
    bool buy = (signal == AP_SIGNAL_BUY);
-   double entry = (buy ? tick.ask : tick.bid);
-   double sl = NormalizePriceToTick(_Symbol, entry + (buy ? -stop_distance : stop_distance));
-   double tp = NormalizePriceToTick(_Symbol, entry + (buy ? stop_distance : -stop_distance) * RewardMultiple());
    double estimated_loss = 0.0;
    double estimated_profit = 0.0;
    ENUM_ORDER_TYPE order_type = (buy ? ORDER_TYPE_BUY : ORDER_TYPE_SELL);
@@ -308,14 +355,16 @@ bool SendSignal(const ENUM_AP_SIGNAL signal, const string description)
       WriteEvent("entry_rejected", StringFormat("%s; retcode=%u", description, retcode));
       return false;
      }
-   g_status = StringFormat("%s enviada · entrada %s · SL %s · TP %s · perda estimada %s · retorno líquido estimado %s",
+   g_status = StringFormat("%s enviada · entrada %s · SL %s · TP %s · contratos %s · perda estimada %s · retorno líquido estimado %s",
                             (buy ? "Compra" : "Venda"), DoubleToString(entry, _Digits),
                             DoubleToString(sl, _Digits), DoubleToString(tp, _Digits),
+                            DoubleToString(InpVolume, 2),
                             DoubleToString(MathAbs(estimated_loss) + total_cost, 2),
                             DoubleToString(net_reward, 2));
-   WriteEvent("entry_sent", StringFormat("%s; entry=%s; sl=%s; tp=%s; cost=%s; net_reward=%s; order=%I64u",
+   WriteEvent("entry_sent", StringFormat("%s; entry=%s; sl=%s; tp=%s; contracts=%s; cost=%s; net_reward=%s; order=%I64u",
                                          description, DoubleToString(entry, _Digits), DoubleToString(sl, _Digits),
-                                         DoubleToString(tp, _Digits), DoubleToString(total_cost, 2),
+                                         DoubleToString(tp, _Digits), DoubleToString(InpVolume, 2),
+                                         DoubleToString(total_cost, 2),
                                          DoubleToString(net_reward, 2), g_trade.ResultOrder()));
    return true;
   }
