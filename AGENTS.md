@@ -175,3 +175,10 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 - Se mudar o request, confira também `scripts/hopscotch_snapshot.py`, o gerador CLI, `backend/HOPSCOTCH.md` e os passos Hoppscotch/Postman. Não adicione uma rota para facilitar testes.
 - Se mudar entradas, estados ou execução da boleta, atualize `MQL5/Experts/AssistedTradingEA/INSTALL.md` e as especificações vivas correspondentes em `openspec/specs/`.
 - Não descreva análise de mercado ou emissão de ordem como concluída se não está no código. Não tente compilar MQL5 via Wine/local; validação final é feita pelo usuário no MetaEditor e terminal MT5.
+
+## Versionamento das alterações
+
+- Ao concluir cada tarefa que criar, alterar ou remover arquivos do projeto, revise o diff e faça um commit seguido de push para o repositório padrão configurado como `origin`, na branch atual e seu upstream. A instrução vale para agentes em todas as tarefas, salvo pedido explícito do usuário para não commitar ou não enviar.
+- O commit deve ter um assunto claro e um corpo com um resumo do trabalho e a relação exata dos arquivos por categoria: `Alterados`, `Criados` e `Removidos`. Use os caminhos dos arquivos no repositório e descreva resumidamente o que mudou em cada um.
+- Antes de preparar o commit, confira `git status` e adicione somente arquivos que pertencem à tarefa atual. Preserve alterações preexistentes ou não relacionadas; não as inclua no commit. Nunca inclua segredos, credenciais ou arquivos locais como `.env`.
+- Revise o conteúdo staged antes de commitar. Não use `push --force`. Se não for possível separar com segurança as mudanças da tarefa, se o push for rejeitado ou se faltar acesso ao remoto, não descarte nem reescreva alterações: informe claramente o impedimento e o estado do commit/push.
