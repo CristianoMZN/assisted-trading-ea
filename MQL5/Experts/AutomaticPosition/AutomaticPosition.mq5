@@ -1,13 +1,15 @@
 #property strict
-#property version   "1.00"
+#property version   "1.01"
 #property description "EA determinístico para testar estratégias técnicas sem LLM ou backend."
 
 #include <Trade/Trade.mqh>
 
 enum ENUM_AP_RISK_REWARD
   {
-   AP_RR_1_2 = 2,
-   AP_RR_1_3 = 3
+   AP_RR_1_1 = 1,  // Stop:TP = 1:1
+   AP_RR_1_2 = 2,  // Stop:TP = 1:2
+   AP_RR_1_3 = 3,  // Stop:TP = 1:3
+   AP_RR_2_1 = 4   // Stop:TP = 2:1
   };
 
 enum ENUM_AP_SIGNAL
@@ -25,10 +27,12 @@ input double InpBuyRsiMinimum = 50.0;                    // RSI mínimo para com
 input double InpBuyRsiMaximum = 70.0;                    // RSI máximo para compra
 input double InpSellRsiMinimum = 30.0;                   // RSI mínimo para venda
 input double InpSellRsiMaximum = 50.0;                   // RSI máximo para venda
+input group "Contratos, stop e alvo";
 input double InpVolume = 1.0;                            // Contratos/volume do símbolo
-input double InpStopPriceUnits = 5.0;                    // Distância fixa do stop em unidades de preço
-input ENUM_AP_RISK_REWARD InpRiskReward = AP_RR_1_2;     // Relação risco-retorno
+input double InpStopPriceUnits = 5.0;                    // Stop base editável em unidades de preço
+input ENUM_AP_RISK_REWARD InpRiskReward = AP_RR_1_2;     // Stop:TP: 1:1, 1:2, 1:3 ou 2:1
 input double InpRoundTripCostPerContract = 0.0;          // Custo de compra + venda por contrato, moeda da conta
+input group "Proteções e execução";
 input double InpDailyLossLimit = 0.0;                    // Limite diário de perda, 0 desativa
 input ulong InpMagicNumber = 72512026;                   // Magic ID
 input int InpDeviationPoints = 10;                       // Desvio máximo em pontos
@@ -50,12 +54,29 @@ string g_label_name = "AP_STATUS";
 
 string RiskRewardText()
   {
-   return (InpRiskReward == AP_RR_1_3 ? "1:3" : "1:2");
+   switch(InpRiskReward)
+     {
+      case AP_RR_1_1: return "1:1";
+      case AP_RR_1_3: return "1:3";
+      case AP_RR_2_1: return "2:1";
+      default:        return "1:2";
+     }
   }
 
-int RewardMultiple()
+int StopMultiple()
   {
-   return (InpRiskReward == AP_RR_1_3 ? 3 : 2);
+   return (InpRiskReward == AP_RR_2_1 ? 2 : 1);
+  }
+
+int TargetMultiple()
+  {
+   switch(InpRiskReward)
+     {
+      case AP_RR_1_1: return 1;
+      case AP_RR_1_3: return 3;
+      case AP_RR_2_1: return 1;
+      default:        return 2;
+     }
   }
 
 double NormalizePriceToTick(const string symbol, const double price, const bool round_up)
@@ -91,15 +112,17 @@ bool CalculateTradeLevels(const ENUM_AP_SIGNAL signal, double &entry, double &sl
 
    bool buy = (signal == AP_SIGNAL_BUY);
    entry = (buy ? tick.ask : tick.bid);
-   double requested_stop_distance = InpStopPriceUnits;
-   double stop_ticks = MathCeil(requested_stop_distance / tick_size - 0.000000001);
-   stop_ticks = MathMax(1.0, stop_ticks);
-   double executable_stop_distance = stop_ticks * tick_size;
+   double requested_base_stop_distance = InpStopPriceUnits;
+   double base_stop_ticks = MathCeil(requested_base_stop_distance / tick_size - 0.000000001);
+   base_stop_ticks = MathMax(1.0, base_stop_ticks);
+   double executable_base_stop_distance = base_stop_ticks * tick_size;
+   double executable_stop_distance = executable_base_stop_distance * StopMultiple();
    sl = NormalizePriceToTick(_Symbol,
                              entry + (buy ? -executable_stop_distance : executable_stop_distance),
                              !buy);
    double actual_stop_distance = (buy ? entry - sl : sl - entry);
-   double target_distance = actual_stop_distance * RewardMultiple();
+   double effective_base_stop_distance = actual_stop_distance / StopMultiple();
+   double target_distance = effective_base_stop_distance * TargetMultiple();
    tp = NormalizePriceToTick(_Symbol,
                              entry + (buy ? target_distance : -target_distance),
                              buy);
@@ -397,9 +420,10 @@ int OnInit()
    ObjectSetInteger(0, g_label_name, OBJPROP_FONTSIZE, 10);
    ObjectSetString(0, g_label_name, OBJPROP_FONT, "Arial");
    UpdatePanel();
-   WriteEvent("initialized", StringFormat("timeframe=%s; ema_fast=%d; ema_slow=%d; rsi=%d",
+   WriteEvent("initialized", StringFormat("timeframe=%s; ema_fast=%d; ema_slow=%d; rsi=%d; contracts=%s; stop_price_units=%s; rr=%s",
                                            EnumToString(InpTimeframe), InpFastEmaPeriod,
-                                           InpSlowEmaPeriod, InpRsiPeriod));
+                                           InpSlowEmaPeriod, InpRsiPeriod, DoubleToString(InpVolume, 2),
+                                           DoubleToString(InpStopPriceUnits, 2), RiskRewardText()));
    return INIT_SUCCEEDED;
   }
 
