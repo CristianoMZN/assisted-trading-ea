@@ -45,6 +45,32 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
                          string &request_id, string &body, string &error)
   {
    error = "";
+   if(!MathIsValidNumber(max_stop_points) || max_stop_points <= 0)
+     {
+      error = "Configure um stop máximo positivo antes de consultar o backend";
+      return false;
+     }
+   if(!MathIsValidNumber(max_loss_per_trade) || max_loss_per_trade <= 0)
+     {
+      error = "Configure uma perda máxima por operação positiva antes de consultar o backend";
+      return false;
+     }
+   if(!MathIsValidNumber(daily_loss_limit) || daily_loss_limit <= 0)
+     {
+      error = "Configure um limite de perda diária positivo antes de consultar o backend";
+      return false;
+     }
+   if(!MathIsValidNumber(round_trip_cost) || round_trip_cost < 0 ||
+      !MathIsValidNumber(contracts) || contracts <= 0)
+     {
+      error = "Custo por contrato ou quantidade inválida";
+      return false;
+     }
+   if(risk_reward_preference != "1:2" && risk_reward_preference != "1:3")
+     {
+      error = "A relação risco-retorno deve ser 1:2 ou 1:3";
+      return false;
+     }
    if(!ValidateSnapshotWindowHours(window_hours, error))
       return false;
    request_id = NewRequestId();

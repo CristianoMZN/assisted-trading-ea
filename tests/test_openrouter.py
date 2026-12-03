@@ -100,9 +100,12 @@ class OpenRouterClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v4")
-        self.assertIn("at most 240 characters", load_prompt("decision"))
-        self.assertIn("`entry_strictness`", load_prompt("decision"))
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v5")
+        prompt = load_prompt("decision")
+        self.assertIn("at most 240 characters", prompt)
+        self.assertIn("`entry_strictness`", prompt)
+        self.assertIn("market-decision-v5", prompt)
+        self.assertIn("Brazilian Portuguese", prompt)
 
     def test_technical_summary_diagnostic_does_not_expose_model_text(self):
         base = {"trend": "sideways", "momentum": "mixed", "summary": "Resumo curto."}

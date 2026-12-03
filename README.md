@@ -87,3 +87,5 @@ O terminal precisa ter a URL do backend liberada em **Ferramentas → Opções �
 - MetaTrader 5: use os dados disponíveis da instância e do broker para validar símbolo, volume, tick size e distância mínima de stops.
 
 Guia de instalação, configuração e ativação: [`MQL5/Experts/AssistedTradingEA/INSTALL.md`](MQL5/Experts/AssistedTradingEA/INSTALL.md).
+
+EA experimental sem LLM para comparação de estratégias locais: [`MQL5/Experts/AutomaticPosition/README.md`](MQL5/Experts/AutomaticPosition/README.md).

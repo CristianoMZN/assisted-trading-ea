@@ -97,14 +97,15 @@ bool ValidateAndSendMarketOrder(const AnalysisData &analysis, const string symbo
       return false;
      }
 
-   double volume_min = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
-   double volume_max = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
-   double volume_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
-   if(volume < volume_min || volume > volume_max || volume_step <= 0 ||
+   double volume_min, volume_max, volume_step;
+   if(!ReadSymbolVolumeLimits(symbol, volume_min, volume_max, volume_step, error))
+      return false;
+   if(volume < volume_min || volume > volume_max ||
       MathAbs((volume - volume_min) / volume_step - MathRound((volume - volume_min) / volume_step)) > 0.000001)
      {
-      error = StringFormat("Quantidade inválida: mínimo %s, máximo %s, passo %s",
-                           DoubleToString(volume_min, 4), DoubleToString(volume_max, 4), DoubleToString(volume_step, 4));
+      error = StringFormat("Quantidade inválida para %s: mínimo %s, máximo %s, passo %s",
+                           symbol, DoubleToString(volume_min, 4), DoubleToString(volume_max, 4),
+                           DoubleToString(volume_step, 4));
       return false;
      }
 

@@ -186,9 +186,11 @@ bool ResolveConfiguredSymbol(string &symbol, string &error)
       error = "Mapeie " + expected + " para o nome negociável correspondente do broker";
       return false;
      }
+   ResetLastError();
    if(!SymbolSelect(symbol, true) || SymbolInfoInteger(symbol, SYMBOL_SELECT) == 0)
      {
-      error = "Símbolo configurado não está disponível: " + symbol;
+      error = StringFormat("Símbolo configurado '%s' não está disponível no MT5 (erro %d)",
+                           symbol, GetLastError());
       return false;
      }
    return true;
@@ -197,14 +199,15 @@ bool ResolveConfiguredSymbol(string &symbol, string &error)
 bool ValidateConfiguredVolume(const double volume, string &error)
   {
    error = "";
-   double min_volume = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_MIN);
-   double max_volume = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_MAX);
-   double step = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_STEP);
-   if(!MathIsValidNumber(volume) || volume <= 0 || volume < min_volume || volume > max_volume || step <= 0 ||
+   double min_volume, max_volume, step;
+   if(!ReadSymbolVolumeLimits(g_symbol, min_volume, max_volume, step, error))
+      return false;
+   if(!MathIsValidNumber(volume) || volume <= 0 || volume < min_volume || volume > max_volume ||
       MathAbs((volume - min_volume) / step - MathRound((volume - min_volume) / step)) > 0.000001)
      {
-      error = StringFormat("Quantidade deve respeitar mínimo %s, máximo %s e passo %s",
-                           DoubleToString(min_volume, 4), DoubleToString(max_volume, 4), DoubleToString(step, 4));
+      error = StringFormat("Quantidade deve respeitar mínimo %s, máximo %s e passo %s para %s",
+                           DoubleToString(min_volume, 4), DoubleToString(max_volume, 4),
+                           DoubleToString(step, 4), g_symbol);
       return false;
      }
    return true;

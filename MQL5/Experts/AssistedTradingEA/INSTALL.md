@@ -14,7 +14,7 @@ chmod 600 .env
 .venv/bin/python -m backend
 ```
 
-O serviço usa `127.0.0.1:9000` por padrão, e `InpBackendUrl` já vem preenchido como `http://127.0.0.1:9000/v1/analyze`. Se o backend estiver em outro endereço, altere esse campo nas propriedades do EA. Libere `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors** do terminal. `GET /health` informa as versões do serviço e do contrato. A requisição e resposta seguem `contracts/backend-v1.md` (schema 1.1).
+O serviço usa `127.0.0.1:9000` por padrão, e `InpBackendUrl` já vem preenchido como `http://127.0.0.1:9000/v1/analyze`. Se o backend estiver em outro endereço, altere esse campo nas propriedades do EA. Libere `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors** do terminal. `GET /health` informa as versões do serviço e do contrato. A requisição segue o schema 1.1; a resposta aceita os blocos de evidência `technical`, `news` e `macroeconomic_news` atualmente emitidos pelo backend. NEWS pode estar desligado, portanto os blocos de notícias são opcionais. Em HTTP não-200, o painel e a auditoria exibem o detalhe devolvido pelo backend quando disponível.
 
 Copie `.env.example` para `.env` e informe nele `OPENROUTER_MODEL_NEWS_ANALYSIS`, `OPENROUTER_MODEL_TECHNICAL_INTERPRETATION`, `OPENROUTER_MODEL_DECISION` e `OPENROUTER_API_KEY`; os três agentes podem usar modelos iguais ou diferentes, desde que aceitem as capacidades exigidas pelo backend. Esse arquivo é carregado automaticamente pelo backend e migrations, e está excluído do Git. Os feeds HTTPS opcionais também são configurados em `NEWS_RSS_URLS`. Instruções de instalação, configuração, banco, retenção e estados de erro estão em [backend/README.md](../../../backend/README.md).
 
@@ -37,11 +37,11 @@ Copie `.env.example` para `.env` e informe nele `OPENROUTER_MODEL_NEWS_ANALYSIS`
 | `InpPollingIntervalMinutes` | 1 a 5 | Intervalo entre snapshots/análises, em minutos. |
 | `InpSnapshotWindowHours` | 24 a 168; padrão 24 | Duração em horas inteiras da janela de candles M5. Fins de semana e fechamentos podem reduzir a quantidade de candles recebidos. |
 | `InpHttpTimeoutMs` | 250 a 30000 | Tempo máximo de espera pela resposta, em milissegundos. |
-| `InpMaxLossPerTrade` | Perda máxima tolerada por operação | Moeda da conta; inclui o custo de ida e volta configurado. Zero bloqueia a automação. |
+| `InpMaxLossPerTrade` | Perda máxima tolerada por operação | Moeda da conta; inclui o custo de ida e volta configurado. Precisa ser maior que zero para enviar uma análise. |
 | `InpRiskRewardPreference` | `1:2` ou `1:3` | Razão geométrica entre distância até o stop e até o alvo. |
-| `InpMaxStopPoints` | Distância máxima do stop em pontos MT5 | É medido em `SYMBOL_POINT`, não em ticks. Consulte a conversão abaixo antes de definir. |
+| `InpMaxStopPoints` | Distância máxima do stop em pontos MT5 | Precisa ser maior que zero para enviar uma análise. É medido em `SYMBOL_POINT`, não em ticks. Consulte a conversão abaixo antes de definir. |
 | `InpRoundTripCostPerContract` | Custos totais de entrada + saída por contrato | Moeda da conta; inclua tarifas/comissões aplicáveis. Zero significa que o EA assume custo zero. |
-| `InpDailyLossLimit` | Perda diária máxima tolerada | Moeda da conta; ao atingir, suspende a automação e fecha posições deste Magic ID. |
+| `InpDailyLossLimit` | Perda diária máxima tolerada | Precisa ser maior que zero para enviar uma análise. Ao atingir, suspende a automação e fecha posições deste Magic ID. |
 | `InpInitialContracts` | Quantidade inicial de contratos | Deve respeitar mínimo, máximo e passo do símbolo; também pode ser ajustada no painel. |
 | `InpMagicNumber` | Identificador numérico deste EA | Mantenha o padrão se só houver uma instância; use outro valor para separar instâncias. |
 | `InpDeviationPoints` | Desvio máximo de execução em pontos MT5 | Tolerância de preço para a execução/fechamento; também depende de `SYMBOL_POINT`. |
@@ -52,7 +52,7 @@ Copie `.env.example` para `.env` e informe nele `OPENROUTER_MODEL_NEWS_ANALYSIS`
 
 No MT5, abra a Observação do Mercado, clique com o botão direito em `WDOZ26` e escolha **Especificação**. Confira `Point`, `Tick size` e `Stops level`. O limite em pontos corresponde a `InpMaxStopPoints × Point` de variação de preço. Por exemplo, se `Point=0.001` e `Tick size=0.5`, um tick equivale a 500 pontos; nesse caso, `InpMaxStopPoints=5` permite só 0.005 de preço, menos que um tick, e bloqueará stops válidos. A distância também precisa respeitar o `Stops level` do broker.
 
-Defina `InpMaxLossPerTrade`, `InpDailyLossLimit` e os custos conforme sua conta e sua tolerância de risco; não use valores de exemplo sem conferir o valor do tick e as tarifas do broker. O backend e o EA incluem o custo de ida e volta na perda e exigem retorno líquido positivo. A estimativa não inclui slippage.
+Defina `InpMaxStopPoints`, `InpMaxLossPerTrade` e `InpDailyLossLimit` com valores positivos antes de analisar. O contrato do backend exige esses limites; com valor zero o EA interrompe a captura localmente e explica qual configuração falta, sem enviar um request que seria rejeitado com HTTP 422. Informe os custos conforme sua conta; não use valores de exemplo sem conferir o valor do tick e as tarifas do broker. O backend e o EA incluem o custo de ida e volta na perda e exigem retorno líquido positivo. A estimativa não inclui slippage.
 
 O limite diário agrega P&L realizado e flutuante do Magic ID deste EA, incluindo comissão, taxas e swap. Quando o limite é atingido, o EA desliga a automação, fecha apenas posições gerenciadas e mantém o bloqueio até o próximo dia do servidor. A automação requer ativação manual novamente.
 
@@ -90,3 +90,13 @@ Após copiar e compilar esta revisão no MetaEditor da mesma instância, confira
 - O [Navigator do MetaEditor](https://www.metatrader5.com/en/metaeditor/help/workspace/navigator) descreve como atualizar a árvore de fontes.
 
 O ambiente de desenvolvimento deste pacote não contém MetaEditor/terminal MT5, portanto a compilação e o teste limpo de instalação precisam ser concluídos em uma instância MT5 compatível.
+
+## EA experimental sem LLM: AutomaticPosition
+
+O `MQL5/Experts/AutomaticPosition/AutomaticPosition.mq5` é um EA independente para testar uma estratégia baseada somente nos candles e indicadores locais do MT5. Ele não chama backend nem altera a boleta `AssistedTradingEA`.
+
+O painel é informativo, sem botões para analisar, aplicar uma recomendação ou ativar a automação. A negociação automática começa ativa ao carregar o EA e reavalia o mercado a cada atualização de cotação do gráfico (`OnTick`). Quando houver sinal válido, o EA envia a mercado depois das verificações de posição, volume, stop, risco e broker; há no máximo uma tentativa por candle de sinal. Para interromper novas entradas, remova o EA do gráfico ou desative a negociação algorítmica do terminal.
+
+A estratégia inicial usa cruzamento de preço com EMA curta, filtro de tendência por EMA longa e faixa de confirmação RSI em candle fechado. Os períodos, limites RSI, timeframe, volume, distância fixa do stop, RR 1:2/1:3, custo por contrato e limite diário são entradas configuráveis. Uma posição aberta no símbolo ou outra posição com o Magic ID do EA pausa a análise automática e bloqueia novas entradas. O limite diário desliga novas operações; stops e alvos continuam no servidor.
+
+Para instalar, copie a pasta `AutomaticPosition` para `MQL5/Experts` da pasta de dados do terminal, compile no MetaEditor dessa instância e carregue no gráfico do instrumento. Comece em Strategy Tester/demo, confira `SYMBOL_POINT`, `SYMBOL_TRADE_TICK_SIZE`, `SYMBOL_TRADE_STOPS_LEVEL`, volume e custos do broker. A compilação e o teste precisam ser feitos no MetaEditor/MT5 do usuário; não foram executados neste ambiente.

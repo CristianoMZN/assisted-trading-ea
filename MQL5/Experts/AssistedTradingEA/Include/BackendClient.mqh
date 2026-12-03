@@ -52,8 +52,6 @@ bool ValidateSourceBlocks(const JsonToken &tokens[], int root, datetime now,
       return false;
      }
    bool technical_found = false;
-   bool news_found = false;
-   bool market_found = false;
    summary = "";
    source_expiry = 0;
    for(int i = 0; i < ArraySize(tokens); i++)
@@ -69,27 +67,25 @@ bool ValidateSourceBlocks(const JsonToken &tokens[], int root, datetime now,
       datetime observed_at = ParseUtcIso8601(observed_text);
       datetime valid_until = ParseUtcIso8601(valid_text);
       if(type == "technical") technical_found = true;
-      else if(type == "news") news_found = true;
-      else if(type == "prediction_market") market_found = true;
-      else if(type != "macroeconomic_news")
+      else if(type != "news" && type != "macroeconomic_news")
         {
          error = "Tipo de fonte desconhecido: " + type;
          return false;
         }
-      bool not_relevant = (type == "prediction_market" && status == "not_relevant");
       bool informative_absence = ((type == "news" &&
                                    (status == "available" || status == "empty" || status == "unavailable" || status == "not_configured")) ||
                                   (type == "macroeconomic_news" &&
-                                   (status == "available" || status == "no_relevant_news" || status == "unavailable")) ||
+                                   (status == "available" || status == "no_relevant_news")) ||
                                   (type == "technical" && status == "insufficient"));
-      if((type == "macroeconomic_news" && !informative_absence) ||
-         (status != "valid" && !not_relevant && !informative_absence))
+      if((type == "technical" && status != "valid" && status != "insufficient") ||
+         (type == "news" && status != "valid" && !informative_absence) ||
+         (type == "macroeconomic_news" && !informative_absence))
         {
          error = "Fonte " + type + " inválida ou desatualizada: " + status;
          return false;
         }
       if(StringLen(source) == 0 || StringLen(detail) == 0 || observed_at == 0 || valid_until == 0 ||
-         observed_at > now || (!not_relevant && valid_until <= now))
+         observed_at > now || valid_until <= now)
         {
          error = "Fonte " + type + " sem origem/horário válido ou vencida";
          return false;
@@ -101,9 +97,9 @@ bool ValidateSourceBlocks(const JsonToken &tokens[], int root, datetime now,
          summary += " | ";
       summary += type + ": " + detail + " (" + source + ")";
      }
-   if(!technical_found || !news_found || !market_found)
+   if(!technical_found)
      {
-      error = "Resposta precisa incluir blocos technical, news e prediction_market";
+      error = "Resposta precisa incluir a evidência técnica";
       return false;
      }
    return true;
@@ -288,7 +284,17 @@ bool PostMarketSnapshot(const string endpoint, const int timeout_ms, const strin
    response = CharArrayToString(response_data, 0, -1, CP_UTF8);
    if(http_status < 200 || http_status >= 300)
      {
-      error = StringFormat("Backend respondeu HTTP %d", http_status);
+      string detail = StringSubstr(response, 0, 500);
+      JsonToken error_tokens[];
+      if(JsonParse(response, error_tokens) && JsonString(error_tokens, 0, "message_type") == "error")
+        {
+         int error_object = JsonFind(error_tokens, 0, "error");
+         string code = JsonString(error_tokens, error_object, "code");
+         string message = JsonString(error_tokens, error_object, "message");
+         if(StringLen(code) > 0 || StringLen(message) > 0)
+            detail = code + (StringLen(message) > 0 ? ": " + message : "");
+        }
+      error = StringFormat("Backend respondeu HTTP %d: %s", http_status, detail);
       return false;
      }
    return true;

@@ -9,7 +9,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import Body, FastAPI
+from fastapi import Body, FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -48,6 +50,22 @@ logger = logging.getLogger("uvicorn.error")
 logger.setLevel(logging.INFO)
 
 
+@app.exception_handler(RequestValidationError)
+async def log_http_validation_error(request, exc: RequestValidationError):
+    # Preserve FastAPI's normal 422 response body while recording malformed
+    # JSON and other validation failures that occur before the route runs.
+    logger.warning(
+        "HTTP request validation failed method=%s path=%s error_count=%d",
+        request.method,
+        request.url.path,
+        len(exc.errors()),
+    )
+    response = await request_validation_exception_handler(request, exc)
+    logger.warning("ANALYSIS RESPONSE request_id=unknown http_status=%d body=FastAPI validation error count=%d",
+                   response.status_code, len(exc.errors()))
+    return response
+
+
 def log_storage_failure(operation: str, request_id: object, exc: SQLAlchemyError) -> None:
     underlying = getattr(exc, "orig", None)
     detail = str(underlying) if underlying is not None else type(exc).__name__
@@ -61,14 +79,42 @@ def log_storage_failure(operation: str, request_id: object, exc: SQLAlchemyError
 
 
 def error_response(request_id: object, code: str, message: str, retryable: bool, status_code: int) -> JSONResponse:
+    log_method = logger.error if status_code >= 500 else logger.warning
+    log_method(
+        "Analysis request failed request_id=%s http_status=%d error_code=%s retryable=%s message=%s",
+        request_id if isinstance(request_id, str) else "unknown",
+        status_code,
+        code,
+        retryable,
+        message,
+    )
+    body = {
+        "schema_version": CONTRACT_VERSION,
+        "message_type": "error",
+        "request_id": request_id if isinstance(request_id, str) else None,
+        "error": {"code": code, "message": message, "retryable": retryable},
+    }
+    log_method("ANALYSIS RESPONSE request_id=%s http_status=%d body=%s",
+               request_id if isinstance(request_id, str) else "unknown", status_code, _log_json(body))
     return JSONResponse(
         status_code=status_code,
-        content={
-            "schema_version": CONTRACT_VERSION,
-            "message_type": "error",
-            "request_id": request_id if isinstance(request_id, str) else None,
-            "error": {"code": code, "message": message, "retryable": retryable},
-        },
+        content=body,
+    )
+
+
+def _log_json(value: Any) -> str:
+    """Render a compact, single-line JSON value for terminal monitoring."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def log_model_event(request_id: object, agent: str, event: str, model: str, **details: Any) -> None:
+    logger.info(
+        "MODEL %s request_id=%s agent=%s model=%s details=%s",
+        event,
+        request_id if isinstance(request_id, str) else "unknown",
+        agent,
+        model or "not_configured",
+        _log_json(details),
     )
 
 
@@ -97,6 +143,56 @@ def log_analysis_stage(
         request_id if isinstance(request_id, str) else "unknown",
         duration,
     )
+
+
+def log_analysis_result(response: dict, *, symbol: str, candle_count: int, started_at: float) -> None:
+    duration_ms = int((time.perf_counter() - started_at) * 1000)
+    request_id = response.get("request_id", "unknown")
+    if response.get("status") == "no_signal":
+        logger.warning(
+            "ANALYSIS FINAL request_id=%s symbol=%s status=no_signal reason_code=%s reason=%s candles=%d duration_ms=%d response=%s",
+            request_id,
+            symbol,
+            response.get("reason_code", "unknown"),
+            response.get("reason", ""),
+            candle_count,
+            duration_ms,
+            _log_json(response),
+        )
+        return
+    decision = response.get("decision") or {}
+    logger.info(
+        "ANALYSIS FINAL request_id=%s symbol=%s status=%s direction=%s entry_type=%s reference_price=%s stop_loss=%s take_profit=%s risk_reward=%s estimated_loss=%s net_expected_reward=%s candles=%d duration_ms=%d response=%s",
+        request_id,
+        symbol,
+        response.get("status", "unknown"),
+        decision.get("direction", "-"),
+        decision.get("entry_type", "-"),
+        decision.get("reference_price", "-"),
+        decision.get("stop_loss", "-"),
+        decision.get("take_profit", "-"),
+        decision.get("risk_reward", "-"),
+        decision.get("estimated_loss", "-"),
+        decision.get("net_expected_reward", "-"),
+        candle_count,
+        duration_ms,
+        _log_json(response),
+    )
+
+
+@app.exception_handler(Exception)
+async def log_unhandled_exception(request: Request, exc: Exception):
+    # Preserve FastAPI's normal 500 response while making unexpected failures
+    # visible in the backend terminal with a traceback.
+    logger.exception(
+        "HTTP UNHANDLED ERROR method=%s path=%s error_type=%s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    from fastapi.responses import PlainTextResponse
+    logger.error("ANALYSIS RESPONSE request_id=unknown http_status=500 body=Internal Server Error")
+    return PlainTextResponse("Internal Server Error", status_code=500)
 
 
 @app.get("/health")
@@ -172,10 +268,36 @@ async def _analyze(payload: Any) -> JSONResponse:
         "news_analysis": configured_agents["news_analysis"] and configured_agents["decision"],
         "technical_interpretation": configured_agents["technical_interpretation"] and configured_agents["decision"],
     }
-    logger.info("Analysis request started request_id=%s symbol=%s candles=%d agents=%s", request_id, symbol, len(payload["candles"]), agents)
+    candles = payload["candles"]
+    logger.info(
+        "ANALYSIS RECEIVED request_id=%s snapshot=%s",
+        request_id,
+        _log_json({
+            "instrument": payload["instrument"],
+            "timeframe": payload["timeframe"],
+            "sent_at": payload["sent_at"],
+            "window": payload["window"],
+            "candles": {
+                "count": len(candles),
+                "first_timestamp": candles[0].get("timestamp"),
+                "last_timestamp": candles[-1].get("timestamp"),
+                "last_ohlc": {key: candles[-1].get(key) for key in ("open", "high", "low", "close")},
+                "latest_tick_volume": candles[-1].get("tick_volume"),
+                "latest_real_volume": candles[-1].get("real_volume"),
+            },
+            "current_quote": payload["current_quote"],
+            "tick_flow": payload["tick_flow"],
+            "symbol_properties": payload["symbol_properties"],
+            "preferences": payload["preferences"],
+            "unavailable_fields": payload["unavailable_fields"],
+            "agents_enabled": agents,
+            "agents_configured": configured_agents,
+        }),
+    )
     stage_started = time.perf_counter()
     indicators = calculate_indicators(payload)
     log_analysis_stage(request_id, "indicators", "completed", stage_started)
+    logger.info("ANALYSIS INDICATORS request_id=%s data=%s", request_id, _log_json(indicators))
     market_deadline = _market_deadline(payload)
     observed = datetime.now(timezone.utc)
     technical_evidence = {
@@ -212,6 +334,8 @@ async def _analyze(payload: Any) -> JSONResponse:
         except SQLAlchemyError as exc:
             log_storage_failure("save_no_signal", request_id, exc)
             return error_response(request_id, "storage_unavailable", "Local analysis storage is unavailable; apply database migrations and check DATABASE_URL.", True, 503)
+        log_analysis_result(response, symbol=symbol, candle_count=len(payload["candles"]), started_at=started)
+        logger.info("ANALYSIS RESPONSE request_id=%s http_status=200 body=%s", request_id, _log_json(response))
         return JSONResponse(status_code=200, content=response)
 
     def provider_key() -> str | None:
@@ -223,6 +347,15 @@ async def _analyze(payload: Any) -> JSONResponse:
             raise OpenRouterError("credential_storage_unavailable", "Local credential storage is unavailable.", retryable=True) from exc
 
     client = OpenRouterClient(provider_key)
+    logger.info(
+        "ANALYSIS MODELS request_id=%s configured=%s",
+        request_id,
+        _log_json({
+            "news_analysis": client.news_model if agents["news_analysis"] else None,
+            "technical_interpretation": client.technical_model if agents["technical_interpretation"] else None,
+            "decision": client.model if agents["decision"] else None,
+        }),
+    )
     context = {"snapshot": payload, "indicators": indicators, "evidence": sources}
     active_subagents: list[str] = []
     subagent_outputs: dict[str, dict] = {}
@@ -237,6 +370,7 @@ async def _analyze(payload: Any) -> JSONResponse:
             rss_evidence = [source.as_evidence() for source in RSSNewsAdapter().collect(symbol)]
             sources.extend(rss_evidence)
             log_analysis_stage(request_id, "news_feeds", "completed", stage_started)
+            logger.info("ANALYSIS NEWS_FEEDS request_id=%s feeds=%d evidence=%s", request_id, len(rss_evidence), _log_json(rss_evidence))
             news_context = {
                 "instrument": {"logical_symbol": symbol},
                 "as_of": _iso(datetime.now(timezone.utc)),
@@ -244,6 +378,8 @@ async def _analyze(payload: Any) -> JSONResponse:
                 "existing_news_evidence": rss_evidence,
             }
             provider_started = time.perf_counter()
+            log_model_event(request_id, "news_analysis", "START", client.news_model,
+                            prompt_version=PROMPT_VERSIONS["news_analysis"], rss_evidence_count=len(rss_evidence))
             for attempt in range(2):
                 try:
                     news_analysis = await client.analyze_news(news_context)
@@ -254,6 +390,8 @@ async def _analyze(payload: Any) -> JSONResponse:
                     logger.warning("News analysis invalid output; retrying once request_id=%s diagnostic=%s", request_id, exc.message)
                     news_context = {**news_context, "format_feedback": exc.message}
             log_analysis_stage(request_id, provider_stage, "completed", provider_started)
+            log_model_event(request_id, "news_analysis", "RESULT", news_analysis.get("model_id", client.news_model),
+                            output=news_analysis)
             if news_analysis["status"] == "unavailable":
                 tool_use = news_analysis.get("tool_use")
                 counts = " ".join(
@@ -283,8 +421,12 @@ async def _analyze(payload: Any) -> JSONResponse:
         if agents["technical_interpretation"] and datetime.now(timezone.utc) < market_deadline:
             provider_stage = "technical_interpretation"
             provider_started = time.perf_counter()
+            log_model_event(request_id, provider_stage, "START", client.technical_model,
+                            prompt_version=PROMPT_VERSIONS["technical_interpretation"])
             technical_interpretation = await client.interpret_technical(context)
             log_analysis_stage(request_id, provider_stage, "completed", provider_started)
+            log_model_event(request_id, provider_stage, "RESULT", technical_interpretation.get("model_id", client.technical_model),
+                            output=technical_interpretation)
             active_subagents.append("technical_interpretation")
             subagent_outputs["technical_interpretation"] = technical_interpretation
             technical_evidence["observed_at"] = _iso(datetime.now(timezone.utc))
@@ -307,13 +449,25 @@ async def _analyze(payload: Any) -> JSONResponse:
                 "active_subagents": active_subagents,
                 "subagent_outputs": subagent_outputs,
             }
+            log_model_event(request_id, provider_stage, "START", client.model,
+                            prompt_version=PROMPT_VERSIONS["decision"], entry_strictness=entry_strictness,
+                            active_subagents=active_subagents)
             candidate = await client.decide(decision_context)
             log_analysis_stage(request_id, provider_stage, "completed", provider_started)
+            log_model_event(request_id, provider_stage, "RESULT", candidate.get("model_id", client.model),
+                            output=candidate)
             versions.append({"component": "decision_model", "version": candidate["model_id"], "model_id": candidate["model_id"]})
         elif agents["decision"]:
             log_analysis_stage(request_id, "decision", "skipped_stale")
     except OpenRouterError as exc:
-        logger.warning("Analysis stage=%s state=failed request_id=%s error_code=%s duration_ms=%d", provider_stage, request_id, exc.code, int((time.perf_counter() - provider_started) * 1000))
+        logger.warning(
+            "Analysis stage=%s state=failed request_id=%s error_code=%s message=%s duration_ms=%d",
+            provider_stage,
+            request_id,
+            exc.code,
+            exc.message,
+            int((time.perf_counter() - provider_started) * 1000),
+        )
         response = error_payload(request_id, exc.code, exc.message, exc.retryable)
         try:
             repository.save(payload, response, versions=versions, evidence=sources, macro_execution_id=macro_id)
@@ -321,6 +475,7 @@ async def _analyze(payload: Any) -> JSONResponse:
         except SQLAlchemyError as storage_exc:
             log_storage_failure("save_provider_error", request_id, storage_exc)
             return error_response(request_id, "storage_unavailable", "Local analysis storage is unavailable; apply database migrations and check DATABASE_URL.", True, 503)
+        logger.error("ANALYSIS RESPONSE request_id=%s http_status=503 body=%s", request_id, _log_json(response))
         return JSONResponse(status_code=503, content=response)
 
     completed = datetime.now(timezone.utc)
@@ -340,12 +495,18 @@ async def _analyze(payload: Any) -> JSONResponse:
         except RiskValidationError as exc:
             response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code=exc.reason_code, reason=exc.message)
     from scripts.backend_contract import validate_response
-    validate_response(response, now=completed, expected_request_id=request_id,
-                      expected_instrument=payload["instrument"], tick_size=payload["symbol_properties"]["tick_size"])
+    try:
+        validate_response(response, now=completed, expected_request_id=request_id,
+                          expected_instrument=payload["instrument"], tick_size=payload["symbol_properties"]["tick_size"])
+    except ContractError as exc:
+        logger.exception("ANALYSIS RESPONSE INVALID request_id=%s validation_error=%s response=%s",
+                         request_id, str(exc), _log_json(response))
+        raise
     try:
         persist(response)
     except SQLAlchemyError as exc:
         log_storage_failure("save_analysis", request_id, exc)
         return error_response(request_id, "storage_unavailable", "Local analysis storage is unavailable; apply database migrations and check DATABASE_URL.", True, 503)
-    logger.info("Analysis request completed request_id=%s status=%s duration_ms=%d", request_id, response["status"], int((time.perf_counter() - started) * 1000))
+    log_analysis_result(response, symbol=symbol, candle_count=len(payload["candles"]), started_at=started)
+    logger.info("ANALYSIS RESPONSE request_id=%s http_status=200 body=%s", request_id, _log_json(response))
     return JSONResponse(status_code=200, content=response)

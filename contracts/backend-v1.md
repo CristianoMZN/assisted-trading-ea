@@ -112,7 +112,7 @@ O arquivo examples/request-valid.json ilustra o formato estrutural, mas contém 
 | `reference_price` | número | Preço de entrada: BUY deve coincidir com `current_quote.ask` e SELL com `current_quote.bid`, dentro de um tick. |
 | `stop_loss`, `take_profit` | número | Preços positivos alinhados ao tick. BUY: `stop_loss < reference_price < take_profit`. SELL: `take_profit < reference_price < stop_loss`. |
 | `risk_reward` | string | `1:2` ou `1:3`; deve corresponder a `preferences.risk_reward` e à razão entre as distâncias dentro de um tick. |
-| `scenario` | string | Explicação curta, não vazia, até 240 caracteres. |
+| `scenario` | string | Explicação curta, não vazia, em português brasileiro, até 240 caracteres. Chaves e enumerações fixas permanecem conforme os valores definidos no contrato. |
 | `confidence` | string | `low`, `medium` ou `high`. |
 | `estimated_loss` | número | Perda bruta estimada mais custo de ida e volta para `preferences.contracts`, na moeda da conta. Incluído pelo backend após validação de risco. |
 | `net_expected_reward` | número | Retorno bruto estimado menos custo de ida e volta para a quantidade configurada, na moeda da conta; precisa ser positivo. Incluído pelo backend após validação de risco. |

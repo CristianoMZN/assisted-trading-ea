@@ -45,4 +45,41 @@ string ConfiguredSymbol()
    return _Symbol;
   }
 
+bool ReadSymbolVolumeLimits(const string symbol, double &minimum, double &maximum,
+                            double &step, string &error)
+  {
+   minimum = 0.0;
+   maximum = 0.0;
+   step = 0.0;
+   error = "";
+   if(StringLen(symbol) == 0)
+     {
+      error = "Nome do símbolo negociável está vazio";
+      return false;
+     }
+   ResetLastError();
+   if(!SymbolSelect(symbol, true))
+     {
+      int select_error = GetLastError();
+      error = StringFormat("Símbolo negociável '%s' indisponível no MT5 (SymbolSelect, erro %d)",
+                           symbol, select_error);
+      return false;
+     }
+
+   ResetLastError();
+   bool minimum_read = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN, minimum);
+   bool maximum_read = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX, maximum);
+   bool step_read = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP, step);
+   int read_error = GetLastError();
+   if(!minimum_read || !maximum_read || !step_read ||
+      !MathIsValidNumber(minimum) || !MathIsValidNumber(maximum) || !MathIsValidNumber(step) ||
+      minimum <= 0.0 || maximum < minimum || step <= 0.0)
+     {
+      error = StringFormat("Não foi possível obter limites de quantidade válidos para %s (erro MT5 %d)",
+                           symbol, read_error);
+      return false;
+     }
+   return true;
+  }
+
 #endif
