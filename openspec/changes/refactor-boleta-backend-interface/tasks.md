@@ -18,5 +18,5 @@
 
 ## 3. Integração
 
-- [ ] 3.1 Executar testes de contrato, backend e verificações integradas disponíveis; conferir que existem somente `GET /health` e `POST /v1/analyze`.
+- [x] 3.1 Executar testes de contrato, backend e verificações integradas disponíveis; conferir que existem somente `GET /health` e `POST /v1/analyze`.
 - [ ] 3.2 Entregar fontes e roteiro para o usuário compilar no MetaEditor e testar no MT5 dele, incluindo conta demo, volumes, reinício e limite diário; registrar validação MT5 como pendente até retorno do usuário.
