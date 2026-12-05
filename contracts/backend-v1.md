@@ -1,6 +1,6 @@
 # Contrato EA ↔ backend Python, versão 1
 
-O EA faz `POST` periódico para `POST /v1/analyze` no backend Python/FastAPI configurado pelo cliente, com intervalo selecionável de 1 a 5 minutos. Não faz polling quando já existe posição aberta no símbolo. O backend valida a requisição e calcula indicadores reproduzíveis. Conforme os flags do processo, executa os subagentes NEWS e interpretação técnica, aguarda seus resultados e os envia ao agente DECISION para revisão e decisão final. Aplica validações determinísticas de risco antes de responder. Se NEWS estiver desativado, a rota não coleta RSS, não pesquisa a web e não exige cache macro. Mensagens usam UTF-8 e timestamps ISO 8601 com fuso horário. Versão incompatível retorna erro HTTP, corpo inválido retorna erro HTTP e snapshot vencido retorna `no_signal` sem decisão acionável.
+O EA faz `POST` periódico para `POST /v1/analyze` no backend Python/FastAPI configurado pelo cliente, com intervalo selecionável de 1 a 5 minutos. Não faz polling quando já existe posição aberta no símbolo. O backend valida a requisição, calcula indicadores reproduzíveis e executa a interpretação técnica quando habilitada, antes do DECISION. Aplica validações determinísticas de risco antes de responder. NEWS está inativo na rota: não há coleta RSS, pesquisa web ou consulta a cache macro, mesmo com configuração legada habilitada. Mensagens usam UTF-8 e timestamps ISO 8601 com fuso horário. Versão incompatível retorna erro HTTP, corpo inválido retorna erro HTTP e snapshot vencido retorna `no_signal` sem decisão acionável.
 
 ## Superfície HTTP
 
@@ -17,15 +17,15 @@ Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os
   "contract_version": "1.1",
   "agents": {
     "decision": true,
-    "news_analysis": true,
+    "news_analysis": false,
     "technical_interpretation": true
   }
 }
 ```
 
-Os valores booleanos variam conforme a configuração do processo. O exemplo também está em [`contracts/examples/health.json`](examples/health.json).
+Os flags de decisão e interpretação variam conforme a configuração; `news_analysis` é sempre `false` no fluxo online. O exemplo também está em [`contracts/examples/health.json`](examples/health.json).
 
-Um valor inválido em `AGENT_DECISION_ENABLED`, `AGENT_NEWS_ANALYSIS_ENABLED` ou `AGENT_TECHNICAL_INTERPRETATION_ENABLED` pode causar erro HTTP 500 não estruturado durante a leitura do health check; use somente valores booleanos aceitos, conforme `backend/config.py`.
+Um valor inválido em `AGENT_DECISION_ENABLED` ou `AGENT_TECHNICAL_INTERPRETATION_ENABLED` pode causar erro HTTP 500 não estruturado durante a leitura do health check. `AGENT_NEWS_ANALYSIS_ENABLED` é ignorado pela API.
 
 Para testar pelo Hoppscotch, gere um snapshot sintético atualizado com `.venv/bin/python -m backend generate-test-request ...` e envie-o para o mesmo `POST /v1/analyze` usado pelo EA. Assim, o teste exercita o contrato e o fluxo de análise configurado na rota real.
 
@@ -168,7 +168,6 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 | 503 | `provider_unavailable` | Provedor inacessível ou resposta HTTP de falha; repetibilidade depende do status do provedor (429/5xx são repetíveis). |
 | 503 | `model_parameters_unsupported` | Modelo não suporta combinação de ferramentas/saída estruturada solicitada. |
 | 503 | `invalid_model_output` | Resposta do modelo ausente ou não conforme ao schema. |
-| 503 | `research_unavailable` | A pesquisa NEWS obrigatória não foi concluída; `retryable=true`. |
 | 503 | `storage_unavailable` | Persistência local indisponível, por exemplo migrações ausentes; `retryable=true`. |
 
 O FastAPI valida a sintaxe JSON antes de chamar a função da rota. JSON malformado no fio ou corpo vazio, portanto, pode gerar HTTP 422 no formato padrão do FastAPI (`detail`), sem o envelope acima. Um JSON válido cujo valor é array, string não decodificável ou outro tipo que não objeto recebe `invalid_request`. O backend também aceita uma camada de string JSON válida para compatibilidade com clientes que serializam variável de corpo. Falhas internas não tratadas podem retornar HTTP 500 no formato padrão do FastAPI; não fazem parte dos envelopes de erro controlados da aplicação.
@@ -196,10 +195,8 @@ Todo bloco tem type, status, source, observed_at, valid_until e summary; também
 | type | Quando aparece | Dados e status |
 | --- | --- | --- |
 | technical | Sempre, com os indicadores calculados do snapshot. | data contém o status do cálculo (ready, partial ou insufficient), versão, valores, campos ausentes e interpretação determinística. Com o agente técnico ativo, também contém model_interpretation (trend, momentum, summary, model_id). O status do bloco é valid ou insufficient. |
-| news | Um bloco por feed configurado quando NEWS está ativo; sem feeds, um bloco configuration. | data é uma lista de notícias (title, summary, published_at, source). Status: available, empty, unavailable ou not_configured. |
-| macroeconomic_news | Quando NEWS está ativo e a pesquisa termina com available ou no_relevant_news. | data contém instrument, items, completed_at, model_id e prompt_version. Pesquisa unavailable não gera bloco: o endpoint responde HTTP 503 research_unavailable. |
 
-DECISION e os dois subagentes só rodam quando AGENT_DECISION_ENABLED está ativo. NEWS e interpretação técnica também precisam de seus próprios flags habilitados. Se DECISION estiver desativado, a análise responde decision_agent_disabled sem chamar subagentes, mesmo que seus flags estejam ativos. NEWS desativado não coleta feeds nem faz pesquisa macro.
+DECISION e a interpretação técnica só rodam quando AGENT_DECISION_ENABLED está ativo; a interpretação também requer seu próprio flag. Se DECISION estiver desativado, a análise responde decision_agent_disabled sem chamar a interpretação. NEWS não participa da rota. O comando manual legado `refresh-macro` e seus dados persistidos permanecem separados da análise online.
 
 ## Fixtures e validação
 

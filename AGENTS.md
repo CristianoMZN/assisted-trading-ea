@@ -48,7 +48,7 @@ Não crie outras rotas, aliases de análise, rotas de administração ou endpoin
 
 ### `GET /health`
 
-Com configuração válida, retorna HTTP 200 com JSON contendo `status` (`ok`), `service_version`, `contract_version` e `agents`, objeto com os booleanos `decision`, `news_analysis` e `technical_interpretation`. Os valores dos agentes refletem a configuração efetiva do processo. Um flag de agente que não seja booleano válido pode resultar em HTTP 500 não estruturado. Não enviar body nem parâmetros de query.
+Com configuração válida, retorna HTTP 200 com JSON contendo `status` (`ok`), `service_version`, `contract_version` e `agents`, objeto com os booleanos `decision`, `news_analysis` e `technical_interpretation`. NEWS é sempre `false` online; os outros valores refletem a configuração efetiva. Um flag de agente ativo que não seja booleano válido pode resultar em HTTP 500 não estruturado. Não enviar body nem parâmetros de query.
 
 ### `POST /v1/analyze`
 
@@ -97,20 +97,19 @@ HTTP 200 contém sempre `schema_version`, `message_type: "analysis_response"`, `
 | `actionable` | `decision` tem `direction` (`BUY`/`SELL`), `entry_type` (sempre `MARKET`), `reference_price`, `stop_loss`, `take_profit`, `risk_reward` (`1:2`/`1:3`), `scenario`, `confidence` (`low`/`medium`/`high`), `estimated_loss` e `net_expected_reward`. `reason_code` e `reason` são `null`. |
 | `no_signal` | `decision` é `null`; `reason_code` é código snake_case estável e `reason` é texto não vazio. |
 
-`sources` é array de evidências usadas/calculadas. Todo bloco tem `type`, `status`, `source`, `observed_at`, `valid_until` e `summary`, e pode incluir `data`. Os tipos atuais documentados são `technical`, `news` e `macroeconomic_news`; seus dados específicos estão em `contracts/backend-v1.md`. O backend não executa ordens.
+`sources` é array de evidências usadas/calculadas. Todo bloco tem `type`, `status`, `source`, `observed_at`, `valid_until` e `summary`, e pode incluir `data`. O fluxo online produz evidência `technical`; seus dados estão em `contracts/backend-v1.md`. O backend não executa ordens.
 
 Os códigos `no_signal` implementados/documentados são: `insufficient_market_data`, `stale_market_snapshot`, `decision_agent_disabled`, `model_no_signal`, `invalid_direction`, `symbol_properties_unavailable`, `invalid_prices`, `entry_price_mismatch`, `invalid_price_order`, `off_tick`, `stop_level_violation`, `risk_limit_unconfigured`, `max_stop_exceeded`, `risk_reward_mismatch`, `max_loss_exceeded` e `net_return_non_positive`. A lista completa e as condições estão no contrato; ao adicionar/remover código, atualize código, contrato, README e exemplos correspondentes.
 
-Erros de aplicação usam `{schema_version, message_type: "error", request_id, error: {code, message, retryable}}`: HTTP 400 `unsupported_schema_version`; HTTP 422 `invalid_request`; HTTP 503 pode incluir `provider_key_missing`, `model_not_configured`, `credential_storage_unavailable`, `provider_timeout`, `provider_unavailable`, `model_parameters_unsupported`, `invalid_model_output`, `research_unavailable` ou `storage_unavailable`. JSON sintaticamente malformado ou body vazio pode ser rejeitado pelo FastAPI antes da rota em HTTP 422 com formato FastAPI (`detail`), sem o envelope da aplicação. Não prometa envelope próprio nesse caso.
+Erros de aplicação usam `{schema_version, message_type: "error", request_id, error: {code, message, retryable}}`: HTTP 400 `unsupported_schema_version`; HTTP 422 `invalid_request`; HTTP 503 pode incluir `provider_key_missing`, `model_not_configured`, `credential_storage_unavailable`, `provider_timeout`, `provider_unavailable`, `model_parameters_unsupported`, `invalid_model_output` ou `storage_unavailable`. JSON sintaticamente malformado ou body vazio pode ser rejeitado pelo FastAPI antes da rota em HTTP 422 com formato FastAPI (`detail`), sem o envelope da aplicação. Não prometa envelope próprio nesse caso.
 
 ### Fluxo dos agentes
 
 1. O backend valida o contrato, calcula indicadores técnicos determinísticos e monta evidências do snapshot.
-2. O agente **NEWS** (`news_analysis`), quando habilitado, agrega feeds RSS configurados e pesquisa contexto macro via OpenRouter. Se o NEWS estiver desligado, não coleta RSS, não pesquisa a web nem depende de cache macro. Falha da pesquisa NEWS obrigatória resulta em erro `research_unavailable`.
-3. O agente de **interpretação técnica** (`technical_interpretation`), quando habilitado, interpreta os indicadores e contexto; é um subagente, separado do cálculo determinístico.
-4. O agente **DECISION** é o agente principal: recebe as evidências e saídas dos subagentes ativos, decide `BUY`, `SELL` ou `NO_SIGNAL` e propõe níveis. O backend valida a proposta com regras determinísticas de preço, tick, stop, RR, perda, custo e retorno líquido. Só depois disso responde `actionable`.
+2. O agente de **interpretação técnica** (`technical_interpretation`), quando habilitado, interpreta os indicadores e contexto; é um subagente, separado do cálculo determinístico.
+3. O agente **DECISION** é o agente principal: recebe as evidências e a saída técnica disponível, decide `BUY`, `SELL` ou `NO_SIGNAL` e propõe níveis. O backend valida a proposta com regras determinísticas de preço, tick, stop, RR, perda, custo e retorno líquido. Só depois disso responde `actionable`.
 
-Flags: `AGENT_DECISION_ENABLED`, `AGENT_NEWS_ANALYSIS_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`. DECISION desativado impede a execução dos subagentes e gera `decision_agent_disabled`. Os flags dos subagentes só têm efeito com DECISION habilitado. Para defaults, modelos e configurações adicionais, consulte `.env.example` e `backend/README.md`.
+Flags online: `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`. DECISION desativado impede a interpretação e gera `decision_agent_disabled`. NEWS é sempre inativo na API, mesmo com `AGENT_NEWS_ANALYSIS_ENABLED` legado: não há RSS, pesquisa web nem consulta a cache macro. O comando macro legado permanece separado. Para defaults, modelos e configurações adicionais, consulte `.env.example` e `backend/README.md`.
 
 ## Boleta MQL5 e tipos de operação
 

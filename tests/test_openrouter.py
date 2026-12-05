@@ -47,14 +47,56 @@ class OpenRouterClientTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "provider_key_missing")
 
     def test_structured_candidate_is_validated_and_model_id_returned(self):
+        def respond(request):
+            from backend.openrouter import DECISION_SCHEMA, OPENROUTER_CHAT_COMPLETIONS_URL
+            self.assertEqual(str(request.url), OPENROUTER_CHAT_COMPLETIONS_URL)
+            self.assertEqual(request.method, "POST")
+            self.assertEqual(request.headers["authorization"], "Bearer secret-test-key")
+            self.assertEqual(request.headers["content-type"], "application/json")
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], "test/model")
+            self.assertEqual(body["provider"], {"require_parameters": True})
+            self.assertTrue(body["response_format"]["json_schema"]["strict"])
+            self.assertEqual(body["response_format"]["json_schema"]["schema"], DECISION_SCHEMA)
+            self.assertEqual(json.loads(body["messages"][1]["content"]), {"market": "snapshot"})
+            self.assertNotIn("tools", body)
+            return provider_response(candidate())
+
         client = OpenRouterClient(
             lambda: "secret-test-key",
             model="test/model",
-            transport=httpx.MockTransport(lambda request: provider_response(candidate())),
+            transport=httpx.MockTransport(respond),
         )
         result = self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(result["action"], "BUY")
         self.assertEqual(result["model_id"], "test/provider-model")
+
+    def test_technical_request_uses_its_own_model_and_schema(self):
+        def respond(request):
+            from backend.openrouter import TECHNICAL_INTERPRETATION_SCHEMA
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], "test/technical")
+            self.assertTrue(body["response_format"]["json_schema"]["strict"])
+            self.assertEqual(body["response_format"]["json_schema"]["schema"], TECHNICAL_INTERPRETATION_SCHEMA)
+            self.assertNotIn("tools", body)
+            return provider_response({"trend": "sideways", "momentum": "mixed", "summary": "Contexto misto."})
+
+        client = OpenRouterClient(lambda: "secret-test-key", model="test/decision", technical_model="test/technical", transport=httpx.MockTransport(respond))
+        result = self.run_async(client.interpret_technical({"snapshot": {}}))
+        self.assertEqual(result["model_id"], "test/provider-model")
+
+    def test_decision_output_boundaries_and_safe_http_errors(self):
+        self.assertEqual(validate_candidate({**candidate(), "scenario": "x" * 240})["scenario"], "x" * 240)
+        for status, retryable in ((400, False), (429, True), (500, True)):
+            with self.subTest(status=status):
+                client = OpenRouterClient(lambda: "secret-test-key", model="test/model", transport=httpx.MockTransport(
+                    lambda _request: httpx.Response(status, text="secret-test-key private body")))
+                with self.assertRaises(OpenRouterError) as caught:
+                    self.run_async(client.decide({"market": "snapshot"}))
+                self.assertEqual(caught.exception.code, "provider_unavailable")
+                self.assertEqual(caught.exception.retryable, retryable)
+                self.assertNotIn("secret-test-key", caught.exception.message)
+                self.assertNotIn("private body", caught.exception.message)
 
     def test_timeout_is_non_actionable_and_redacted(self):
         def timeout(_request):

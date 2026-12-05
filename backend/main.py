@@ -16,9 +16,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from backend.config import CONTRACT_VERSION, SERVICE_VERSION, agent_enabled, decision_entry_strictness, macro_validity_minutes
+from backend.config import CONTRACT_VERSION, SERVICE_VERSION, online_agent_enabled as agent_enabled, decision_entry_strictness
 from backend.database import get_session_factory
-from backend.news import RSSNewsAdapter
 from backend.openrouter import OpenRouterClient, OpenRouterError
 from backend.prompts import ANALYSIS_VERSIONS, PROMPT_VERSIONS
 from backend.repository import AnalysisRepository
@@ -310,18 +309,15 @@ async def _analyze(payload: Any) -> JSONResponse:
     active_components = {"technical_indicators"}
     if agents["technical_interpretation"]:
         active_components.add("technical_interpretation")
-    if agents["news_analysis"]:
-        active_components.add("news_analysis")
     if agents["decision"]:
         active_components.add("decision")
     versions = [{"component": name, "version": version} for name, version in ANALYSIS_VERSIONS.items()
                 if name in active_components]
     repository = AnalysisRepository(get_session_factory())
-    macro_id = None
 
     def persist(response: dict) -> None:
         stage_started = time.perf_counter()
-        repository.save(payload, response, versions=versions, macro_execution_id=macro_id)
+        repository.save(payload, response, versions=versions)
         repository.prune()
         log_analysis_stage(request_id, "persistence", "completed", stage_started)
 
@@ -351,7 +347,6 @@ async def _analyze(payload: Any) -> JSONResponse:
         "ANALYSIS MODELS request_id=%s configured=%s",
         request_id,
         _log_json({
-            "news_analysis": client.news_model if agents["news_analysis"] else None,
             "technical_interpretation": client.technical_model if agents["technical_interpretation"] else None,
             "decision": client.model if agents["decision"] else None,
         }),
@@ -359,64 +354,11 @@ async def _analyze(payload: Any) -> JSONResponse:
     context = {"snapshot": payload, "indicators": indicators, "evidence": sources}
     active_subagents: list[str] = []
     subagent_outputs: dict[str, dict] = {}
-    news_analysis = None
     technical_interpretation = None
     candidate = None
-    provider_stage = "news_analysis"
+    provider_stage = "technical_interpretation"
     provider_started = time.perf_counter()
     try:
-        if agents["news_analysis"]:
-            stage_started = time.perf_counter()
-            rss_evidence = [source.as_evidence() for source in RSSNewsAdapter().collect(symbol)]
-            sources.extend(rss_evidence)
-            log_analysis_stage(request_id, "news_feeds", "completed", stage_started)
-            logger.info("ANALYSIS NEWS_FEEDS request_id=%s feeds=%d evidence=%s", request_id, len(rss_evidence), _log_json(rss_evidence))
-            news_context = {
-                "instrument": {"logical_symbol": symbol},
-                "as_of": _iso(datetime.now(timezone.utc)),
-                "timezone": "America/Sao_Paulo",
-                "existing_news_evidence": rss_evidence,
-            }
-            provider_started = time.perf_counter()
-            log_model_event(request_id, "news_analysis", "START", client.news_model,
-                            prompt_version=PROMPT_VERSIONS["news_analysis"], rss_evidence_count=len(rss_evidence))
-            for attempt in range(2):
-                try:
-                    news_analysis = await client.analyze_news(news_context)
-                    break
-                except OpenRouterError as exc:
-                    if exc.code != "invalid_model_output" or attempt:
-                        raise
-                    logger.warning("News analysis invalid output; retrying once request_id=%s diagnostic=%s", request_id, exc.message)
-                    news_context = {**news_context, "format_feedback": exc.message}
-            log_analysis_stage(request_id, provider_stage, "completed", provider_started)
-            log_model_event(request_id, "news_analysis", "RESULT", news_analysis.get("model_id", client.news_model),
-                            output=news_analysis)
-            if news_analysis["status"] == "unavailable":
-                tool_use = news_analysis.get("tool_use")
-                counts = " ".join(
-                    f"{name}={tool_use[name]}" for name in ("web_search_requests", "web_fetch_requests")
-                    if isinstance(tool_use, dict) and name in tool_use
-                )
-                detail = "Web research could not be completed."
-                if counts:
-                    detail += f" {counts}"
-                raise OpenRouterError("research_unavailable", detail, retryable=True)
-            active_subagents.append("news_analysis")
-            subagent_outputs["news_analysis"] = news_analysis
-            versions.append({"component": "news_analysis_model", "version": news_analysis["model_id"], "model_id": news_analysis["model_id"]})
-            news_completed = datetime.now(timezone.utc)
-            news_valid_until = _iso(news_completed + timedelta(minutes=macro_validity_minutes()))
-            sources.append({
-                "type": "macroeconomic_news", "status": news_analysis["status"],
-                "source": "openrouter-web-research", "observed_at": _iso(news_completed),
-                "valid_until": news_valid_until, "summary": news_analysis["summary"],
-                "data": {"instrument": symbol, "items": news_analysis["items"],
-                         "completed_at": _iso(news_completed), "model_id": news_analysis["model_id"],
-                         "prompt_version": PROMPT_VERSIONS["news_analysis"]},
-            })
-            versions.append({"component": "news_analysis_prompt", "version": PROMPT_VERSIONS["news_analysis"]})
-
         context["evidence"] = sources
         if agents["technical_interpretation"] and datetime.now(timezone.utc) < market_deadline:
             provider_stage = "technical_interpretation"
@@ -470,7 +412,7 @@ async def _analyze(payload: Any) -> JSONResponse:
         )
         response = error_payload(request_id, exc.code, exc.message, exc.retryable)
         try:
-            repository.save(payload, response, versions=versions, evidence=sources, macro_execution_id=macro_id)
+            repository.save(payload, response, versions=versions, evidence=sources)
             repository.prune()
         except SQLAlchemyError as storage_exc:
             log_storage_failure("save_provider_error", request_id, storage_exc)

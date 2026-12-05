@@ -5,17 +5,6 @@ Define the conditional execution of news and technical subagents and the consoli
 
 ## Requirements
 
-### Requirement: Evidências de notícias são rastreáveis
-A análise jornalística SHALL usar fontes configuradas e retornar evidências pertinentes com fonte, horário de publicação ou coleta e resumo, distinguindo ausência de notícia de falha de consulta.
-
-#### Scenario: Fontes retornam notícias pertinentes
-- **WHEN** a busca encontra notícias recentes relacionadas ao instrumento ou a fatores de mercado relevantes
-- **THEN** a resposta inclui evidências atribuídas às fontes e seus horários disponíveis
-
-#### Scenario: Busca não encontra notícias ou falha
-- **WHEN** não há notícia pertinente ou a fonte está indisponível
-- **THEN** a análise registra respectivamente ausência de evidência ou indisponibilidade e não inventa notícias
-
 ### Requirement: Análise técnica usa somente dados recebidos
 A análise técnica SHALL derivar indicadores e condições do snapshot recebido, identificar dados insuficientes e manter cálculos observáveis reproduzíveis fora da geração de texto do modelo.
 
@@ -30,38 +19,34 @@ Com cinco a 19 candles M5 válidos, SHALL calcular somente os indicadores possí
 - **THEN** o resultado identifica os dados ausentes e não inventa indicadores
 
 ### Requirement: Decisão de modelo usa OpenRouter configurado pelo operador
-A etapa de decisão SHALL usar a chave OpenRouter fornecida pelo próprio operador e um modelo configurado, produzindo apenas a decisão estruturada, confiança calibrada e justificativa curta a partir das evidências fornecidas.
+A etapa de decisão SHALL usar a chave OpenRouter fornecida pelo próprio operador e um modelo configurado, produzindo apenas uma decisão estruturada, confiança calibrada e justificativa curta a partir do snapshot, dos indicadores determinísticos e das evidências técnicas disponíveis. Os agentes de interpretação técnica e decisão SHALL aceitar configurações de modelo independentes. Quando a interpretação técnica estiver habilitada, ela SHALL ser executada antes da decisão e fornecida como evidência contextual, sem substituir os indicadores ou as validações determinísticas.
 
-Os agentes de interpretação técnica e decisão SHALL aceitar configurações de modelo independentes. A interpretação técnica SHALL ser executada antes da decisão e fornecida como evidência contextual, sem substituir os indicadores ou as validações determinísticas.
+NEWS SHALL permanecer desativado no fluxo online, independentemente do valor de configurações legadas. O backend SHALL ignorar `AGENT_NEWS_ANALYSIS_ENABLED` para orquestração, não SHALL chamar RSS nem pesquisa web, e SHALL reportar `news_analysis: false` em `/health`. Uma configuração legada não SHALL ser representada como análise executada.
 
-DECISION SHALL be the principal agent and SHALL receive the active subagent list and outputs from NEWS and technical interpretation. Each subagent SHALL be called only when its boolean configuration flag is enabled. DECISION SHALL review the available outputs against the original snapshot, deterministic indicators, and attributed evidence; an inactive subagent SHALL not be represented as having produced an analysis.
-
-NEWS SHALL run for the current analysis request when enabled. When NEWS is disabled, the backend SHALL skip RSS collection, web research, and any macro-cache prerequisite, then continue with the other enabled agents. When technical interpretation is disabled, DECISION SHALL receive the snapshot and deterministic indicators without a model interpretation.
-
-DECISION SHALL receive the effective entry strictness from the optional request preference `entry_strictness` (integer 0–100) or, when omitted, from `AGENT_DECISION_ENTRY_STRICTNESS` (default 50). The setting SHALL guide the evidence threshold for proposing an entry. Deterministic risk checks apply at every level.
-
-#### Scenario: NEWS is disabled
-- **WHEN** `AGENT_NEWS_ANALYSIS_ENABLED` is false for an analysis request
-- **THEN** the backend skips RSS and web research, does not require macro cache, and passes only the other enabled agent outputs to DECISION
-
-#### Scenario: Technical interpretation is disabled
-- **WHEN** `AGENT_TECHNICAL_INTERPRETATION_ENABLED` is false
-- **THEN** the backend skips that model call and DECISION receives the deterministic indicators without a technical model output
+DECISION SHALL ser o agente principal e receber a lista e saídas dos agentes ativos. Se a interpretação técnica estiver desabilitada, DECISION SHALL receber o snapshot e os indicadores determinísticos sem saída de interpretação de modelo. DECISION SHALL receber o rigor de entrada efetivo de `preferences.entry_strictness` (inteiro 0–100) ou, se omitido, de `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50). O rigor SHALL orientar o limiar de evidências; validações determinísticas de risco aplicam-se em todos os níveis.
 
 #### Scenario: Decision reviews enabled subagents
-- **WHEN** one or both subagents are enabled and return valid structured output
-- **THEN** DECISION receives their outputs with the active-agent list and produces the final candidate for deterministic validation
+- **WHEN** há dados técnicos suficientes, DECISION e interpretação técnica estão habilitados e os modelos respondem validamente
+- **THEN** a interpretação técnica é chamada primeiro e DECISION recebe o snapshot, os indicadores e sua interpretação para propor `BUY`, `SELL` ou `NO_SIGNAL`
+
+#### Scenario: NEWS is disabled
+- **WHEN** uma requisição é processada e `AGENT_NEWS_ANALYSIS_ENABLED` está ausente, falso ou verdadeiro
+- **THEN** o backend não coleta RSS, não faz pesquisa web, não consulta cache macro e não inclui NEWS como agente ativo
+
+#### Scenario: Technical interpretation is disabled
+- **WHEN** `AGENT_TECHNICAL_INTERPRETATION_ENABLED` é falso
+- **THEN** o backend não chama esse modelo e DECISION recebe o snapshot e os indicadores determinísticos sem saída de interpretação técnica
 
 #### Scenario: Decisão recebida do modelo
 - **WHEN** o provedor retorna uma resposta que corresponde ao formato de decisão
-- **THEN** o backend valida e associa a resposta à versão do modelo e dos prompts usados
+- **THEN** o backend valida e associa a resposta às versões do modelo e dos prompts usados
 
 #### Scenario: Cada agente tem um modelo configurado
 - **WHEN** o operador define modelos para interpretação técnica e decisão
 - **THEN** cada chamada usa o modelo do respectivo agente e registra seus identificadores no resultado persistido
 
 #### Scenario: Chave ausente ou provedor indisponível
-- **WHEN** não há chave configurada ou a chamada não pode ser concluída
+- **WHEN** não há chave configurada ou a chamada de um agente ativo não pode ser concluída
 - **THEN** o backend retorna indisponibilidade sem criar recomendação de compra ou venda
 
 ### Requirement: Decisão final é validada deterministicamente
@@ -81,3 +66,18 @@ Cada análise SHALL identificar as versões dos prompts e configurações de mod
 #### Scenario: Resultado persistido
 - **WHEN** uma análise é concluída ou falha após iniciar
 - **THEN** o registro contém identificadores de versão, resultado operacional e estado das etapas sem conter chaves secretas
+
+### Requirement: Pesquisa macroeconômica fica fora do caminho da decisão online
+Para snapshots com dados técnicos suficientes, o backend SHALL obter o contexto macroeconômico persistido do mesmo instrumento, SHALL executar a interpretação técnica sobre o snapshot recebido e SHALL fornecer ambos ao agente de decisão nessa ordem. A requisição HTTP SHALL não executar pesquisa web macroeconômica nem atualizar o cache.
+
+#### Scenario: Contexto atual e snapshot suficiente
+- **WHEN** a requisição contém dados técnicos suficientes e existe contexto macro válido para o instrumento
+- **THEN** o agente técnico interpreta os dados recebidos e o agente de decisão recebe essa interpretação e a evidência macro persistida com seus horários e versões
+
+#### Scenario: Requisições sucessivas
+- **WHEN** duas requisições do mesmo instrumento chegam enquanto o contexto macro permanece válido
+- **THEN** ambas podem reutilizar o contexto salvo, mas cada uma recebe interpretação técnica e decisão específicas para seu próprio snapshot
+
+#### Scenario: Dados técnicos insuficientes
+- **WHEN** o snapshot não permite calcular os indicadores exigidos
+- **THEN** o backend retorna `no_signal` sem acionar os modelos técnico e de decisão e sem exigir uma nova pesquisa macroeconômica

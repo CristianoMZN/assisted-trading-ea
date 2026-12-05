@@ -51,6 +51,25 @@ class TechnicalAnalysisTests(unittest.TestCase):
         result = calculate_indicators({"candles": candles(missing_close_at=3)})
         self.assertEqual(result["missing"], ["candles[3].close"])
 
+    def test_indicator_period_boundaries(self):
+        for count, status, has_rsi in ((5, "partial", False), (14, "partial", False),
+                                       (15, "partial", True), (20, "ready", True)):
+            with self.subTest(count=count):
+                result = calculate_indicators({"candles": candles(count)})
+                self.assertEqual(result["status"], status)
+                self.assertEqual(result["values"]["rsi_14"] is not None, has_rsi)
+                self.assertEqual(result["values"]["sma_20"] is not None, count >= 20)
+
+    def test_invalid_numeric_and_ohlc_values_are_rejected(self):
+        for value in (True, float("nan"), float("inf")):
+            with self.subTest(value=value):
+                rows = candles()
+                rows[0]["close"] = value
+                self.assertEqual(calculate_indicators({"candles": rows})["missing"], ["candles[0].close"])
+        rows = candles()
+        rows[0]["low"] = rows[0]["high"] + 1
+        self.assertEqual(calculate_indicators({"candles": rows})["missing"], ["candles[0].consistent_ohlc"])
+
     def test_prompts_have_stable_versions(self):
         for instrument in ("WIN", "WDO"):
             self.assertIn(PROMPT_VERSIONS["news_analysis"], load_prompt("news_analysis", instrument=instrument))

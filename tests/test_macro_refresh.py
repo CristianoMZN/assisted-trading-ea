@@ -26,6 +26,9 @@ class FakeProvider:
 
 class MacroRefreshTests(unittest.TestCase):
     def setUp(self):
+        news_flag = patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"})
+        news_flag.start()
+        self.addCleanup(news_flag.stop)
         self.tempdir = tempfile.TemporaryDirectory()
         self.engine = make_engine(f"sqlite:///{self.tempdir.name}/macro.db")
         Base.metadata.create_all(self.engine)

@@ -11,7 +11,7 @@ Inicie o backend com `.venv/bin/python -m backend`. Para gerar um snapshot sint�
   xclip -selection clipboard
 ```
 
-Cole o JSON no Hoppscotch em **Body → application/json** como objeto e envie para `POST http://127.0.0.1:9000/v1/analyze`. Para imprimir o JSON no terminal, retire o pipe para `xclip`. O comando cria um novo `request_id` e timestamps atuais a cada execução. Gere e cole um corpo novo antes de cada envio. Para testar sem pesquisa NEWS, desative `AGENT_NEWS_ANALYSIS_ENABLED` e reinicie o backend.
+Cole o JSON no Hoppscotch em **Body → application/json** como objeto e envie para `POST http://127.0.0.1:9000/v1/analyze`. Para imprimir o JSON no terminal, retire o pipe para `xclip`. O comando cria um novo `request_id` e timestamps atuais a cada execução. Gere e cole um corpo novo antes de cada envio. NEWS está sempre inativo na rota, independentemente da configuração legada.
 
 Use `--window-minutes` de `1440` (24 horas, padrão se omitido) a `10080` (7 dias), em múltiplos de 5. Comece com 24 horas, que geram 288 candles M5 sintéticos. Uma janela de 7 dias gera 2.016 candles. Como o snapshot completo entra no contexto dos agentes de interpretação técnica e decisão quando habilitados, janelas maiores consomem mais tokens e podem atingir o limite do modelo.
 
@@ -19,17 +19,17 @@ Para testar outro rigor de entrada, acrescente `--entry-strictness 25` antes do 
 
 Se aparecer HTTP 422 `dict_type` em `loc: ["body"]`, o Hoppscotch enviou o snapshot como uma string JSON. O backend atualizado aceita tanto o objeto JSON quanto essa string com uma camada de codificação; reinicie o servidor e envie um snapshot novo. Se o conteúdo da string não for um objeto JSON válido, a resposta será `invalid_request`. Essa etapa de transporte ocorre antes da checagem de validade da cotação e antes da análise.
 
-Consulte `GET http://127.0.0.1:9000/health` para conferir os agentes ativos. NEWS habilitado pesquisa notícias para cada POST; desabilitado, o backend continua sem coletar RSS, buscar na web ou exigir cache macro. O agente DECISION revisa os resultados dos subagentes ativos.
+Consulte `GET http://127.0.0.1:9000/health` para conferir os agentes ativos. A rota não coleta RSS, busca na web ou consulta cache macro. DECISION revisa a interpretação técnica quando ativa.
 
 Não cole no Body um JSON gerado anteriormente. O último `stale_market_snapshot` registrado em 26/11/2026 chegou às `22:45:38 UTC` com `sent_at` e cotação de `22:21:58 UTC`, atraso de 23 minutos e 40 segundos. A requisição foi recebida; o backend a classificou como vencida antes de chamar os agentes. O limite local de 300 segundos não pode aceitar esse corpo antigo.
 
-O comando usa preços e candles **sintéticos**: serve para testar o transporte, o contrato e a análise do backend com os parâmetros informados, sem representar mercado ao vivo ou uma recomendação operacional. Se usar dados reais, atualize a cotação e os candles juntos; alterar apenas timestamps torna o snapshot incoerente. NEWS faz pesquisa ao vivo quando está habilitado; desligá-lo remove essa chamada e a exigência de contexto macro.
+O comando usa preços e candles **sintéticos**: serve para testar o transporte, o contrato e a análise do backend com os parâmetros informados, sem representar mercado ao vivo ou uma recomendação operacional. Se usar dados reais, atualize a cotação e os candles juntos; alterar apenas timestamps torna o snapshot incoerente.
 
 Se aparecer `stale_market_snapshot`, examine os timestamps do request enviado e gere outro corpo pelo comando antes do próximo envio. A validade é conferida antes e depois das chamadas dos agentes.
 
 O backend usa `MARKET_SNAPSHOT_MAX_AGE_SECONDS` para limitar a idade de `sent_at` e da cotação, inclusive depois das chamadas dos modelos. O valor padrão é 30 segundos; para testes sintéticos de integração pode ser configurado até 300 segundos no ambiente do processo do backend, seguido de reinício. No ambiente local deste projeto, `.env` já contém 300 segundos.
 
-Para uma sessão de testes WDO que dure mais de 15 minutos, gere **um novo** cache com `MACRO_VALIDITY_MINUTES=120 .venv/bin/python -m backend refresh-macro --instrument WDO`. Confira `state=available` ou `state=no_relevant_news` e o novo `valid_until` antes de enviar outra request. O comando não estende a validade de um cache antigo e não altera a configuração padrão do servidor.
+O comando opcional `MACRO_VALIDITY_MINUTES=120 .venv/bin/python -m backend refresh-macro --instrument WDO` produz um registro macro separado; ele não é necessário nem consultado pelo POST.
 
 Exemplo de WIN com a janela máxima de 7 dias:
 
@@ -37,7 +37,7 @@ Exemplo de WIN com a janela máxima de 7 dias:
 .venv/bin/python -m backend generate-test-request --instrument WIN --broker-symbol WINZ26 --bid 130000 --ask 130005 --window-minutes 10080
 ```
 
-Check `schema_version: 1.1`, the same `request_id`, and valid `created_at`/`expires_at` in every response. When NEWS is active, inspect `sources` for `news` and `macroeconomic_news`, including source URLs, model and prompt version. When NEWS is disabled, verify the analysis proceeds without those sources. Check `no_relevant_news`, provider failure, stale snapshot, validated `actionable`, and reasoned `no_signal` outcomes. The optional `refresh-macro` command can still create a cache for administrative inspection; the POST route does not depend on it. Server logs identify active agents and record stage durations.
+Check `schema_version: 1.1`, the same `request_id`, and valid `created_at`/`expires_at` in every response. Verify `sources` contains technical evidence and no NEWS or macro evidence. Check provider failure, stale snapshot, validated `actionable`, and reasoned `no_signal` outcomes. The optional `refresh-macro` command can still create a cache for administrative inspection; the POST route does not consult it. Server logs identify active agents and record stage durations.
 
 ## Validation record — 2026-11-26
 
@@ -51,4 +51,4 @@ Check `schema_version: 1.1`, the same `request_id`, and valid `created_at`/`expi
 - Local tests for macro refresh, analysis API, and current snapshot generation passed (18 tests). These tests use simulated provider responses and do not count as Hoppscotch validation.
 - Hoppscotch could open, but its browser could not connect to this workspace's `127.0.0.1:9000`. No Hoppscotch scenario was marked complete. The earlier POST latency baseline and a comparable new measurement are not available in the project records inspected here.
 
-To finish the manual check in the browser that shares the backend's network, generate a new snapshot immediately before every POST. Record the HTTP status, `request_id`, response status or error code, active agents, `created_at`/`expires_at`, and server stage durations. Exercise NEWS enabled and disabled, `no_relevant_news`, provider failure, stale snapshot, `actionable`, and `no_signal` cases. Compare the measured POST durations with a recorded pre-change baseline; do not infer a latency improvement or trading accuracy from the architecture alone. Restart the backend after changing any `AGENT_*_ENABLED` flag.
+To finish the manual check in the browser that shares the backend's network, generate a new snapshot immediately before every POST. Record the HTTP status, `request_id`, response status or error code, active agents, `created_at`/`expires_at`, and server stage durations. Exercise provider failure, stale snapshot, `actionable`, and `no_signal` cases; confirm NEWS remains inactive with legacy settings. Compare measured POST durations with a recorded pre-change baseline; do not infer a latency improvement or trading accuracy from the architecture alone. The observations above are historical, not descriptions of the current route.

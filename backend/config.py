@@ -52,6 +52,13 @@ def agent_enabled(agent: str) -> bool:
     return True
 
 
+def online_agent_enabled(agent: str) -> bool:
+    """Return the effective agent setting for the HTTP analysis flow."""
+    if agent == "news_analysis":
+        return False
+    return agent_enabled(agent)
+
+
 def server_host() -> str:
     return os.getenv("BACKEND_HOST", DEFAULT_HOST)
 

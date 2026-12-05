@@ -61,37 +61,6 @@
           "model_id": "example/technical-model"
         }
       }
-    },
-    {
-      "type": "news",
-      "status": "available",
-      "source": "example-feed.example",
-      "observed_at": "2026-11-25T14:00:00Z",
-      "valid_until": "2026-11-25T14:10:00Z",
-      "summary": "Notícia de exemplo.",
-      "data": [
-        {
-          "title": "Notícia ilustrativa",
-          "summary": "Resumo ilustrativo da notícia.",
-          "published_at": "2026-11-25T13:55:00Z",
-          "source": "example-feed.example"
-        }
-      ]
-    },
-    {
-      "type": "macroeconomic_news",
-      "status": "no_relevant_news",
-      "source": "openrouter-web-research",
-      "observed_at": "2026-11-25T14:00:00Z",
-      "valid_until": "2026-11-25T14:10:00Z",
-      "summary": "Nenhuma notícia macroeconômica relevante encontrada.",
-      "data": {
-        "instrument": "WDO",
-        "items": [],
-        "completed_at": "2026-11-25T14:00:00Z",
-        "model_id": "example/news-model",
-        "prompt_version": "macroeconomic-news-v7"
-      }
     }
   ]
 }

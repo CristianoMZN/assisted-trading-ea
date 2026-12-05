@@ -47,6 +47,9 @@ def market_request(*, instrument="WDO", candles=20, age_seconds=0, window_minute
 
 
 class FakeProvider:
+    model = "test/decision"
+    technical_model = "test/technical"
+
     def __init__(self, outcome=None):
         self.outcome = outcome or {
             "action": "BUY", "reference_price": 5422.5, "stop_loss": 5421.5,
@@ -69,7 +72,24 @@ class FakeProvider:
         return self.outcome
 
 
-class AnalysisApiCacheTests(unittest.TestCase):
+class HealthNewsConfigurationTests(unittest.TestCase):
+    def test_news_is_disabled_for_legacy_settings(self):
+        async def get_health():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.get("/health")
+
+        for value in (None, "true", "false"):
+            with self.subTest(value=value), patch.dict("os.environ", {}, clear=True):
+                if value is not None:
+                    with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": value}):
+                        response = asyncio.run(get_health())
+                else:
+                    response = asyncio.run(get_health())
+                self.assertEqual(response.status_code, 200)
+                self.assertIs(response.json()["agents"]["news_analysis"], False)
+
+
+class AnalysisApiTests(unittest.TestCase):
     def setUp(self):
         self.snapshot_age_patch = patch.dict("os.environ", {"MARKET_SNAPSHOT_MAX_AGE_SECONDS": "30"})
         self.snapshot_age_patch.start()
@@ -105,8 +125,32 @@ class AnalysisApiCacheTests(unittest.TestCase):
             response = asyncio.run(analyze(request))
         return response, json.loads(response.body), provider
 
-    def test_cache_reused_with_technical_then_decision_for_each_snapshot(self):
-        cache_id = self.seed()
+    def test_legacy_news_flag_does_not_enable_macro_on_http_route(self):
+        request = market_request()
+        provider = FakeProvider()
+
+        async def send():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.post("/v1/analyze", json=request)
+
+        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true",
+                                       "AGENT_DECISION_ENABLED": "true",
+                                       "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true"}), \
+             patch("backend.main.OpenRouterClient", return_value=provider), \
+             patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS called")), \
+             patch("backend.macro_repository.MacroRepository.get_latest", side_effect=AssertionError("cache read"), create=True):
+            response = asyncio.run(send())
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "actionable")
+        self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
+        self.assertEqual(provider.calls[1][1]["active_subagents"], ["technical_interpretation"])
+        self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
+        self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
+
+    def test_existing_cache_is_not_used_for_multiple_snapshots(self):
+        self.seed()
         for index in range(2):
             request = market_request()
             request["request_id"] = f"123e4567-e89b-42d3-a456-4266141740{index:02d}"
@@ -114,15 +158,18 @@ class AnalysisApiCacheTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(body["status"], "actionable")
             self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
-            self.assertEqual(provider.calls[1][1]["evidence"][-1]["data"]["cache_id"], cache_id)
+            self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
             audited = AnalysisRepository(self.factory).get(request["request_id"])
-            self.assertEqual(audited["macro_execution_id"], cache_id)
+            self.assertIsNone(audited["macro_execution_id"])
             self.assertEqual(len(audited["evidence"]), len(body["sources"]))
-            self.assertTrue({"news_analysis_model", "cached_news_prompt", "technical_interpretation_model", "decision_model"} <= {item["component"] for item in audited["versions"]})
+            components = {item["component"] for item in audited["versions"]}
+            self.assertTrue({"technical_interpretation_model", "decision_model"} <= components)
+            self.assertNotIn("news_analysis_model", components)
+            self.assertNotIn("cached_news_prompt", components)
             self.assertNotIn("secret-test-key", json.dumps(body) + json.dumps(audited))
             validate_response(body, now=datetime.now(timezone.utc), expected_request_id=request["request_id"], expected_instrument=request["instrument"], tick_size=request["symbol_properties"]["tick_size"])
 
-    def test_missing_wrong_instrument_expired_and_invalid_cache_return_503(self):
+    def test_missing_wrong_instrument_expired_and_invalid_cache_are_ignored(self):
         for state in ("missing", "wrong_instrument", "expired", "invalid"):
             with self.subTest(state=state):
                 request = market_request(instrument="WIN")
@@ -137,19 +184,21 @@ class AnalysisApiCacheTests(unittest.TestCase):
                         session.get(MacroExecution, record_id).items = [{"title": "Incomplete"}]
                         session.commit()
                 response, body, provider = self.run_async(request)
-                self.assertEqual(response.status_code, 503)
-                self.assertEqual(body["error"]["code"], "macro_context_unavailable")
-                self.assertEqual(provider.calls, [])
-                self.assertEqual(AnalysisRepository(self.factory).get(request["request_id"])["reason_code"], "macro_context_unavailable")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(body["status"], "actionable")
+                self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
+                self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
 
-    def test_json_string_body_on_full_route_still_checks_macro(self):
+    def test_json_string_body_on_full_route_does_not_require_macro(self):
         request = market_request(candles=288, window_minutes=24 * 60)
+        provider = FakeProvider()
         async def send():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.post("/v1/analyze", json=json.dumps(request))
-        response = asyncio.run(send())
-        self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json()["error"]["code"], "macro_context_unavailable")
+        with patch("backend.main.OpenRouterClient", return_value=provider):
+            response = asyncio.run(send())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], "actionable")
         self.assertEqual(response.json()["request_id"], request["request_id"])
 
     def test_malformed_json_string_body_returns_contract_error(self):
@@ -160,12 +209,11 @@ class AnalysisApiCacheTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(response.json()["error"]["code"], "invalid_request")
 
-    def test_no_relevant_news_is_usable_and_feed_failure_is_distinct(self):
+    def test_cached_news_and_feed_failure_are_not_exposed(self):
         self.seed(status="no_relevant_news")
         response, body, _ = self.run_async(market_request())
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(body["sources"][1]["status"], "unavailable")
-        self.assertEqual(body["sources"][2]["status"], "no_relevant_news")
+        self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
 
     def test_insufficient_market_data_skips_cache_and_models(self):
         response, body, provider = self.run_async(market_request(candles=1))
@@ -263,8 +311,9 @@ class AnalysisApiCacheTests(unittest.TestCase):
         with patch("backend.main.logger.info") as info:
             self.run_async(market_request())
         records = [str(call) for call in info.call_args_list]
-        for stage in ("indicators", "macro_cache_read", "technical_interpretation", "decision", "persistence"):
+        for stage in ("indicators", "technical_interpretation", "decision", "persistence"):
             self.assertTrue(any(stage in record and "duration_ms=" in record for record in records), stage)
+        self.assertNotIn("macro_cache_read", " ".join(records))
         self.assertNotIn("secret-test-key", " ".join(records))
 
     def test_snapshot_becoming_stale_during_models_is_not_actionable(self):
@@ -272,13 +321,17 @@ class AnalysisApiCacheTests(unittest.TestCase):
         request = market_request()
         base = datetime.fromisoformat(request["sent_at"].replace("Z", "+00:00"))
         class Clock(datetime):
-            calls = 0
+            current = base + timedelta(seconds=1)
             @classmethod
             def now(cls, tz=None):
-                cls.calls += 1
-                return base + timedelta(seconds=1 if cls.calls == 1 else 31)
+                return cls.current
+        class DelayedProvider(FakeProvider):
+            async def decide(self, context):
+                result = await super().decide(context)
+                Clock.current = base + timedelta(seconds=31)
+                return result
         with patch("backend.main.datetime", Clock):
-            response, body, provider = self.run_async(request)
+            response, body, provider = self.run_async(request, DelayedProvider())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(body["status"], "no_signal")
         self.assertEqual(body["reason_code"], "stale_market_snapshot")

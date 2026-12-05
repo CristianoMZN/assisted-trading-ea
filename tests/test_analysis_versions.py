@@ -9,6 +9,30 @@ from backend.repository import AnalysisRepository
 
 
 class AnalysisVersionPersistenceTests(unittest.TestCase):
+    def test_technical_evidence_round_trip_and_replacement(self):
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        repository = AnalysisRepository(sessionmaker(engine, expire_on_commit=False), retention_days=30)
+        request = {
+            "request_id": "123e4567-e89b-42d3-a456-426614174099",
+            "instrument": {"logical_symbol": "WDO", "broker_symbol": "WDOZ26"},
+        }
+        source = {
+            "type": "technical", "status": "available", "source": "technical-indicators-v2",
+            "observed_at": "2026-11-25T14:05:00Z", "valid_until": "2026-11-25T14:06:00Z",
+            "summary": "Indicadores.", "data": {"sma_5": 100.5},
+        }
+        response = {"status": "no_signal", "reason_code": "model_no_signal",
+                    "reason": "Sem sinal.", "sources": [source]}
+        repository.save(request, response)
+        recovered = repository.get(request["request_id"])
+        self.assertEqual(recovered["evidence"][0]["data"], source["data"])
+        self.assertEqual(recovered["evidence"][0]["type"], "technical")
+        self.assertIsNone(recovered["macro_execution_id"])
+        repository.save(request, dict(response, sources=[]))
+        self.assertEqual(repository.get(request["request_id"])["evidence"], [])
+
     def test_analysis_versions_are_recovered_with_result(self):
         engine = create_engine("sqlite://")
         Base.metadata.create_all(engine)

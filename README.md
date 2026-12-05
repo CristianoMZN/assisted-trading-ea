@@ -1,6 +1,6 @@
 # Boleta assistida para WIN e WDO
 
-Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, pesquisa notícias macroeconômicas com OpenRouter Web Search/Web Fetch, pode coletar feeds RSS/Atom configurados, consulta os agentes OpenRouter e valida deterministicamente a decisão antes de retornar uma entrada, stop loss e take profit.
+Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão OpenRouter e valida deterministicamente a decisão antes de retornar uma entrada, stop loss e take profit. A análise online não coleta notícias nem consulta contexto macro.
 
 ## Objetivo do MVP
 
@@ -21,7 +21,6 @@ MetaTrader 5 (EA/painel)
   ├─ exibição da decisão e boleta editável (quantidade)
   └─ decisão válida com automação ligada e gráfico sem posição → ordem a mercado com SL/TP
                               ├─ indicadores técnicos determinísticos
-                              ├─ fontes RSS/Atom configuradas
                               └─ OpenRouter com chave BYOK local
 ```
 
@@ -43,7 +42,7 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 
 - Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
-- Fontes RSS de notícias são configuradas no backend por `NEWS_RSS_URLS`. O contrato v1.1 da API documenta evidências técnicas, RSS e pesquisa macroeconômica; não há integração de mercado de previsão no fluxo atual.
+- A API v1.1 retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
 - O backend escuta em `127.0.0.1:9000` por padrão. Endpoint e timeout HTTP são configuráveis no EA; intervalo de polling é configurável de 1 a 5 minutos.
 - Boleta: direção, quantidade ajustável, entrada a mercado, stop loss e take profit retornados pelo backend.
 - Limites: propriedades de volume/preço e tick do broker, stop máximo, perda e custo por operação e perda diária definidos pelo cliente.
@@ -62,7 +61,7 @@ chmod 600 .env
 .venv/bin/python -m backend
 ```
 
-Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED`, `AGENT_NEWS_ANALYSIS_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, os modelos dos agentes e a chave OpenRouter; esse arquivo é ignorado pelo Git. `NEWS_RSS_URLS` aceita até cinco feeds HTTPS. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
+Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, os modelos dos agentes e a chave OpenRouter; esse arquivo é ignorado pelo Git. NEWS permanece inativo online. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
 
 ## Instalar e importar no MetaTrader 5
 

@@ -4,7 +4,7 @@
   "contract_version": "1.1",
   "agents": {
     "decision": true,
-    "news_analysis": true,
+    "news_analysis": false,
     "technical_interpretation": true
   }
 }
