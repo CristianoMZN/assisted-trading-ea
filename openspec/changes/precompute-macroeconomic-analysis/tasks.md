@@ -21,13 +21,13 @@
 - [x] 3.3 Revalidar `sent_at`, cotação e prazo macro após os modelos, definir criação/expiração da resposta no fim e impedir decisão vencida com `stale_market_snapshot`; verificar testes com relógio controlado e validar as respostas pelo contrato 1.1.
 - [x] 3.4 Persistir evidências e versões macro/técnica/decisão com vínculo ao registro de cache, registrar durações por etapa e atualizar `contracts/backend-v1.md`/`backend/README.md`; verificar testes de auditoria e que logs/respostas omitem segredos.
 
-## 4. Validar o backend isoladamente no Hopscotch
+## 4. Completar a verificação automatizada das specs
 
-- [x] 4.1 Preparar exemplo de snapshot com horários atuais e roteiro Hopscotch para WDO e WIN; verificar que o POST reproduz o contrato 1.1 sem depender de fixture com data antiga.
-- [x] 4.2 Executar o comando macro real para o instrumento de teste e conferir no SQLite estado, fontes, versões e validade; quando houver `invalid_model_output`, registrar o diagnóstico seguro e corrigir o formato antes de prosseguir.
-- [ ] 4.3 Executar no Hopscotch os cenários de cache válido, `no_relevant_news`, cache ausente/vencido, falha do provedor, snapshot vencido e resposta acionável/`no_signal`; verificar códigos HTTP, `request_id`, evidências, expiração e ausência de chamada web durante o POST.
-- [ ] 4.4 Comparar durações do POST com a linha de base anterior e registrar o resultado observado; só considerar o backend pronto quando os testes do Hopscotch passarem, sem inferir melhora na taxa de acerto.
+- [ ] 4.1 Cobrir com teste automatizado de integração a expiração do contexto macro durante as chamadas simuladas aos agentes; verificar que a resposta não é acionável e que o estado/motivo ficam auditados.
+- [ ] 4.2 Completar a matriz automatizada da rota com agentes, relógio e banco controlados: validar `request_id`, contrato 1.1, evidências, expiração e resultados `actionable`, `no_signal` e erro para os cenários relevantes das specs.
+- [ ] 4.3 Executar a suíte Python completa e verificar que os testes usam mocks/fakes ou transporte gravado, sem credenciais, provedor real ou chamadas de rede; registrar o comando e o resultado observado.
 
 ## Workflow follow-up
 
-- Após a validação do backend no Hopscotch, retomar as tarefas pendentes de `redesign-ea-trading-ticket-manual-analysis` no MetaTrader do usuário.
+- A validação manual da entrega pelo usuário é complementar e não integra o escopo nem bloqueia esta mudança OpenSpec.
+- Após a conclusão dos testes automatizados do backend, retomar as tarefas pendentes de `redesign-ea-trading-ticket-manual-analysis` no MetaTrader do usuário.

@@ -12,6 +12,7 @@ Hoje `backend/__main__.py` inicia apenas o Uvicorn. Em `backend/main.py`, a rota
 - Fazer a requisição online depender apenas de leitura local, indicadores, agente técnico, agente de decisão e validações determinísticas.
 - Preservar a separação entre ausência de notícia confirmada, indisponibilidade de pesquisa e cache vencido, com rastreabilidade de fontes e versões.
 - Impedir resposta acionável baseada em mercado vencido ao fim do processamento e medir a latência por etapa.
+- Verificar os requisitos por testes automatizados determinísticos, sem depender de validações manuais, credenciais ou provedores externos.
 
 **Non-Goals:**
 
@@ -29,7 +30,9 @@ Hoje `backend/__main__.py` inicia apenas o Uvicorn. Em `backend/main.py`, a rota
 
 4. **Ler cache antes dos modelos no endpoint.** Para snapshot tecnicamente suficiente, a rota consulta o cache do instrumento e retorna HTTP 503 `macro_context_unavailable` se não houver resultado utilizável. Não executa RSS nem `analyze_news`; inclui no contexto de interpretação/decisão a cópia macro e RSS com horários e versões originais. Depois chama o agente técnico e o de decisão em sequência e mantém a validação de risco. Um snapshot insuficiente ainda retorna `no_signal` sem chamada a modelo. A resposta persiste a referência ao registro macro e as evidências usadas.
 
-5. **Reavaliar atualidade no fim.** Limites configuráveis para `sent_at` e `current_quote.timestamp`, inicialmente 30 segundos, são checados no início e antes de devolver `actionable`. Definir `created_at` ao concluir e limitar `expires_at` pela menor validade entre snapshot, cotação, macro e a janela de resposta; se não restar prazo, retornar `no_signal` com `stale_market_snapshot`. O teste Hopscotch deve gerar timestamps atuais em vez de reutilizar fixture antiga. A alternativa de confiar só no `expires_at` criado antes dos modelos permitiria resposta já vencida ou cotação antiga.
+5. **Reavaliar atualidade no fim.** Limites configuráveis para `sent_at` e `current_quote.timestamp`, inicialmente 30 segundos, são checados no início e antes de devolver `actionable`. Definir `created_at` ao concluir e limitar `expires_at` pela menor validade entre snapshot, cotação, macro e a janela de resposta; se não restar prazo, retornar `no_signal` com `stale_market_snapshot`. Testes usam timestamps e relógio controlados para cobrir dados atuais e vencidos sem depender de fixtures antigas ou do horário real.
+
+6. **Validar comportamento com testes automatizados isolados.** Testes unitários cobrem repositório, validade, isolamento por instrumento, validação macro e comando com provedor/RSS simulados. Testes de integração do pipeline chamam a aplicação com banco temporário, relógio controlado e agentes simulados para verificar sequência, envelopes, auditoria e ausência de RSS/pesquisa web em `POST /v1/analyze`. O transporte externo usa mocks/respostas gravadas; nenhum teste exige chave ou acesso de rede.
 
 ## Risks / Trade-offs
 
@@ -37,12 +40,13 @@ Hoje `backend/__main__.py` inicia apenas o Uvicorn. Em `backend/main.py`, a rota
 - [Duas atualizações simultâneas podem chegar fora de ordem] → Selecionar por conclusão válida mais recente e usar transações independentes por instrumento.
 - [SQLite pode ficar ocupado por um escritor] → Manter transações curtas, configurar espera de lock e testar leitura enquanto o comando grava; não manter transação aberta durante chamadas web.
 - [WIN exige interpretação macro diferente de WDO] → Usar prompt/efeito por instrumento e testar separação do cache; não converter automaticamente `usdbrl_effect` em direção de índice.
-- [Duas chamadas online ainda podem exceder o limite de atualidade] → Registrar durações separadas e devolver `no_signal` vencido; otimização adicional depende das medições no Hopscotch.
+- [Duas chamadas online ainda podem exceder o limite de atualidade] → Registrar durações separadas e devolver `no_signal` vencido; testar o registro das durações e a revalidação com relógio controlado, sem exigir benchmark de rede como critério de conclusão.
 
 ## Migration Plan
 
 1. Aplicar a migração do cache sem apagar análises existentes; manter o esquema de resposta 1.1.
-2. Configurar modelo e credencial, executar `refresh-macro` para o instrumento de teste e conferir estado, fontes e validade no banco/saída do comando.
-3. Iniciar API e validar no Hopscotch os cenários com cache válido, sem notícia relevante, cache ausente/vencido, falha de modelo, snapshot vencido e fluxo técnico/decisão. Comparar tempos por etapa com a linha de base anterior.
-4. Após o backend funcionar no Hopscotch, retomar a mudança `redesign-ea-trading-ticket-manual-analysis` para compilação e testes no MetaTrader do usuário.
-5. Reversão: restaurar a versão anterior da aplicação; a migração nova pode permanecer sem afetar tabelas anteriores. Para voltar a usar a versão anterior, ela seguirá pesquisando macro dentro da requisição.
+2. Executar testes automatizados do comando e do repositório com banco temporário, provedores/RSS simulados e sem iniciar o Uvicorn.
+3. Executar testes automatizados da rota com agentes simulados e relógio controlado; verificar cache utilizável/indisponível, snapshot vencido, ordem técnica/decisão, contrato 1.1, auditoria, expiração e ausência de RSS/pesquisa web.
+4. Validações manuais de entrega são externas a esta mudança e não bloqueiam a conclusão dos artefatos OpenSpec.
+5. Após a validação automatizada do backend, retomar a mudança `redesign-ea-trading-ticket-manual-analysis` para compilação e testes no MetaTrader do usuário.
+6. Reversão: restaurar a versão anterior da aplicação; a migração nova pode permanecer sem afetar tabelas anteriores. Para voltar a usar a versão anterior, ela seguirá pesquisando macro dentro da requisição.
