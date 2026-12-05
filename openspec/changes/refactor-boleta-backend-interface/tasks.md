@@ -2,11 +2,11 @@
 
 ## 1. Contrato e backend
 
-- [ ] 1.1 Definir versão incompatível e política explícita para clientes 1.1; atualizar validador e testes para preferências sem os limites financeiros e verificar rejeição de versões não suportadas.
-- [ ] 1.2 Derivar alvo em `backend/risk.py` a partir de entrada, stop e RR; testar BUY/SELL, 1:2 e 1:3, ticks, stop level, custo, retorno líquido e alvos inválidos.
-- [ ] 1.3 Alinhar schema do modelo, prompts, respostas e códigos `no_signal`; testar fluxo online e ausência de exigência de limites financeiros.
-- [ ] 1.4 Atualizar `contracts/backend-v1.md`, `backend/README.md`, `AGENTS.md`, exemplos e documentação principal conforme comportamento implementado; comparar com validador, rota e risco, incluindo erros do framework.
-- [ ] 1.5 Atualizar `scripts/hopscotch_snapshot.py`, gerador JavaScript e documentação Hoppscotch; verificar que requests novos passam no validador e usam somente `POST /v1/analyze`.
+- [x] 1.1 Definir versão incompatível e política explícita para clientes 1.1; atualizar validador e testes para preferências sem os limites financeiros e verificar rejeição de versões não suportadas.
+- [x] 1.2 Derivar alvo em `backend/risk.py` a partir de entrada, stop e RR; testar BUY/SELL, 1:2 e 1:3, ticks, stop level, custo, retorno líquido e alvos inválidos.
+- [x] 1.3 Alinhar schema do modelo, prompts, respostas e códigos `no_signal`; testar fluxo online e ausência de exigência de limites financeiros.
+- [x] 1.4 Atualizar `contracts/backend-v1.md`, `backend/README.md`, `AGENTS.md`, exemplos e documentação principal conforme comportamento implementado; comparar com validador, rota e risco, incluindo erros do framework.
+- [x] 1.5 Atualizar `scripts/hopscotch_snapshot.py`, gerador JavaScript e documentação Hoppscotch; verificar que requests novos passam no validador e usam somente `POST /v1/analyze`.
 
 ## 2. Boleta e automação
 

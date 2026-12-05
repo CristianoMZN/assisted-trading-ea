@@ -1,6 +1,9 @@
 import unittest
 import asyncio
 import json
+from pathlib import Path
+import shutil
+import subprocess
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -16,7 +19,7 @@ from tests.test_analysis_api import FakeProvider
 
 
 class HopscotchSnapshotTests(unittest.TestCase):
-    def test_both_instruments_generate_current_contract_11_requests(self):
+    def test_both_instruments_generate_current_contract_12_requests(self):
         for instrument, symbol, bid, ask in (("WDO", "WDOZ26", 5422.0, 5422.5), ("WIN", "WINZ26", 130000, 130005)):
             with self.subTest(instrument=instrument):
                 body = make_snapshot(instrument, symbol, bid, ask)
@@ -25,6 +28,19 @@ class HopscotchSnapshotTests(unittest.TestCase):
                 self.assertLess((datetime.now(timezone.utc) - sent).total_seconds(), 2)
                 self.assertEqual(len(body["candles"]), 288)
                 self.assertEqual(body["window"]["to"], body["sent_at"])
+                self.assertNotIn("max_loss_per_trade", body["preferences"])
+                self.assertNotIn("daily_loss_limit", body["preferences"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required to exercise the Hoppscotch script")
+    def test_javascript_pre_request_snapshot_is_valid(self):
+        script = Path(__file__).resolve().parents[1] / "backend/hoppscotch-wdo-pre-request.js"
+        wrapper = 'globalThis.pw={env:{set:(name,value)=>console.log(value)}};\n' + script.read_text()
+        result = subprocess.run(["node", "-e", wrapper], check=True, capture_output=True, text=True)
+        body = json.loads(result.stdout)
+        validate_request(body)
+        self.assertEqual(body["schema_version"], "1.2")
+        self.assertNotIn("max_loss_per_trade", body["preferences"])
+        self.assertNotIn("daily_loss_limit", body["preferences"])
 
     def test_window_minutes_can_reach_seven_days_in_five_minute_steps(self):
         for minutes, count in ((1440, 288), (1445, 289), (10080, 2016)):
@@ -40,7 +56,7 @@ class HopscotchSnapshotTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "between 24 hours and 7 days"):
                     make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5, minutes)
 
-    def test_generated_post_keeps_contract_11_for_both_instruments(self):
+    def test_generated_post_keeps_contract_12_for_both_instruments(self):
         engine = create_engine("sqlite://")
         Base.metadata.create_all(engine)
         factory = sessionmaker(engine, expire_on_commit=False)

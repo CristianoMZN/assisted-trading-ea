@@ -18,7 +18,7 @@ The POST route runs technical interpretation when enabled, then sends its output
 
 Keep `.env` local; it is excluded from Git. Environment variables exported by the shell take precedence over values in `.env`. For the OpenRouter key, `OPENROUTER_API_KEY` from the environment or `.env` takes precedence over a credential previously saved in the OS vault/database. The key is sent only by the backend to OpenRouter; never put it in EA inputs or request payloads.
 
-The service version is `0.1.0` and the contract version is `1.1`. It binds to `127.0.0.1:9000` by default. Override the bind address with `BACKEND_HOST`, the port with `BACKEND_PORT`, and the Uvicorn log level with `BACKEND_LOG_LEVEL` (`critical`, `error`, `warning`, `info`, `debug`, or `trace`). `BACKEND_PORT` must be an integer from 1 through 65535.
+The service version is `0.1.0` and the contract version is `1.2`. It binds to `127.0.0.1:9000` by default. Override the bind address with `BACKEND_HOST`, the port with `BACKEND_PORT`, and the Uvicorn log level with `BACKEND_LOG_LEVEL` (`critical`, `error`, `warning`, `info`, `debug`, or `trace`). `BACKEND_PORT` must be an integer from 1 through 65535.
 
 Set environment variables in the shell that launches the service, for example:
 
@@ -26,7 +26,7 @@ Set environment variables in the shell that launches the service, for example:
 BACKEND_HOST=127.0.0.1 BACKEND_PORT=8123 BACKEND_LOG_LEVEL=debug .venv/bin/python -m backend
 ```
 
-The HTTP API has exactly two routes: `GET /health` and `POST /v1/analyze`. FastAPI's generated `/docs`, `/redoc`, and `/openapi.json` routes are disabled. `GET /health` returns service/contract versions and the effective agent flags; `POST /v1/analyze` accepts contract version 1.1 snapshots as JSON. It rejects unsupported versions with HTTP 400 (`unsupported_schema_version`) and malformed or invalid snapshots with HTTP 422 (`invalid_request`). Full request/response fields, the health response, and error envelopes are in [`contracts/backend-v1.md`](../contracts/backend-v1.md).
+The HTTP API has exactly two routes: `GET /health` and `POST /v1/analyze`. FastAPI's generated `/docs`, `/redoc`, and `/openapi.json` routes are disabled. `GET /health` returns service/contract versions and the effective agent flags; `POST /v1/analyze` accepts contract version 1.2 snapshots as JSON. Version 1.1 and other unsupported versions are rejected with HTTP 400 (`unsupported_schema_version`). Malformed JSON may receive the framework's HTTP 422 `detail` response; decoded but invalid snapshots receive `invalid_request`. Full request/response fields, the health response, and error envelopes are in [`contracts/backend-v1.md`](../contracts/backend-v1.md).
 
 ## Testar a análise pelo Hoppscotch
 
@@ -60,7 +60,7 @@ O comando gera preços e candles sintéticos para testar o fluxo, sem representa
 
 ## Current analysis status
 
-`GET /health` reports service/contract versions and the effective agent flags, including `news_analysis: false`. `POST /v1/analyze` accepts schema 1.1 and an M5 window from 24 hours to 7 days, inclusive; the snapshot generator and EA default to 24 hours. The window end may lag `sent_at` by up to five minutes. With fewer than five valid candles the endpoint returns `no_signal` (`insufficient_market_data`). With five to 19 candles the backend calculates available indicators and marks the rest unavailable; from 20 candles it can calculate SMA5/SMA20/RSI14/ATR14. The route runs technical interpretation when enabled, then passes its output to DECISION, without NEWS, RSS, web research or macro cache. DECISION can return an actionable trade only after deterministic price, tick, stop, RR, loss, cost, and positive net return checks. Partial analysis cannot return an actionable trade. A stale snapshot or quote returns `no_signal` with `stale_market_snapshot`; the clock is checked again after model calls. Other errors use the contract envelope with `schema_version`, `message_type: error`, `request_id`, and an `error` object containing `code`, `message`, and `retryable`.
+`GET /health` reports service/contract versions and the effective agent flags, including `news_analysis: false`. `POST /v1/analyze` accepts schema 1.2 and an M5 window from 24 hours to 7 days, inclusive; the snapshot generator and EA default to 24 hours. The window end may lag `sent_at` by up to five minutes. With fewer than five valid candles the endpoint returns `no_signal` (`insufficient_market_data`). With five to 19 candles the backend calculates available indicators and marks the rest unavailable; from 20 candles it can calculate SMA5/SMA20/RSI14/ATR14. The route runs technical interpretation when enabled, then passes its output to DECISION, without NEWS, RSS, web research or macro cache. DECISION can return an actionable trade only after deterministic target calculation and price, tick, stop, RR, cost, and positive net return checks. Partial analysis cannot return an actionable trade. A stale snapshot or quote returns `no_signal` with `stale_market_snapshot`; the clock is checked again after model calls. Other errors use the contract envelope with `schema_version`, `message_type: error`, `request_id`, and an `error` object containing `code`, `message`, and `retryable`.
 
 Each analysis stores the evidence and versions for the agents that ran. Server terminal logs use `request_id` to correlate the request, processing stages, model calls, persistence, and final HTTP response. `ANALYSIS RECEIVED` prints the validated request's instrument, timeframe, timestamps/window, quote, tick flow, symbol properties, preferences, missing fields, active agents, candle count and first/last candle details. It deliberately summarizes candle history instead of printing every candle. `ANALYSIS INDICATORS` prints the calculated indicators. `ANALYSIS MODELS` shows the effective model IDs, and `MODEL START`/`MODEL RESULT` show each enabled agent's model, prompt version, processing context and normalized output accepted by validation. Stage lines include elapsed milliseconds. `ANALYSIS FINAL` records every `no_signal` at warning level with its reason and every actionable result with BUY/SELL, entry type, reference price, stop, target, risk/reward and estimated monetary values. `ANALYSIS RESPONSE` prints the response body and HTTP status. Structured HTTP errors log their envelope; unexpected backend exceptions include a traceback. FastAPI validation failures log method, route, and error count while keeping FastAPI's standard 422 body. Credentials and invalid raw provider responses are not logged. Match `request_id` with the saved database record to inspect the full received snapshot.
 
@@ -96,13 +96,13 @@ Set `OPENROUTER_MODEL_TECHNICAL_INTERPRETATION` and `OPENROUTER_MODEL_DECISION` 
 
 O único endpoint de análise é POST /v1/analyze. O contrato completo, incluindo tipos, limites, regras temporais, todos os reason_code, envelopes de erro e exemplos, está em [contracts/backend-v1.md](../contracts/backend-v1.md). Essa especificação deve ser atualizada junto com qualquer mudança do validador ou da resposta.
 
-### Corpo de entrada market_snapshot (versão 1.1)
+### Corpo de entrada market_snapshot (versão 1.2)
 
 Todos os campos abaixo são obrigatórios, salvo quando o valor pode ser explicitamente null. Envie um objeto JSON. Timestamps devem ser ISO 8601 com fuso horário; o backend compara os instantes em UTC.
 
 | Campo | Forma e regra |
 | --- | --- |
-| schema_version | "1.1"; outras versões retornam HTTP 400. |
+| schema_version | "1.2"; outras versões retornam HTTP 400. |
 | message_type | "market_snapshot". |
 | request_id | UUID válido; retornado para correlação. |
 | sent_at | Timestamp de captura. O snapshot/cotação precisa estar dentro de MARKET_SNAPSHOT_MAX_AGE_SECONDS (30 s padrão, máximo 300 s). |
@@ -116,13 +116,13 @@ Todos os campos abaixo são obrigatórios, salvo quando o valor pode ser explici
 | tick_flow | from, to, classification_available, buy_volume, sell_volume. Termina exatamente em sent_at e cobre 1–5 minutos. Se classification_available for false, ambos os volumes são null; se true, ambos são números >= 0. |
 | candles | Array não vazio de objetos com timestamp, open, high, low, close, tick_volume, real_volume, buy_volume, sell_volume. Timestamp crescente e dentro da janela; OHLC finito e coerente. Volumes são inteiros >= 0 ou null. São necessários >= 5 candles para análise; 5–19 produzem análise parcial sem decisão acionável; >= 20 habilitam SMA5/SMA20/RSI14/ATR14. |
 | unavailable_fields | Array de strings com os campos indisponíveis; nunca substitua dado ausente por zero. |
-| preferences | risk_reward = "1:2" ou "1:3"; max_stop_points, max_loss_per_trade, daily_loss_limit, contracts finitos > 0; round_trip_cost_per_contract finito >= 0. entry_strictness é opcional, inteiro de 0 a 100, e sobrescreve o valor base do backend. Valores monetários usam a moeda da conta. |
+| preferences | risk_reward = "1:2" ou "1:3"; max_stop_points e contracts finitos > 0; round_trip_cost_per_contract finito >= 0. entry_strictness é opcional, inteiro de 0 a 100, e sobrescreve o valor base do backend. Valores monetários usam a moeda da conta. |
 
 Regras adicionais e a estrutura JSON completa estão no contrato normativo. Campos extras são ignorados pelo validador atual; não dependa disso para compatibilidade futura. O serviço aceita uma camada de string JSON válida para compatibilidade com clientes que serializam o body. Sintaxe JSON malformada pode ser rejeitada pelo FastAPI antes da rota e retornar HTTP 422 no formato FastAPI (detail), não no envelope de erro da aplicação.
 
 ### Respostas HTTP 200
 
-Conclusões de análise usam schema_version "1.1", message_type "analysis_response", o request_id recebido, timestamps created_at/expires_at, o objeto instrument, status, decision, reason_code, reason e sources.
+Conclusões de análise usam schema_version "1.2", message_type "analysis_response", o request_id recebido, timestamps created_at/expires_at, o objeto instrument, status, decision, reason_code, reason e sources.
 
 | status | decision | reason_code / reason |
 | --- | --- | --- |
@@ -139,7 +139,7 @@ Falhas internas não tratadas podem resultar em HTTP 500 no formato padrão do F
 
 | HTTP | error.code | Significado |
 | --- | --- | --- |
-| 400 | unsupported_schema_version | Campo schema_version ausente ou diferente de 1.1. |
+| 400 | unsupported_schema_version | Campo schema_version ausente ou diferente de 1.2. |
 | 422 | invalid_request | Objeto JSON com campos/tipos/valores que não cumprem o contrato. JSON sintaticamente inválido pode receber o 422 padrão do FastAPI. |
 | 503 | provider_key_missing | Credencial OpenRouter não configurada. |
 | 503 | model_not_configured | Modelo necessário para agente ativo não configurado. |
@@ -167,8 +167,7 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | stop_level_violation | Stop/alvo viola distância mínima do broker. |
 | risk_limit_unconfigured | Limite, custo ou quantidade necessários são inválidos/ausentes. |
 | max_stop_exceeded | Stop excede max_stop_points. |
-| risk_reward_mismatch | Relação risco-retorno difere da preferência ou da geometria dos preços. |
-| max_loss_exceeded | Perda estimada incluindo custo excede max_loss_per_trade. |
+| risk_reward_mismatch | Relação risco-retorno da proposta difere da preferência. |
 | net_return_non_positive | Custos zeram ou negativam o retorno esperado. |
 
 ## Environment settings

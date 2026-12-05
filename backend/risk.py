@@ -38,23 +38,32 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
     if isinstance(stops_level_points, bool) or not isinstance(stops_level_points, int) or stops_level_points < 0:
         _fail("symbol_properties_unavailable", "Distância mínima de stop do símbolo indisponível.")
 
-    entry, stop, target = (candidate.get(name) for name in ("reference_price", "stop_loss", "take_profit"))
-    if any(not _finite_positive(value) for value in (entry, stop, target)):
-        _fail("invalid_prices", "Entrada, stop ou alvo não contém preço positivo válido.")
-    entry, stop, target = float(entry), float(stop), float(target)
+    entry, stop = (candidate.get(name) for name in ("reference_price", "stop_loss"))
+    if any(not _finite_positive(value) for value in (entry, stop)):
+        _fail("invalid_prices", "Entrada ou stop não contém preço positivo válido.")
+    entry, stop = float(entry), float(stop)
     quote = request.get("current_quote", {})
     expected_entry = quote.get("ask") if action == "BUY" else quote.get("bid")
     if not _finite_positive(expected_entry) or abs(entry - float(expected_entry)) > tick_size:
         _fail("entry_price_mismatch", "Preço de referência diverge da cotação enviada pelo EA.")
 
     if action == "BUY":
-        if not stop < entry < target:
+        if not stop < entry:
             _fail("invalid_price_order", "Preços da compra não estão na ordem esperada.")
-        risk_distance, reward_distance = entry - stop, target - entry
+        risk_distance = entry - stop
     else:
-        if not target < entry < stop:
+        if not entry < stop:
             _fail("invalid_price_order", "Preços da venda não estão na ordem esperada.")
-        risk_distance, reward_distance = stop - entry, entry - target
+        risk_distance = stop - entry
+
+    selected_rr = preferences.get("risk_reward")
+    if selected_rr not in ("1:2", "1:3") or candidate.get("risk_reward") != selected_rr:
+        _fail("risk_reward_mismatch", "Relação risco-retorno proposta diverge da preferência configurada.")
+    target_multiple = 2.0 if selected_rr == "1:2" else 3.0
+    target = entry + risk_distance * target_multiple * (1 if action == "BUY" else -1)
+    if not _finite_positive(target):
+        _fail("invalid_prices", "O alvo calculado não contém preço positivo válido.")
+    reward_distance = abs(target - entry)
 
     for price in (entry, stop, target):
         steps = price / tick_size
@@ -72,18 +81,10 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
     if stop_points > float(max_stop_points) + 1e-8:
         _fail("max_stop_exceeded", "Stop excede o máximo configurado em pontos.")
 
-    selected_rr = preferences.get("risk_reward")
-    if selected_rr not in ("1:2", "1:3") or candidate.get("risk_reward") != selected_rr:
-        _fail("risk_reward_mismatch", "Relação risco-retorno proposta diverge da preferência configurada.")
-    target_multiple = 2.0 if selected_rr == "1:2" else 3.0
-    if abs(reward_distance - risk_distance * target_multiple) > tick_size:
-        _fail("risk_reward_mismatch", "Distâncias de preço não correspondem à relação risco-retorno dentro de um tick.")
-
     contracts = preferences.get("contracts")
-    max_loss = preferences.get("max_loss_per_trade")
     round_trip_cost = preferences.get("round_trip_cost_per_contract")
-    if not _finite_positive(contracts) or not _finite_positive(max_loss):
-        _fail("risk_limit_unconfigured", "Configure quantidade e perda máxima positiva por operação.")
+    if not _finite_positive(contracts):
+        _fail("risk_limit_unconfigured", "Configure uma quantidade positiva.")
     if isinstance(round_trip_cost, bool) or not isinstance(round_trip_cost, (int, float)) or not math.isfinite(round_trip_cost) or round_trip_cost < 0:
         _fail("risk_limit_unconfigured", "Custo de ida e volta precisa ser um valor não negativo.")
 
@@ -91,9 +92,6 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
     cost = float(round_trip_cost) * volume
     gross_loss = risk_distance / tick_size * tick_value_loss * volume
     estimated_loss = gross_loss + cost
-    if estimated_loss > float(max_loss) + 1e-9:
-        _fail("max_loss_exceeded", "Perda estimada incluindo custos excede o limite por operação.")
-
     gross_reward = reward_distance / tick_size * tick_value_profit * volume
     net_reward = gross_reward - cost
     if net_reward <= 0:

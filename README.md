@@ -31,7 +31,7 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 - A automação de ordens reais começa desligada e exige ativação manual explícita no painel; depois de ativada, cada decisão válida do backend é executada sem confirmação por operação.
 - Não há martingale, aumento automático de posição ou nova consulta enquanto existir posição aberta no símbolo.
 - Bloquear envio se a resposta do backend estiver vencida, inválida ou incompatível, ou se preço, volume, stop ou alvo violarem as propriedades do símbolo.
-- Exigir RR geométrico 1:2 ou 1:3, stop máximo, perda máxima por operação, custo de ida e volta por contrato e limite diário, todos configurados no painel. Backend e EA verificam perda estimada incluindo o custo configurado, retorno líquido positivo após custos, distância mínima de stop do broker e stop máximo. A estimativa não inclui slippage.
+- Exigir RR geométrico 1:2 ou 1:3, stop máximo, perda máxima por operação, custo de ida e volta por contrato e limite diário, todos configurados no painel. O backend calcula a perda estimada incluindo custo, sem aplicar limite financeiro, e verifica retorno líquido, distância mínima do broker e stop máximo. O EA atual ainda aplica seu limite financeiro local. A estimativa não inclui slippage.
 - Ao atingir o limite diário negativo, o EA suspende automação, bloqueia novas consultas e fecha posições gerenciadas pelo Magic ID; posições de terceiros não são fechadas. O bloqueio persiste até o próximo dia do servidor e a automação exige reativação manual.
 - A quantidade é ajustável pelo cliente dentro do mínimo, máximo e passo de volume do símbolo.
 - WIN e WDO podem aparecer com sufixos diferentes conforme o broker e o vencimento. A configuração deve mapear o nome exibido para o símbolo negociável correto.
@@ -42,7 +42,7 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 
 - Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
-- A API v1.1 retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
+- A API v1.2 retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
 - O backend escuta em `127.0.0.1:9000` por padrão. Endpoint e timeout HTTP são configuráveis no EA; intervalo de polling é configurável de 1 a 5 minutos.
 - Boleta: direção, quantidade ajustável, entrada a mercado, stop loss e take profit retornados pelo backend.
 - Limites: propriedades de volume/preço e tick do broker, stop máximo, perda e custo por operação e perda diária definidos pelo cliente.
@@ -76,7 +76,7 @@ Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1
 
 O terminal precisa ter a URL do backend liberada em **Ferramentas → Opções → Experts → Relacione no quadro abaixo as URL que deseja permitir a função WebRequest**. O checkbox de DLL não é necessário. O botão de automação do EA começa desligado.
 
-**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. O backend incluído roda localmente e expõe o contrato v1.1 em `POST /v1/analyze`.
+**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. A migração do EA para 1.2 está em andamento; a versão atual do EA envia 1.1 e é rejeitada pelo backend. O backend incluído roda localmente e expõe o contrato v1.2 em `POST /v1/analyze`.
 
 ## Referências técnicas
 

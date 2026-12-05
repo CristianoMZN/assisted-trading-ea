@@ -1,4 +1,4 @@
-# Hoppscotch validation of backend contract 1.1
+# Hoppscotch validation of backend contract 1.2
 
 ## Enviar um snapshot novo pelo endpoint real
 
@@ -37,7 +37,7 @@ Exemplo de WIN com a janela máxima de 7 dias:
 .venv/bin/python -m backend generate-test-request --instrument WIN --broker-symbol WINZ26 --bid 130000 --ask 130005 --window-minutes 10080
 ```
 
-Check `schema_version: 1.1`, the same `request_id`, and valid `created_at`/`expires_at` in every response. Verify `sources` contains technical evidence and no NEWS or macro evidence. Check provider failure, stale snapshot, validated `actionable`, and reasoned `no_signal` outcomes. The optional `refresh-macro` command can still create a cache for administrative inspection; the POST route does not consult it. Server logs identify active agents and record stage durations.
+Check `schema_version: 1.2`, the same `request_id`, and valid `created_at`/`expires_at` in every response. Verify `sources` contains technical evidence and no NEWS or macro evidence. Check provider failure, stale snapshot, validated `actionable`, and reasoned `no_signal` outcomes. The optional `refresh-macro` command can still create a cache for administrative inspection; the POST route does not consult it. Server logs identify active agents and record stage durations.
 
 ## Validation record — 2026-11-26
 

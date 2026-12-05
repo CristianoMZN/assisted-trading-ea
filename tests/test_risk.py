@@ -57,17 +57,31 @@ class DeterministicRiskTests(unittest.TestCase):
         request["preferences"]["max_stop_points"] = 99
         self.assert_reason("max_stop_exceeded", request=request)
 
-    def test_risk_reward_geometry_and_preference_are_enforced(self):
+    def test_target_ignores_model_value_and_preference_is_enforced(self):
         candidate = dict(self.candidate, take_profit=5423.5)
-        self.assert_reason("risk_reward_mismatch", candidate=candidate)
+        self.assertEqual(validate_operational_candidate(candidate, self.request)["take_profit"], 5424.5)
         request = copy.deepcopy(self.request)
         request["preferences"]["risk_reward"] = "1:3"
         self.assert_reason("risk_reward_mismatch", request=request)
 
-    def test_maximum_loss_includes_costs(self):
+    def test_buy_and_sell_targets_for_both_ratios(self):
+        for action in ("BUY", "SELL"):
+            for ratio, multiple in (("1:2", 2), ("1:3", 3)):
+                with self.subTest(action=action, ratio=ratio):
+                    request = copy.deepcopy(self.request)
+                    request["preferences"]["risk_reward"] = ratio
+                    entry = 5422.5 if action == "BUY" else 5422.0
+                    stop = entry - 1 if action == "BUY" else entry + 1
+                    candidate = dict(self.candidate, action=action, reference_price=entry,
+                                     stop_loss=stop, risk_reward=ratio, take_profit=None)
+                    result = validate_operational_candidate(candidate, request)
+                    self.assertEqual(result["take_profit"], entry + (multiple if action == "BUY" else -multiple))
+
+    def test_non_positive_calculated_target_is_rejected(self):
         request = copy.deepcopy(self.request)
-        request["preferences"]["max_loss_per_trade"] = 2.4
-        self.assert_reason("max_loss_exceeded", request=request)
+        request["current_quote"]["bid"] = 1.0
+        candidate = dict(self.candidate, action="SELL", reference_price=1.0, stop_loss=2.0)
+        self.assert_reason("invalid_prices", candidate=candidate, request=request)
 
     def test_net_return_must_remain_positive_after_cost(self):
         request = copy.deepcopy(self.request)

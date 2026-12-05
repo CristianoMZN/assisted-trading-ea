@@ -56,6 +56,8 @@ class OnlineFlowTests(unittest.TestCase):
         for index, outcome in enumerate(outcomes):
             with self.subTest(action=outcome["action"]):
                 request = market_request()
+                self.assertNotIn("max_loss_per_trade", request["preferences"])
+                self.assertNotIn("daily_loss_limit", request["preferences"])
                 request["request_id"] = f"123e4567-e89b-42d3-a456-4266141740{index:02d}"
                 provider = FakeProvider(outcome)
                 response = self.send(request, provider)
@@ -74,6 +76,8 @@ class OnlineFlowTests(unittest.TestCase):
                     self.assertIsNone(body["decision"])
                 else:
                     self.assertEqual(body["decision"]["direction"], outcome["action"])
+                    self.assertEqual(body["decision"]["take_profit"],
+                                     5424.5 if outcome["action"] == "BUY" else 5420.0)
                     expiry = datetime.fromisoformat(body["expires_at"].replace("Z", "+00:00"))
                     sent = datetime.fromisoformat(request["sent_at"].replace("Z", "+00:00"))
                     self.assertLessEqual(expiry, sent + timedelta(seconds=30))
@@ -91,7 +95,7 @@ class OnlineFlowTests(unittest.TestCase):
                 provider = FakeProvider(OpenRouterError("provider_timeout", "Timed out.", retryable=True)) if case == "provider" else FakeProvider()
                 response = self.send(request, provider)
                 body = response.json()
-                self.assertEqual(body["schema_version"], "1.1")
+                self.assertEqual(body["schema_version"], "1.2")
                 self.assertEqual(body["request_id"], request["request_id"])
                 if case == "stale":
                     self.assertEqual(response.status_code, 200)

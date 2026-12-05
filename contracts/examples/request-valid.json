@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "message_type": "market_snapshot",
   "request_id": "123e4567-e89b-42d3-a456-426614174000",
   "sent_at": "2026-11-25T14:05:00Z",
@@ -55,9 +55,7 @@
   "preferences": {
     "risk_reward": "1:2",
     "max_stop_points": 100.0,
-    "max_loss_per_trade": 200.0,
     "round_trip_cost_per_contract": 1.5,
-    "daily_loss_limit": 500.0,
     "contracts": 1.0,
     "entry_strictness": 50
   }

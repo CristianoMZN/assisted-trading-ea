@@ -134,9 +134,12 @@ def validate_candidate(value: Any) -> dict:
         return value
     if value.get("risk_reward") not in ("1:2", "1:3"):
         raise OpenRouterError("invalid_model_output", "Model output contains an unsupported risk-reward value.", retryable=False)
-    prices = [value.get(field) for field in ("reference_price", "stop_loss", "take_profit")]
+    prices = [value.get(field) for field in ("reference_price", "stop_loss")]
     if any(isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0 for price in prices):
         raise OpenRouterError("invalid_model_output", "Model output prices must be finite positive numbers.", retryable=False)
+    target = value.get("take_profit")
+    if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target)):
+        raise OpenRouterError("invalid_model_output", "Model target must be a finite number or null.", retryable=False)
     return value
 
 

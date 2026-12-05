@@ -8,7 +8,7 @@ from pathlib import Path
 PROMPT_VERSIONS = {
     "news_analysis": "macroeconomic-news-v7",
     "technical_interpretation": "technical-interpretation-v2",
-    "decision": "market-decision-v5",
+    "decision": "market-decision-v6",
 }
 ANALYSIS_VERSIONS = {"technical_indicators": "technical-indicators-v2", **PROMPT_VERSIONS}
 PROMPT_DIR = Path(__file__).with_name("prompts")

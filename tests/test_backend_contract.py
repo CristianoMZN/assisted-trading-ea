@@ -67,9 +67,22 @@ class BackendContractTests(unittest.TestCase):
 
     def test_request_requires_valid_risk_preferences(self):
         request = copy.deepcopy(self.request)
-        request["preferences"]["max_loss_per_trade"] = 0
-        with self.assertRaisesRegex(ContractError, "max_loss_per_trade must be positive"):
+        request["preferences"]["max_stop_points"] = 0
+        with self.assertRaisesRegex(ContractError, "max_stop_points must be positive"):
             validate_request(request)
+
+    def test_request_without_financial_limits_is_valid(self):
+        self.assertNotIn("max_loss_per_trade", self.request["preferences"])
+        self.assertNotIn("daily_loss_limit", self.request["preferences"])
+        validate_request(self.request)
+
+    def test_request_rejects_legacy_and_unknown_versions(self):
+        for version in ("1.1", "1.0", "2.0"):
+            with self.subTest(version=version):
+                request = copy.deepcopy(self.request)
+                request["schema_version"] = version
+                with self.assertRaisesRegex(ContractError, "unsupported schema_version"):
+                    validate_request(request)
 
     def test_request_rejects_unsupported_risk_reward_preference(self):
         request = copy.deepcopy(self.request)

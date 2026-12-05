@@ -7,7 +7,7 @@ import math
 from uuid import UUID
 
 
-VERSION = "1.1"
+VERSION = "1.2"
 MIN_WINDOW_MINUTES = 24 * 60
 MAX_WINDOW_MINUTES = 7 * 24 * 60
 
@@ -51,15 +51,13 @@ def _instrument(value: object, context: str) -> dict:
 
 def _preferences(value: object) -> dict:
     preferences = _object(value, "preferences")
-    _required(preferences, ("risk_reward", "max_stop_points", "max_loss_per_trade", "round_trip_cost_per_contract", "daily_loss_limit", "contracts"), "preferences")
+    _required(preferences, ("risk_reward", "max_stop_points", "round_trip_cost_per_contract", "contracts"), "preferences")
     _require(preferences["risk_reward"] in ("1:2", "1:3"), "preferences.risk_reward must be 1:2 or 1:3")
-    for name in ("max_stop_points", "max_loss_per_trade", "round_trip_cost_per_contract", "daily_loss_limit", "contracts"):
+    for name in ("max_stop_points", "round_trip_cost_per_contract", "contracts"):
         number = preferences[name]
         _require(isinstance(number, (int, float)) and not isinstance(number, bool) and math.isfinite(number), f"preferences.{name} must be a finite number")
         _require(number >= 0, f"preferences.{name} must be non-negative")
     _require(preferences["max_stop_points"] > 0, "preferences.max_stop_points must be positive")
-    _require(preferences["max_loss_per_trade"] > 0, "preferences.max_loss_per_trade must be positive")
-    _require(preferences["daily_loss_limit"] > 0, "preferences.daily_loss_limit must be positive")
     _require(preferences["contracts"] > 0, "preferences.contracts must be positive")
     if "entry_strictness" in preferences:
         strictness = preferences["entry_strictness"]

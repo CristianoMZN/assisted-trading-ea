@@ -128,6 +128,9 @@ class OpenRouterClientTests(unittest.TestCase):
         self.assertEqual(result["action"], "NO_SIGNAL")
         self.assertIsNone(result["reference_price"])
 
+    def test_actionable_candidate_may_omit_model_target(self):
+        self.assertIsNone(validate_candidate({**candidate(), "take_profit": None})["take_profit"])
+
     def test_decision_scenario_reports_safe_validation_reason(self):
         for scenario, diagnostic in (
             (None, "must be a string"),
@@ -142,11 +145,11 @@ class OpenRouterClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v5")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v6")
         prompt = load_prompt("decision")
         self.assertIn("at most 240 characters", prompt)
         self.assertIn("`entry_strictness`", prompt)
-        self.assertIn("market-decision-v5", prompt)
+        self.assertIn("market-decision-v6", prompt)
         self.assertIn("Brazilian Portuguese", prompt)
 
     def test_technical_summary_diagnostic_does_not_expose_model_text(self):

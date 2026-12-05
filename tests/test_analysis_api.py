@@ -73,6 +73,20 @@ class FakeProvider:
 
 
 class HealthNewsConfigurationTests(unittest.TestCase):
+    def test_legacy_and_unknown_versions_are_rejected(self):
+        async def post_version(version):
+            request = market_request()
+            request["schema_version"] = version
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.post("/v1/analyze", json=request)
+
+        for version in ("1.1", "1.0", "2.0"):
+            with self.subTest(version=version):
+                response = asyncio.run(post_version(version))
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(response.json()["error"]["code"], "unsupported_schema_version")
+                self.assertEqual(response.json()["schema_version"], "1.2")
+
     def test_news_is_disabled_for_legacy_settings(self):
         async def get_health():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
