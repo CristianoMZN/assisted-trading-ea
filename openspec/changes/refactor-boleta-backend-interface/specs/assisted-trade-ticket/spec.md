@@ -32,6 +32,10 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 - **WHEN** a variável está ligada e a inicialização e validações necessárias são bem-sucedidas
 - **THEN** o EA inicia a consulta ao backend sem aguardar ativação manual
 
+#### Scenario: Primeira instalação
+- **WHEN** não existe estado diário anterior porque é a primeira instalação e o histórico e demais travas são validados
+- **THEN** o EA cria o estado inicial e permite a inicialização automática configurada
+
 #### Scenario: Automação está desligada
 - **WHEN** a automação está desligada
 - **THEN** o EA não envia ordens automaticamente, mesmo que exista recomendação válida
