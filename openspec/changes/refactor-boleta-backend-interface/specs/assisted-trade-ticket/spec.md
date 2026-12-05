@@ -61,7 +61,11 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 - **THEN** o EA apresenta o resultado real e não repete automaticamente uma solicitação ambígua
 
 ### Requirement: Limite diário protege as operações deste EA
-O EA SHALL apurar localmente o resultado líquido em pontos de operações fechadas gerenciadas no símbolo e dia do servidor e comparar com o limite diário positivo configurado. Ganhos compensam perdas; posições abertas e custos monetários não integram esse cálculo.
+O EA SHALL apurar localmente o resultado líquido em pontos-contrato de operações fechadas gerenciadas no símbolo e dia do servidor e comparar com o limite diário positivo configurado. Para cada fechamento, SHALL usar o preço médio ponderado pelo volume da posição aberta, multiplicando a diferença direcional em pontos pelo volume fechado. Entradas adicionais atualizam a média; saídas parciais preservam a média da posição restante; reversões fecham o volume anterior e abrem o excedente no preço da reversão. Ganhos compensam perdas; posições abertas e custos monetários não integram esse cálculo.
+
+#### Scenario: Fechamento parcial após múltiplas entradas
+- **WHEN** compra um contrato a 100 e outro a 110 e vende um contrato a 105, com ponto igual a 1
+- **THEN** o resultado realizado é zero pontos-contrato e o contrato restante mantém preço médio 105
 
 #### Scenario: Limite diário atingido
 - **WHEN** o resultado acumulado alcança ou ultrapassa a perda diária em pontos
