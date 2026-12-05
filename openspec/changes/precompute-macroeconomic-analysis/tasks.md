@@ -23,9 +23,10 @@
 
 ## 4. Completar a verificação automatizada das specs
 
-- [ ] 4.1 Cobrir com teste automatizado de integração a expiração do contexto macro durante as chamadas simuladas aos agentes; verificar que a resposta não é acionável e que o estado/motivo ficam auditados.
-- [ ] 4.2 Completar a matriz automatizada da rota com agentes, relógio e banco controlados: validar `request_id`, contrato 1.1, evidências, expiração e resultados `actionable`, `no_signal` e erro para os cenários relevantes das specs.
-- [ ] 4.3 Executar a suíte Python completa e verificar que os testes usam mocks/fakes ou transporte gravado, sem credenciais, provedor real ou chamadas de rede; registrar o comando e o resultado observado.
+- [ ] 4.1 Auditar e completar os testes unitários por módulo/classe: OpenRouter (`MockTransport` para request, headers, modelo/schema, parsing e erros), contrato, cálculos técnicos, risco, cache/persistência e transformação das evidências; verificar casos válidos, limites e falhas sem rede.
+- [ ] 4.2 Exercitar `/health` e `POST /v1/analyze` por cliente HTTP ASGI, com banco temporário e OpenRouter simulado; cobrir snapshot válido com BUY, SELL e NO_SIGNAL programados, além de request inválido, cache ausente/vencido, snapshot vencido e falha do provedor; verificar status/envelopes 1.1, `request_id`, evidências, expiração, auditoria e ausência de RSS/pesquisa web no POST.
+- [ ] 4.3 Cobrir com relógio controlado o cache macro vencendo durante as chamadas simuladas; verificar que não há resposta acionável e que resultado e motivo ficam auditados. Executar a suíte offline completa sem credenciais ou chamadas de rede.
+- [ ] 4.4 Adicionar smoke test opt-in de inferência OpenRouter usando o modelo gratuito configurado e credencial local; verificar que fica ignorado por padrão, que a resposta passa pela validação estruturada quando habilitado e que erros/saída não revelam segredos nem exigem direção específica.
 
 ## Workflow follow-up
 

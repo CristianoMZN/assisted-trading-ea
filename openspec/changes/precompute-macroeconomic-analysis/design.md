@@ -32,7 +32,13 @@ Hoje `backend/__main__.py` inicia apenas o Uvicorn. Em `backend/main.py`, a rota
 
 5. **Reavaliar atualidade no fim.** Limites configuráveis para `sent_at` e `current_quote.timestamp`, inicialmente 30 segundos, são checados no início e antes de devolver `actionable`. Definir `created_at` ao concluir e limitar `expires_at` pela menor validade entre snapshot, cotação, macro e a janela de resposta; se não restar prazo, retornar `no_signal` com `stale_market_snapshot`. Testes usam timestamps e relógio controlados para cobrir dados atuais e vencidos sem depender de fixtures antigas ou do horário real.
 
-6. **Validar comportamento com testes automatizados isolados.** Testes unitários cobrem repositório, validade, isolamento por instrumento, validação macro e comando com provedor/RSS simulados. Testes de integração do pipeline chamam a aplicação com banco temporário, relógio controlado e agentes simulados para verificar sequência, envelopes, auditoria e ausência de RSS/pesquisa web em `POST /v1/analyze`. O transporte externo usa mocks/respostas gravadas; nenhum teste exige chave ou acesso de rede.
+6. **Separar testes unitários, testes HTTP e smoke test real.** A suíte padrão é determinística e sem rede: cada módulo/classe de cálculo ou transformação é testado isoladamente; `OpenRouterClient` usa `httpx.MockTransport` para verificar URL, headers, modelo, schema JSON, serialização do contexto, parsing, erros, timeout e redação de segredos. Cálculos técnicos, validação de risco, contrato, cache e persistência usam entradas e relógio controlados.
+
+7. **Exercitar os endpoints pela fronteira HTTP.** Usar o cliente de teste ASGI do FastAPI para enviar requests HTTP reais à aplicação em processo, sem abrir porta ou iniciar um Uvicorn externo. Banco temporário e cliente OpenRouter falso tornam os resultados reproduzíveis. Respostas pré-programadas do provedor permitem verificar BUY, SELL e NO_SIGNAL sem depender de o modelo escolher uma direção específica; também cobrir request inválido, cache ausente/vencido, snapshot vencido, falha do provedor, envelope HTTP, correlação por `request_id`, evidências e auditoria. Isso é teste de integração HTTP, não teste unitário estrito.
+
+8. **Manter inferência real como smoke test opt-in.** Um teste separado pode chamar OpenRouter com a credencial local e um modelo configurado com sufixo `:free`, mas fica desativado na suíte padrão e nunca imprime a chave. O critério é obter uma resposta de inferência que passe pela validação estruturada; não se espera BUY/SELL/NO_SIGNAL específico nem se mede assertividade. Limites do plano gratuito, disponibilidade do modelo e suporte a parâmetros estruturados podem variar; falha por esses fatores deve ser reportada como incompatibilidade/disponibilidade do provedor, não mascarada como falha determinística da suíte.
+
+9. **Não criar harness MQL5 nesta mudança.** Verificações estáticas de fonte que já existem podem continuar na suíte geral, mas o escopo desta mudança é o backend. Não compilar nem alegar teste MT5 em Linux; compilação e validação comportamental do EA continuam no MetaEditor/terminal do usuário.
 
 ## Risks / Trade-offs
 
@@ -45,8 +51,8 @@ Hoje `backend/__main__.py` inicia apenas o Uvicorn. Em `backend/main.py`, a rota
 ## Migration Plan
 
 1. Aplicar a migração do cache sem apagar análises existentes; manter o esquema de resposta 1.1.
-2. Executar testes automatizados do comando e do repositório com banco temporário, provedores/RSS simulados e sem iniciar o Uvicorn.
-3. Executar testes automatizados da rota com agentes simulados e relógio controlado; verificar cache utilizável/indisponível, snapshot vencido, ordem técnica/decisão, contrato 1.1, auditoria, expiração e ausência de RSS/pesquisa web.
-4. Validações manuais de entrega são externas a esta mudança e não bloqueiam a conclusão dos artefatos OpenSpec.
+2. Executar a suíte offline do backend com banco temporário, clientes/agentes simulados e transporte HTTP mockado; ela não deve exigir credencial nem rede.
+3. Executar os testes HTTP ASGI para `/health` e `POST /v1/analyze`, conferindo requests e respostas no limite HTTP e a matriz de decisões/erros.
+4. Executar o smoke test real somente quando explicitamente habilitado e configurado; registrar modelo/resultado sem credenciais e sem tratar a direção gerada como prova de assertividade.
 5. Após a validação automatizada do backend, retomar a mudança `redesign-ea-trading-ticket-manual-analysis` para compilação e testes no MetaTrader do usuário.
 6. Reversão: restaurar a versão anterior da aplicação; a migração nova pode permanecer sem afetar tabelas anteriores. Para voltar a usar a versão anterior, ela seguirá pesquisando macro dentro da requisição.
