@@ -33,8 +33,12 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 - **THEN** o EA inicia a consulta ao backend sem aguardar ativação manual
 
 #### Scenario: Primeira instalação
-- **WHEN** não existe estado diário anterior porque é a primeira instalação e o histórico e demais travas são validados
-- **THEN** o EA cria o estado inicial e permite a inicialização automática configurada
+- **WHEN** não existe estado diário anterior porque é a primeira instalação
+- **THEN** o EA mantém automação e execução bloqueadas até o operador conferir o histórico no terminal e confirmar explicitamente essa conferência
+
+#### Scenario: Histórico inicial confirmado
+- **WHEN** o operador confirma a conferência e a apuração, persistência e demais travas são validadas
+- **THEN** o EA cria o estado inicial e permite ativar a automação conforme a configuração
 
 #### Scenario: Automação está desligada
 - **WHEN** a automação está desligada
