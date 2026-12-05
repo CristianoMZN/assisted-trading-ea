@@ -11,7 +11,7 @@
 ## 2. Boleta e automação
 
 - [ ] 2.1 Atualizar captura e painel para novo contrato, mantendo indisponibilidade de volumes não fornecidos; verificar JSON gerado e validações de entrada sem limites financeiros.
-- [ ] 2.2 Implementar cálculo local diário em pontos-contrato, com conciliação de parciais, reversões e histórico ausente; criar testes possíveis fora do MT5 e roteiro de conferência no terminal.
+- [ ] 2.2 Implementar cálculo local diário em pontos-contrato para uma posição por ativo, com preço médio das parcelas confirmadas, fechamentos identificáveis e bloqueio para histórico ausente ou intervenção incerta; testar execução parcial, fechamento e bloqueio fora do MT5 quando possível e criar roteiro de conferência no terminal.
 - [ ] 2.3 Implementar trava persistente, confirmação manual inicial do histórico, reativação manual com novo marco e virada do dia sem religamento; verificar cenários de reinício, falha de persistência e posições existentes.
 - [ ] 2.4 Acrescentar variável de inicialização automática ligada por padrão, aplicar travas de segurança e preservar fixture sem ordem; verificar estados de inicialização ligados, desligados e bloqueados.
 - [ ] 2.5 Atualizar `MQL5/Experts/AssistedTradingEA/INSTALL.md`, documentação principal e referências aplicáveis com unidades, riscos, migração e roteiro de teste MT5; conferir que não prometem compilação ou teste não realizados.

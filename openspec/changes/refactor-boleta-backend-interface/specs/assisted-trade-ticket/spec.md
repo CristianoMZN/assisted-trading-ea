@@ -49,8 +49,16 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 - **THEN** o EA suspende polling e não envia nova ordem até cessar a exposição
 
 #### Scenario: Posição encerra com automação ativa
-- **WHEN** não há mais posição ou ordem ativa e a automação continua ativa
-- **THEN** o EA retoma o polling no próximo intervalo configurado
+- **WHEN** não há mais posição ou ordem ativa, o fechamento foi identificado e apurado com segurança e a automação continua ativa
+- **THEN** o EA retoma o polling no próximo intervalo configurado, desde que não haja outra trava ativa
+
+#### Scenario: Execução parcial confirmada
+- **WHEN** uma ordem da interface é parcialmente executada e a posição e suas proteções são confirmadas
+- **THEN** o EA acompanha o volume efetivamente aberto, não tenta completar o volume automaticamente e mantém o polling pausado enquanto houver exposição
+
+#### Scenario: Execução ou intervenção incerta
+- **WHEN** a execução é ambígua, SL/TP não são confirmados ou uma intervenção externa não pode ser apurada com segurança
+- **THEN** o EA bloqueia novas operações e solicita conferência, sem fechar a posição nem remover suas proteções
 
 #### Scenario: Cliente desliga a automação
 - **WHEN** o cliente desliga a automação pelo painel
@@ -65,11 +73,15 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 - **THEN** o EA apresenta o resultado real e não repete automaticamente uma solicitação ambígua
 
 ### Requirement: Limite diário protege as operações deste EA
-O EA SHALL apurar localmente o resultado líquido em pontos-contrato de operações fechadas gerenciadas no símbolo e dia do servidor e comparar com o limite diário positivo configurado. Para cada fechamento, SHALL usar o preço médio ponderado pelo volume da posição aberta, multiplicando a diferença direcional em pontos pelo volume fechado. Entradas adicionais atualizam a média; saídas parciais preservam a média da posição restante; reversões fecham o volume anterior e abrem o excedente no preço da reversão. Ganhos compensam perdas; posições abertas e custos monetários não integram esse cálculo.
+O EA SHALL apurar localmente o resultado líquido em pontos-contrato de operações fechadas gerenciadas no símbolo e dia do servidor e comparar com o limite diário positivo configurado. Para cada fechamento identificável, SHALL usar o preço médio ponderado pelo volume efetivamente executado da ordem de entrada, multiplicando a diferença direcional em pontos pelo volume fechado. Saídas parciais preservam a média da posição restante. O EA não SHALL aumentar a posição automaticamente nem tentar reconciliar automaticamente aumentos externos ou reversões; se a intervenção ou o resultado não puder ser apurado com segurança, SHALL bloquear novas operações e solicitar conferência. Ganhos compensam perdas; posições abertas e custos monetários não integram esse cálculo.
 
-#### Scenario: Fechamento parcial após múltiplas entradas
-- **WHEN** compra um contrato a 100 e outro a 110 e vende um contrato a 105, com ponto igual a 1
+#### Scenario: Fechamento parcial após execução em parcelas
+- **WHEN** uma única ordem de compra é executada em parcelas de um contrato a 100 e um contrato a 110 e depois fecha um contrato a 105, com ponto igual a 1
 - **THEN** o resultado realizado é zero pontos-contrato e o contrato restante mantém preço médio 105
+
+#### Scenario: Fechamento identificável
+- **WHEN** uma posição gerenciada fecha por stop, alvo ou ação manual e seu resultado pode ser apurado com segurança
+- **THEN** o EA registra o resultado realizado e avalia o limite diário antes de retomar o polling
 
 #### Scenario: Limite diário atingido
 - **WHEN** o resultado acumulado alcança ou ultrapassa a perda diária em pontos
