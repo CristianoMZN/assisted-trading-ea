@@ -115,6 +115,8 @@ Flags online: `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED
 
 A boleta é o EA em `MQL5/Experts/AssistedTradingEA/`. O backend apenas analisa; toda ordem, se autorizada pelo estado do EA, é enviada pelo terminal MetaTrader.
 
+**Migração em andamento:** os fontes MQL5 e a trava diária estão sendo alterados e ainda não foram validados no MetaEditor/MT5. Não implantar nem operar esta revisão parcial; o estado e as limitações estão em `MQL5/Experts/AssistedTradingEA/INSTALL.md`.
+
 ### Direção e tipo de entrada
 
 - As únicas direções operacionais são compra (`BUY`) e venda (`SELL`), decididas pelo agente DECISION. Sem decisão acionável, não há ordem.
@@ -130,9 +132,8 @@ Os campos editáveis no painel em tempo de execução são:
 | --- | --- |
 | Relação risco-retorno | `1:2` ou `1:3`; enviada em `preferences.risk_reward`. |
 | Stop máximo | Maior distância permitida em pontos MT5 (`SYMBOL_POINT`, não tick). Deve ser positivo. |
-| Perda máxima por operação | Valor positivo na moeda da conta; inclui custo de ida e volta. Zero bloqueia execução. |
 | Custo por contrato | Custo total de entrada e saída por contrato na moeda da conta; pode ser zero. |
-| Limite de perda diária | Valor positivo na moeda da conta. Ao atingir, bloqueia novas operações, desliga automação e fecha posições gerenciadas pelo Magic ID. |
+| Limite de perda diária | Valor positivo em pontos-contrato. Ao atingir, bloqueia novas operações e desliga automação, preservando posições e proteções. |
 | Contratos/volume | Deve respeitar mínimo, máximo e passo do símbolo negociável. |
 | Intervalo de polling | De 1 a 5 minutos. |
 
@@ -146,11 +147,10 @@ Entradas disponíveis nas propriedades do EA antes da inicialização:
 | `InpPollingIntervalMinutes` | 1–5 minutos; também editável no painel. | `1` |
 | `InpSnapshotWindowHours` | 24–168 horas inteiras para candles M5. | `24` |
 | `InpHttpTimeoutMs` | 250–30000 ms. | `3000` |
-| `InpMaxLossPerTrade` | Perda máxima por operação na moeda da conta; valor > 0 necessário para operar. | `0.0` |
 | `InpRiskRewardPreference` | `1:2` ou `1:3`; também editável no painel. | `1:2` |
 | `InpMaxStopPoints` | Stop máximo positivo em pontos MT5; também editável no painel. | `0.0` |
 | `InpRoundTripCostPerContract` | Custo total entrada + saída por contrato, moeda da conta; também editável. | `0.0` |
-| `InpDailyLossLimit` | Limite diário positivo na moeda da conta; também editável. | `0.0` |
+| `InpDailyLossLimit` | Limite diário positivo em pontos-contrato; também editável. | `0.0` |
 | `InpInitialContracts` | Volume inicial dentro do mínimo/máximo/passo do símbolo; também editável. | `1.0` |
 | `InpMagicNumber` | Identificador das operações gerenciadas por esta instância. | `72511025` |
 | `InpDeviationPoints` | Desvio de preço não negativo, em pontos MT5. | `10` |
@@ -162,7 +162,7 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 
 ### Modos de uso e travas
 
-- Automação inicia desligada. Com automação desligada, **ANALISAR AGORA** consulta o backend e mostra a recomendação sem enviar ordem; **APLICAR RECOMENDAÇÃO** envia a mercado apenas uma recomendação atual, válida e acionável.
+- Na primeira instalação, a automação depende de confirmação manual da conferência do histórico. O código prevê inicialização automática por padrão após as travas. Com automação desligada, **ANALISAR AGORA** consulta o backend e mostra a recomendação sem enviar ordem; **APLICAR RECOMENDAÇÃO** envia a mercado apenas uma recomendação atual, válida e acionável.
 - Com automação ligada, polling periódico pode enviar a mercado uma recomendação acionável sem confirmação por operação.
 - O polling para com posição ou ordem ativa no símbolo. `no_signal`, erro, fixture, resposta vencida ou invalidação de risco não podem originar ordem.
 - Ao mudar volume ou limites após a análise, a recomendação atual é invalidada e deve ser analisada novamente.

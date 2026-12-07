@@ -1,5 +1,7 @@
 # Boleta assistida para WIN e WDO
 
+> **Migração em andamento:** os fontes do frontend estão incompletos e não foram validados no MT5. Não implante nem opere esta revisão parcial.
+
 Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão OpenRouter e valida deterministicamente a decisão antes de retornar uma entrada, stop loss e take profit. A análise online não coleta notícias nem consulta contexto macro.
 
 ## Objetivo do MVP
@@ -8,7 +10,7 @@ Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura da
 - Enviar os dados ao endpoint Python configurado pelo operador, sem chaves de provedores no terminal.
 - Apresentar separadamente a resposta do backend, incluindo direção (compra, venda ou sem sinal), cenário, horário, confiança e evidências/fontes retornadas.
 - Receber do backend a entrada a mercado, stop loss, take profit e relação risco-retorno geométrica de 1:2 ou 1:3. O EA envia a preferência selecionada; a quantidade de contratos fica ajustável pelo cliente e deve respeitar os limites do símbolo.
-- Executar automaticamente uma ordem real quando a automação estiver ligada e o backend retornar decisão válida; não pedir confirmação por operação. A automação começa desligada e é ativada/desativada manualmente no painel.
+- Executar automaticamente uma ordem real quando a automação estiver ligada e o backend retornar decisão válida; não pedir confirmação por operação. A primeira instalação exige conferência manual do histórico; o código prevê inicialização automática após as travas.
 - Deixar a quantidade de contratos configurável pelo cliente antes de ligar a automação.
 - Registrar snapshot associado, resposta, decisão automática e resultado efetivo da execução sem credenciais.
 
@@ -28,11 +30,12 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 
 ## Limites e salvaguardas do MVP
 
-- A automação de ordens reais começa desligada e exige ativação manual explícita no painel; depois de ativada, cada decisão válida do backend é executada sem confirmação por operação.
+- A automação pode iniciar automaticamente após confirmação inicial do histórico e validação das travas; cada decisão válida é executada sem confirmação por operação. Isso pode enviar ordens reais.
 - Não há martingale, aumento automático de posição ou nova consulta enquanto existir posição aberta no símbolo.
 - Bloquear envio se a resposta do backend estiver vencida, inválida ou incompatível, ou se preço, volume, stop ou alvo violarem as propriedades do símbolo.
-- Exigir RR geométrico 1:2 ou 1:3, stop máximo, perda máxima por operação, custo de ida e volta por contrato e limite diário, todos configurados no painel. O backend calcula a perda estimada incluindo custo, sem aplicar limite financeiro, e verifica retorno líquido, distância mínima do broker e stop máximo. O EA atual ainda aplica seu limite financeiro local. A estimativa não inclui slippage.
-- Ao atingir o limite diário negativo, o EA suspende automação, bloqueia novas consultas e fecha posições gerenciadas pelo Magic ID; posições de terceiros não são fechadas. O bloqueio persiste até o próximo dia do servidor e a automação exige reativação manual.
+- Exigir RR geométrico 1:2 ou 1:3, stop máximo, custo de ida e volta por contrato e limite diário local em pontos-contrato. Não há limite financeiro por operação. O backend calcula perda estimada e verifica retorno líquido, distância mínima do broker e stop máximo. A estimativa não inclui slippage.
+- Ao atingir o limite diário negativo, o EA suspende automação e bloqueia novas operações, preservando posições e proteções. A reativação manual estabelece novo marco; a virada do dia não liga automação bloqueada.
+- No Strategy Tester, o EA tem um caminho isolado para exportar um snapshot histórico em JSON; ele não consulta o backend nem envia ordens. Essa saída usa dados simulados e não substitui a captura ao vivo.
 - A quantidade é ajustável pelo cliente dentro do mínimo, máximo e passo de volume do símbolo.
 - WIN e WDO podem aparecer com sufixos diferentes conforme o broker e o vencimento. A configuração deve mapear o nome exibido para o símbolo negociável correto.
 - Verificar o retcode e o resultado da transação do servidor; retorno positivo de `OrderSend` sozinho não significa execução concluída.
@@ -45,7 +48,7 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 - A API v1.2 retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
 - O backend escuta em `127.0.0.1:9000` por padrão. Endpoint e timeout HTTP são configuráveis no EA; intervalo de polling é configurável de 1 a 5 minutos.
 - Boleta: direção, quantidade ajustável, entrada a mercado, stop loss e take profit retornados pelo backend.
-- Limites: propriedades de volume/preço e tick do broker, stop máximo, perda e custo por operação e perda diária definidos pelo cliente.
+- Limites: propriedades de volume/preço e tick do broker, stop máximo e custo por operação, além de perda diária local em pontos-contrato. Não existe limite financeiro por operação.
 
 ## Iniciar o backend local
 
@@ -72,11 +75,11 @@ Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1
 5. Volte ao MetaTrader. No **Navegador**, clique com o botão direito em **Consultor expert** e escolha **Atualizar**. Expanda `Consultor expert → AssistedTradingEA`; o EA deve aparecer como um item abaixo dessa pasta.
 6. Abra um gráfico do instrumento pretendido, por exemplo, dando dois cliques em `WDOF27` na Observação do Mercado, e selecione o período **M5**.
 7. Arraste o item `AssistedTradingEA` do Navegador para o gráfico. Nas entradas, configure `InpLogicalInstrument` (WIN/WDO), `InpBrokerSymbol` com o nome exato do broker, a URL completa da API, intervalo, quantidade e limite de perda.
-8. Configure RR, stop máximo, perda máxima por operação, custo por contrato e limite de perda diária no painel. Para testar somente a interface, configure `InpUseFixture=true` e `InpFixtureNoSignal=true`. A fixture mostra um estado de teste, não chama o backend e não envia ordens. Depois, volte `InpUseFixture=false`.
+8. Configure RR, stop máximo, custo por contrato e limite de perda diária em pontos-contrato no painel. Para testar somente a interface, configure `InpUseFixture=true` e `InpFixtureNoSignal=true`. A fixture mostra um estado de teste, não chama o backend e não envia ordens. Depois, volte `InpUseFixture=false`.
 
-O terminal precisa ter a URL do backend liberada em **Ferramentas → Opções → Experts → Relacione no quadro abaixo as URL que deseja permitir a função WebRequest**. O checkbox de DLL não é necessário. O botão de automação do EA começa desligado.
+O terminal precisa ter a URL do backend liberada em **Ferramentas → Opções → Experts → Relacione no quadro abaixo as URL que deseja permitir a função WebRequest**. O checkbox de DLL não é necessário. A primeira instalação requer conferência e confirmação do histórico; após essa etapa, a automação pode iniciar automaticamente se as travas permitirem.
 
-**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. A migração do EA para 1.2 está em andamento; a versão atual do EA envia 1.1 e é rejeitada pelo backend. O backend incluído roda localmente e expõe o contrato v1.2 em `POST /v1/analyze`.
+**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. A migração do EA para 1.2 está em andamento e ainda não foi validada. O backend incluído roda localmente e expõe o contrato v1.2 em `POST /v1/analyze`.
 
 ## Referências técnicas
 

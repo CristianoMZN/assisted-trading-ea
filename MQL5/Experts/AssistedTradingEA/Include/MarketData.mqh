@@ -40,24 +40,13 @@ string NewRequestId()
 bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const int window_hours,
                          const double contracts,
                          const string risk_reward_preference, const double max_stop_points,
-                         const double max_loss_per_trade, const double round_trip_cost,
-                         const double daily_loss_limit,
+                         const double round_trip_cost,
                          string &request_id, string &body, string &error)
   {
    error = "";
    if(!MathIsValidNumber(max_stop_points) || max_stop_points <= 0)
      {
       error = "Configure um stop máximo positivo antes de consultar o backend";
-      return false;
-     }
-   if(!MathIsValidNumber(max_loss_per_trade) || max_loss_per_trade <= 0)
-     {
-      error = "Configure uma perda máxima por operação positiva antes de consultar o backend";
-      return false;
-     }
-   if(!MathIsValidNumber(daily_loss_limit) || daily_loss_limit <= 0)
-     {
-      error = "Configure um limite de perda diária positivo antes de consultar o backend";
       return false;
      }
    if(!MathIsValidNumber(round_trip_cost) || round_trip_cost < 0 ||
@@ -160,7 +149,7 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
    string logical = LogicalSymbolName();
    string sent_at = UtcIso8601(to_time);
    string quote_real_volume = (current_quote.volume_real > 0 ? DoubleToString(current_quote.volume_real, 8) : "null");
-   body = "{\"schema_version\":\"1.1\",\"message_type\":\"market_snapshot\",\"request_id\":\"" +
+   body = "{\"schema_version\":\"1.2\",\"message_type\":\"market_snapshot\",\"request_id\":\"" +
           request_id + "\",\"sent_at\":\"" + sent_at + "\",\"instrument\":{\"logical_symbol\":\"" +
           logical + "\",\"broker_symbol\":\"" + JsonEscape(symbol) + "\"},\"symbol_properties\":{" +
           "\"point\":" + DoubleToString(point, 10) + ",\"tick_size\":" + DoubleToString(tick_size, 10) +
@@ -227,9 +216,7 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
       body += ",\"real_volume\"";
    body += "],\"preferences\":{\"risk_reward\":\"" + JsonEscape(risk_reward_preference) +
            "\",\"max_stop_points\":" + DoubleToString(max_stop_points, 8) +
-           ",\"max_loss_per_trade\":" + DoubleToString(max_loss_per_trade, 8) +
            ",\"round_trip_cost_per_contract\":" + DoubleToString(round_trip_cost, 8) +
-           ",\"daily_loss_limit\":" + DoubleToString(daily_loss_limit, 8) +
            ",\"contracts\":" + DoubleToString(contracts, 8) + "}}";
    return true;
   }

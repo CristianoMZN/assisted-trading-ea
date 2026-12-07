@@ -2,6 +2,7 @@
 #define ASSISTED_TRADING_PANEL_MQH
 
 #include "Types.mqh"
+#include "Json.mqh"
 
 string PANEL_PREFIX = "ATEA_";
 
@@ -51,7 +52,7 @@ void PanelCreateSection(const string name, const int y, const int height, const 
 
 void PanelCreate(const double initial_volume, const int initial_interval, const bool automation_enabled,
                  const string initial_risk_reward, const double max_stop_points,
-                 const double max_loss_per_trade, const double round_trip_cost,
+                  const double round_trip_cost,
                  const double daily_loss_limit)
   {
    string bg = PANEL_PREFIX + "BG";
@@ -94,7 +95,6 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    PanelCreateLabel(PANEL_PREFIX + "RISK_HEADER", 264);
    PanelCreateLabel(PANEL_PREFIX + "RR_LABEL", 288);
    PanelCreateLabel(PANEL_PREFIX + "MAX_STOP_LABEL", 316);
-   PanelCreateLabel(PANEL_PREFIX + "MAX_LOSS_LABEL", 344);
    PanelCreateLabel(PANEL_PREFIX + "COST_LABEL", 372);
    PanelCreateLabel(PANEL_PREFIX + "DAILY_LABEL", 400);
    PanelCreateLabel(PANEL_PREFIX + "VOLUME_LABEL", 428);
@@ -108,7 +108,15 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
 
    PanelCreateEdit(PANEL_PREFIX + "RR", 300, 284, 100, initial_risk_reward);
    PanelCreateEdit(PANEL_PREFIX + "MAX_STOP", 300, 312, 100, DoubleToString(max_stop_points, 2));
-   PanelCreateEdit(PANEL_PREFIX + "MAX_LOSS", 300, 340, 100, DoubleToString(max_loss_per_trade, 2));
+   string history_name = PANEL_PREFIX + "CONFIRM_HISTORY";
+   if(ObjectFind(0, history_name) < 0)
+      ObjectCreate(0, history_name, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, history_name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, history_name, OBJPROP_XDISTANCE, 24);
+   ObjectSetInteger(0, history_name, OBJPROP_YDISTANCE, 340);
+   ObjectSetInteger(0, history_name, OBJPROP_XSIZE, 240);
+   ObjectSetInteger(0, history_name, OBJPROP_YSIZE, 22);
+   ObjectSetString(0, history_name, OBJPROP_TEXT, "CONFIRME HISTÓRICO CONFERIDO");
    PanelCreateEdit(PANEL_PREFIX + "ROUND_TRIP_COST", 300, 368, 100, DoubleToString(round_trip_cost, 2));
    PanelCreateEdit(PANEL_PREFIX + "DAILY_LOSS", 300, 396, 100, DoubleToString(daily_loss_limit, 2));
    PanelCreateEdit(PANEL_PREFIX + "VOLUME", 300, 424, 100, DoubleToString(initial_volume, 2));
@@ -160,9 +168,8 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    ObjectSetString(0, PANEL_PREFIX + "ACTIONS_HEADER", OBJPROP_TEXT, "AÇÕES");
    ObjectSetString(0, PANEL_PREFIX + "RR_LABEL", OBJPROP_TEXT, "RR (1:2 ou 1:3):");
    ObjectSetString(0, PANEL_PREFIX + "MAX_STOP_LABEL", OBJPROP_TEXT, "Stop máximo (pontos):");
-   ObjectSetString(0, PANEL_PREFIX + "MAX_LOSS_LABEL", OBJPROP_TEXT, "Perda/operação (moeda conta):");
    ObjectSetString(0, PANEL_PREFIX + "COST_LABEL", OBJPROP_TEXT, "Custo/contrato (moeda conta):");
-   ObjectSetString(0, PANEL_PREFIX + "DAILY_LABEL", OBJPROP_TEXT, "Perda diária (moeda conta):");
+   ObjectSetString(0, PANEL_PREFIX + "DAILY_LABEL", OBJPROP_TEXT, "Perda diária (pontos-contrato):");
    ObjectSetString(0, PANEL_PREFIX + "VOLUME_LABEL", OBJPROP_TEXT, "Contratos:");
    ObjectSetString(0, PANEL_PREFIX + "INTERVAL_LABEL", OBJPROP_TEXT, "Polling (min):");
    ChartRedraw(0);
@@ -203,7 +210,7 @@ void PanelSetActionAvailability(const bool analysis_enabled, const bool apply_en
 double PanelReadVolume()
   {
    string value = ObjectGetString(0, PANEL_PREFIX + "VOLUME", OBJPROP_TEXT);
-   return StringToDouble(value);
+   return (JsonIsNumberLiteral(value) ? StringToDouble(value) : -1.0);
   }
 
 string PanelReadRiskReward()
@@ -213,33 +220,36 @@ string PanelReadRiskReward()
 
 double PanelReadMaxStop()
   {
-   return StringToDouble(ObjectGetString(0, PANEL_PREFIX + "MAX_STOP", OBJPROP_TEXT));
-  }
-
-double PanelReadMaxLoss()
-  {
-   return StringToDouble(ObjectGetString(0, PANEL_PREFIX + "MAX_LOSS", OBJPROP_TEXT));
+   string value = ObjectGetString(0, PANEL_PREFIX + "MAX_STOP", OBJPROP_TEXT);
+   return (JsonIsNumberLiteral(value) ? StringToDouble(value) : -1.0);
   }
 
 double PanelReadRoundTripCost()
   {
-   return StringToDouble(ObjectGetString(0, PANEL_PREFIX + "ROUND_TRIP_COST", OBJPROP_TEXT));
+   string value = ObjectGetString(0, PANEL_PREFIX + "ROUND_TRIP_COST", OBJPROP_TEXT);
+   return (JsonIsNumberLiteral(value) ? StringToDouble(value) : -1.0);
   }
 
 double PanelReadDailyLoss()
   {
-   return StringToDouble(ObjectGetString(0, PANEL_PREFIX + "DAILY_LOSS", OBJPROP_TEXT));
+   string value = ObjectGetString(0, PANEL_PREFIX + "DAILY_LOSS", OBJPROP_TEXT);
+   return (JsonIsNumberLiteral(value) ? StringToDouble(value) : -1.0);
   }
 
 int PanelReadInterval()
   {
    string value = ObjectGetString(0, PANEL_PREFIX + "INTERVAL", OBJPROP_TEXT);
-   return (int)StringToInteger(value);
+   if(!JsonIsNumberLiteral(value))
+      return -1;
+   double number = StringToDouble(value);
+   if(!MathIsValidNumber(number) || number < 1 || number > 5 || number != MathRound(number))
+      return -1;
+   return (int)number;
   }
 
 bool PanelHandleChartEvent(const int id, const string &object_name, bool &automation_enabled,
                            double &volume, int &interval_minutes, string &risk_reward,
-                           double &max_stop_points, double &max_loss_per_trade,
+                            double &max_stop_points,
                            double &round_trip_cost, double &daily_loss_limit,
                            bool &manual_analysis_requested, bool &manual_apply_requested)
   {
@@ -281,11 +291,6 @@ bool PanelHandleChartEvent(const int id, const string &object_name, bool &automa
    if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PANEL_PREFIX + "MAX_STOP")
      {
       max_stop_points = PanelReadMaxStop();
-      return true;
-     }
-   if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PANEL_PREFIX + "MAX_LOSS")
-     {
-      max_loss_per_trade = PanelReadMaxLoss();
       return true;
      }
    if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PANEL_PREFIX + "ROUND_TRIP_COST")
@@ -393,14 +398,11 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    ObjectSetString(0, PANEL_PREFIX + "POLL", OBJPROP_TEXT, poll_state + " · volume " + DoubleToString(volume, 2));
    ObjectSetString(0, PANEL_PREFIX + "POSITION", OBJPROP_TEXT, position_open ? "Posição/ordem existente: nenhuma nova entrada será enviada" : "Sem posição ou ordem ativa no símbolo");
    ObjectSetString(0, PANEL_PREFIX + "DAILY_PNL", OBJPROP_TEXT,
-                   StringFormat("P&L diário (%s) · realizado %.2f · flutuante %.2f · líquido %.2f",
-                                AccountInfoString(ACCOUNT_CURRENCY), daily_realized, daily_floating, daily_total));
+                    StringFormat("Resultado diário realizado: %.2f pontos-contrato", daily_realized));
    ObjectSetString(0, PANEL_PREFIX + "DAILY_STATE", OBJPROP_TEXT,
                    StringFormat("Limite diário %.2f · estado: %s",
                                 daily_limit, (daily_blocked ? "BLOQUEADO" : "normal")));
-   string close_state = (StringLen(daily_close_failure) > 0 ?
-                         "Falha ao fechar: " + StringSubstr(daily_close_failure, 0, 90) :
-                         (daily_blocked ? "Posições deste EA fechadas ou nenhuma posição restante" : "Sem falha de fechamento"));
+   string close_state = (daily_blocked ? "Posições e proteções existentes preservadas" : "");
    ObjectSetString(0, PANEL_PREFIX + "DAILY_CLOSE", OBJPROP_TEXT, close_state);
    bool has_current_actionable = (analysis.valid && analysis.actionable && !analysis.fixture &&
                                   analysis.symbol == symbol && analysis.expires_at > TimeGMT());

@@ -12,6 +12,7 @@
 #include "Include/Execution.mqh"
 
 AnalysisData g_analysis;
+const bool AUTO_START_ENABLED = true;
 string g_symbol = "";
 string g_status = "Inicializando";
 string g_last_request_id = "";
@@ -28,7 +29,6 @@ double g_contracts = 0.0;
 int g_poll_interval_minutes = 1;
 string g_risk_reward_preference = "1:2";
 double g_max_stop_points = 0.0;
-double g_max_loss_per_trade = 0.0;
 double g_round_trip_cost_per_contract = 0.0;
 double g_daily_loss_limit = 0.0;
 double g_daily_realized_pnl = 0.0;
@@ -37,33 +37,109 @@ double g_daily_total_pnl = 0.0;
 bool g_daily_limit_reached = false;
 string g_daily_close_failure = "";
 datetime g_daily_trade_day = 0;
+double g_daily_baseline = 0.0;
+bool g_history_confirmed = false;
+bool g_tester_snapshot_done = false;
+datetime g_tester_last_attempt = 0;
+
+void ExportTesterSnapshot()
+  {
+   if(g_tester_snapshot_done)
+      return;
+   datetime now = TimeTradeServer();
+   if(now <= 0 || (g_tester_last_attempt > 0 && now - g_tester_last_attempt < 60))
+      return;
+   g_tester_last_attempt = now;
+   string request_id, body, error;
+   if(!BuildMarketSnapshot(g_symbol, InpPollingIntervalMinutes, InpSnapshotWindowHours,
+                           InpInitialContracts, InpRiskRewardPreference, InpMaxStopPoints,
+                           InpRoundTripCostPerContract, request_id, body, error))
+     {
+      Print("Snapshot de teste indisponível: ", error);
+      return;
+     }
+   string filename = "AssistedTradingEA_snapshot_" + request_id + ".json";
+   if(FileIsExist(filename))
+     {
+      Print("Snapshot de teste não gravado: arquivo já existe: ", filename);
+      return;
+     }
+   ResetLastError();
+   int handle = FileOpen(filename, FILE_WRITE | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
+   if(handle == INVALID_HANDLE)
+     {
+      Print("Falha ao abrir arquivo de snapshot de teste: ", GetLastError());
+      return;
+     }
+   uint written = FileWriteString(handle, body);
+   FileClose(handle);
+   if(written == 0)
+     {
+      Print("Falha ao gravar snapshot de teste: ", filename);
+      return;
+     }
+   g_tester_snapshot_done = true;
+   Print("Snapshot de teste gravado no diretório MQL5/Files do agente: ", filename);
+  }
 
 string DailyBlockGlobalName()
   {
-   return StringFormat("ATEA_DAILY_%I64u_%I64u",
-                       (ulong)AccountInfoInteger(ACCOUNT_LOGIN), InpMagicNumber);
+   return StringFormat("ATEA_PTS_%I64u_%I64u_%s",
+                       (ulong)AccountInfoInteger(ACCOUNT_LOGIN), InpMagicNumber, g_symbol);
   }
 
 bool LoadDailyBlock(const datetime trading_day)
   {
    string name = DailyBlockGlobalName();
-   if(!GlobalVariableCheck(name))
-      return false;
+   if(!GlobalVariableCheck(name) || !GlobalVariableCheck(name + "_base") ||
+      !GlobalVariableCheck(name + "_block"))
+     {
+      g_execution_blocked = true;
+      return true;
+     }
    datetime stored_day = (datetime)GlobalVariableGet(name);
+   if(stored_day <= 0 || stored_day > trading_day)
+     {
+      g_execution_blocked = true;
+      return true;
+     }
+   g_daily_baseline = GlobalVariableGet(name + "_base");
+   double blocked = GlobalVariableGet(name + "_block");
+   if(!MathIsValidNumber(g_daily_baseline) || (blocked != 0.0 && blocked != 1.0))
+     {
+      g_execution_blocked = true;
+      return true;
+     }
    if(stored_day < trading_day)
      {
-      GlobalVariableDel(name);
-      return false;
+      g_daily_baseline = 0.0;
+      g_daily_limit_reached = (blocked == 1.0);
+      // The rollover never re-enables automation after a daily block.
+      if(blocked == 1.0)
+         g_automation_enabled = false;
+      if(!PersistDailyBlock(trading_day))
+         g_execution_blocked = true;
      }
-   return (stored_day >= trading_day);
+   return (blocked == 1.0);
   }
 
 bool PersistDailyBlock(const datetime trading_day)
   {
-   if(GlobalVariableSet(DailyBlockGlobalName(), (double)trading_day) <= 0)
+   string name = DailyBlockGlobalName();
+   // Invalidate the commit marker first so an interrupted write fails closed.
+   if(GlobalVariableSet(name, 0.0) <= 0)
       return false;
+   ResetLastError();
    GlobalVariablesFlush();
-   return true;
+   if(GetLastError() != 0)
+      return false;
+   if(GlobalVariableSet(name + "_base", g_daily_baseline) <= 0 ||
+      GlobalVariableSet(name + "_block", g_daily_limit_reached ? 1.0 : 0.0) <= 0 ||
+      GlobalVariableSet(name, (double)trading_day) <= 0)
+      return false;
+   ResetLastError();
+   GlobalVariablesFlush();
+   return (GetLastError() == 0);
   }
 
 bool ValidateRiskPreferences(string &error)
@@ -77,11 +153,6 @@ bool ValidateRiskPreferences(string &error)
    if(!MathIsValidNumber(g_max_stop_points) || g_max_stop_points <= 0)
      {
       error = "Configure stop máximo positivo em pontos";
-      return false;
-     }
-   if(!MathIsValidNumber(g_max_loss_per_trade) || g_max_loss_per_trade <= 0)
-     {
-      error = "Configure perda máxima positiva por operação";
       return false;
      }
    if(!MathIsValidNumber(g_round_trip_cost_per_contract) || g_round_trip_cost_per_contract < 0)
@@ -102,6 +173,8 @@ bool RecordEvent(const string event_name, const string request_id, const string 
    if(WriteAuditEvent(InpLogFileName, event_name, g_symbol, request_id, detail))
       return true;
    g_execution_blocked = true;
+   g_automation_enabled = false;
+   PanelSetAutomation(false);
    g_status = "Falha no registro local; novas operações automáticas bloqueadas";
    Print(g_status, " (", GetLastError(), ")");
    return false;
@@ -109,6 +182,12 @@ bool RecordEvent(const string event_name, const string request_id, const string 
 
 void UpdateDailyRisk()
   {
+   if(!g_history_confirmed)
+     {
+      g_automation_enabled = false;
+      g_status = "Confira o histórico no terminal e confirme no painel";
+      return;
+     }
    datetime trading_day = TradingDayStart();
    if(trading_day <= 0)
      {
@@ -121,19 +200,28 @@ void UpdateDailyRisk()
       g_daily_trade_day = trading_day;
       g_daily_limit_reached = LoadDailyBlock(trading_day);
       g_daily_close_failure = "";
+      if(g_execution_blocked)
+        {
+         g_automation_enabled = false;
+         PanelSetAutomation(false);
+         g_status = "Estado diário inconsistente ou indisponível";
+         return;
+        }
      }
    string calculation_error;
-   if(!CalculateDailyPnl(InpMagicNumber, g_daily_realized_pnl, g_daily_floating_pnl,
-                         g_daily_total_pnl, calculation_error))
+   if(!CalculateDailyPnl(g_symbol, InpMagicNumber, g_daily_realized_pnl, g_daily_floating_pnl,
+                          g_daily_total_pnl, calculation_error))
      {
       g_execution_blocked = true;
+      g_automation_enabled = false;
+      PanelSetAutomation(false);
       g_status = "Apuração diária indisponível · execução bloqueada";
       RecordEvent("daily_pnl_error", "", calculation_error);
       return;
      }
    if(g_daily_loss_limit <= 0)
       return;
-   if(g_daily_total_pnl <= -g_daily_loss_limit && !g_daily_limit_reached)
+   if(g_daily_total_pnl - g_daily_baseline <= -g_daily_loss_limit && !g_daily_limit_reached)
      {
       g_daily_limit_reached = true;
       if(!PersistDailyBlock(trading_day))
@@ -152,26 +240,7 @@ void UpdateDailyRisk()
 
    g_automation_enabled = false;
    PanelSetAutomation(false);
-   int closed_count = 0;
-   string close_error;
-   string previous_close_failure = g_daily_close_failure;
-   bool all_closed = CloseManagedPositions(InpMagicNumber, InpDeviationPoints, closed_count, close_error);
-   if(all_closed)
-     {
-      g_daily_close_failure = "";
-      g_status = StringFormat("Limite diário atingido · %.2f · automação suspensa", g_daily_total_pnl);
-      if(closed_count > 0)
-         RecordEvent("daily_loss_positions_closed", "", StringFormat("closed=%d", closed_count));
-      else if(StringLen(previous_close_failure) > 0)
-         RecordEvent("daily_loss_close_resolved", "", "all managed positions are closed");
-     }
-   else
-     {
-      g_daily_close_failure = close_error;
-      g_status = "Limite diário atingido · falha ao fechar posição: " + close_error;
-      if(close_error != previous_close_failure)
-         RecordEvent("daily_loss_close_failed", "", close_error);
-     }
+   g_status = StringFormat("Limite diário atingido · %.2f pontos-contrato · automação suspensa", g_daily_total_pnl);
   }
 
 bool ResolveConfiguredSymbol(string &symbol, string &error)
@@ -215,6 +284,11 @@ bool ValidateConfiguredVolume(const double volume, string &error)
 
 bool CanEnableAutomation(string &error)
   {
+   if(g_execution_blocked || !g_history_confirmed)
+     {
+      error = "Execução bloqueada; confira o histórico e o estado local";
+      return false;
+     }
    if(InpUseFixture)
      {
       error = "Fixture de teste não pode habilitar execução automática";
@@ -248,14 +322,9 @@ bool CanEnableAutomation(string &error)
       error = "Símbolo negociável não está selecionado/disponível";
       return false;
      }
-   if(HasActiveOrderForSymbol(g_symbol))
+   if(HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
      {
-      error = "Existe ordem ativa para o símbolo; resolva-a antes de ligar a automação";
-      return false;
-     }
-   if(g_daily_limit_reached)
-     {
-      error = "Limite diário atingido; aguarde o próximo dia do servidor e reative manualmente";
+      error = "Existe posição ou ordem ativa no símbolo";
       return false;
      }
    if(!ValidateRiskPreferences(error))
@@ -281,7 +350,7 @@ void UpdatePanel()
      }
    bool position_open = (StringLen(g_symbol) > 0 && (HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol)));
    PanelUpdate(g_symbol, g_status, g_analysis, g_automation_enabled, g_poll_interval_minutes,
-               g_contracts, position_open, g_execution_blocked,
+               g_contracts, position_open, (g_execution_blocked || !g_history_confirmed),
                g_daily_realized_pnl, g_daily_floating_pnl, g_daily_total_pnl,
                g_daily_loss_limit, g_daily_limit_reached, g_daily_close_failure,
                g_analysis_in_progress, g_execution_pending,
@@ -348,6 +417,22 @@ void BuildFixtureAnalysis()
 bool ApplyCurrentAnalysis(const bool manual)
   {
    string source = (manual ? "manual" : "automatic");
+   // The daily result may have changed during the backend request or since
+   // the last timer. Recheck before any manual or automatic order.
+   UpdateDailyRisk();
+   if(g_execution_blocked || !g_history_confirmed || g_daily_limit_reached || (!manual && !g_automation_enabled))
+     {
+      g_status = "Aplicação bloqueada pela apuração diária ou estado da automação";
+      UpdatePanel();
+      return false;
+     }
+   string preference_error;
+   if(!ValidateRiskPreferences(preference_error) || !ValidateConfiguredVolume(g_contracts, preference_error))
+     {
+      g_status = "Aplicação bloqueada: " + preference_error;
+      UpdatePanel();
+      return false;
+     }
    if(manual && (g_automation_enabled || g_analysis_in_progress || g_execution_pending ||
                  g_execution_blocked || g_daily_limit_reached || HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol)))
      {
@@ -403,9 +488,11 @@ bool ApplyCurrentAnalysis(const bool manual)
       UpdatePanel();
       return false;
      }
-   // Revalidate mode and exposure immediately before the shared validation/send routine.
-   if(manual && (g_automation_enabled || g_execution_pending || g_daily_limit_reached ||
-                 HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol)))
+   // Revalidate daily risk and exposure immediately before order submission.
+   UpdateDailyRisk();
+   if(g_execution_blocked || !g_history_confirmed || g_daily_limit_reached || (!manual && !g_automation_enabled) ||
+      (manual && g_automation_enabled) || g_execution_pending ||
+      HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
      {
       ReleaseExecutionLock(lock_name, lock_token);
       g_status = "Aplicação manual bloqueada: o estado operacional mudou antes do envio";
@@ -413,8 +500,8 @@ bool ApplyCurrentAnalysis(const bool manual)
       UpdatePanel();
       return false;
      }
-   bool sent = ValidateAndSendMarketOrder(g_analysis, g_symbol, g_contracts, g_max_loss_per_trade,
-                                          g_max_stop_points, g_round_trip_cost_per_contract,
+   bool sent = ValidateAndSendMarketOrder(g_analysis, g_symbol, g_contracts, g_max_stop_points,
+                                          g_round_trip_cost_per_contract,
                                           InpMagicNumber, InpDeviationPoints, g_poll_interval_minutes * 60,
                                           result, ambiguous, execution_error);
    if(!sent)
@@ -456,6 +543,8 @@ bool ApplyCurrentAnalysis(const bool manual)
 
 void RunAnalysis(const bool manual)
   {
+   // Do not start even a backend query using a stale daily-risk snapshot.
+   UpdateDailyRisk();
    if(manual)
      {
       if(g_automation_enabled || g_analysis_in_progress || g_execution_pending ||
@@ -490,7 +579,7 @@ void RunAnalysis(const bool manual)
       UpdatePanel();
       return;
      }
-   if(g_execution_blocked)
+   if(g_execution_blocked || !g_history_confirmed)
      {
       g_status = "Execução bloqueada; verifique ordem/posição antes de reiniciar o EA";
       UpdatePanel();
@@ -536,8 +625,7 @@ void RunAnalysis(const bool manual)
    string body;
    string build_error;
    if(!BuildMarketSnapshot(g_symbol, g_poll_interval_minutes, InpSnapshotWindowHours, g_contracts,
-                           g_risk_reward_preference, g_max_stop_points, g_max_loss_per_trade,
-                           g_round_trip_cost_per_contract, g_daily_loss_limit,
+                           g_risk_reward_preference, g_max_stop_points, g_round_trip_cost_per_contract,
                            g_last_request_id, body, build_error))
      {
       ZeroMemory(g_analysis);
@@ -628,6 +716,29 @@ void RunAnalysis(const bool manual)
 
 int OnInit()
   {
+   if(MQLInfoInteger(MQL_TESTER))
+     {
+      if(MQLInfoInteger(MQL_OPTIMIZATION))
+        {
+         Print("Exportação de snapshot requer teste individual, sem otimização");
+         return INIT_FAILED;
+        }
+      if(InpPollingIntervalMinutes < 1 || InpPollingIntervalMinutes > 5)
+        {
+         Print("Snapshot de teste: intervalo deve ser de 1 a 5 minutos");
+         return INIT_FAILED;
+        }
+      string tester_symbol_error;
+      if(!ResolveConfiguredSymbol(g_symbol, tester_symbol_error))
+        {
+         Print("Snapshot de teste: ", tester_symbol_error);
+         return INIT_FAILED;
+        }
+      g_tester_snapshot_done = false;
+      g_tester_last_attempt = 0;
+      Print("Strategy Tester: somente exportação de snapshot; sem backend ou ordens");
+      return INIT_SUCCEEDED;
+     }
    g_automation_enabled = false;
    g_execution_blocked = false;
    g_execution_pending = false;
@@ -637,7 +748,6 @@ int OnInit()
    g_poll_interval_minutes = InpPollingIntervalMinutes;
    g_risk_reward_preference = InpRiskRewardPreference;
    g_max_stop_points = InpMaxStopPoints;
-   g_max_loss_per_trade = InpMaxLossPerTrade;
    g_round_trip_cost_per_contract = InpRoundTripCostPerContract;
    g_daily_loss_limit = InpDailyLossLimit;
    string symbol_error;
@@ -653,8 +763,14 @@ int OnInit()
    if(InpPollingIntervalMinutes < 1 || InpPollingIntervalMinutes > 5)
       g_status = "Intervalo inválido: configure entre 1 e 5 minutos";
    PanelCreate(g_contracts, g_poll_interval_minutes, g_automation_enabled,
-               g_risk_reward_preference, g_max_stop_points, g_max_loss_per_trade,
-               g_round_trip_cost_per_contract, g_daily_loss_limit);
+                g_risk_reward_preference, g_max_stop_points,
+                g_round_trip_cost_per_contract, g_daily_loss_limit);
+   string daily_name = DailyBlockGlobalName();
+   bool state_exists = GlobalVariableCheck(daily_name);
+   bool state_partial = GlobalVariableCheck(daily_name + "_base") || GlobalVariableCheck(daily_name + "_block");
+   g_history_confirmed = state_exists;
+   if(!state_exists && state_partial)
+      g_status = "Estado diário incompleto; confira antes de prosseguir";
    UpdateDailyRisk();
    UpdatePanel();
    if(!EventSetTimer(MathMax(60, MathMin(300, g_poll_interval_minutes * 60))))
@@ -663,22 +779,43 @@ int OnInit()
       UpdatePanel();
       return INIT_FAILED;
      }
+   if(AUTO_START_ENABLED && !g_daily_limit_reached)
+     {
+      string enable_error;
+      if(CanEnableAutomation(enable_error))
+        {
+         g_automation_enabled = true;
+         g_status = "Automação ativa · primeira consulta no próximo intervalo";
+        }
+      else
+         g_status = "Automação inicial bloqueada: " + enable_error;
+      UpdatePanel();
+     }
    return INIT_SUCCEEDED;
   }
 
 void OnDeinit(const int reason)
   {
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
    EventKillTimer();
    PanelRemove();
   }
 
 void OnTick()
   {
+   if(MQLInfoInteger(MQL_TESTER))
+     {
+      ExportTesterSnapshot();
+      return;
+     }
    // A coleta e o polling ocorrem somente pelo timer, nunca a cada tick.
   }
 
 void OnTimer()
   {
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
    UpdateDailyRisk();
    if(InpUseFixture)
      {
@@ -693,18 +830,58 @@ void OnTimer()
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
   {
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")
+     {
+      ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+      string name = DailyBlockGlobalName();
+      string history_error;
+      datetime day = TradingDayStart();
+      if(g_execution_blocked || g_history_confirmed || GlobalVariableCheck(name) ||
+         GlobalVariableCheck(name + "_base") || GlobalVariableCheck(name + "_block") ||
+         StringLen(g_symbol) == 0 || HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol) ||
+         day <= 0 || !CalculateDailyPnl(g_symbol, InpMagicNumber, g_daily_realized_pnl,
+                                        g_daily_floating_pnl, g_daily_total_pnl, history_error))
+        {
+         g_status = "Confirmação indisponível; confira histórico e estado local: " + history_error;
+         UpdatePanel();
+         return;
+        }
+      if(!PersistDailyBlock(day))
+        {
+         g_execution_blocked = true;
+         g_status = "Falha ao persistir confirmação do histórico";
+         UpdatePanel();
+         return;
+        }
+      g_history_confirmed = true;
+      UpdateDailyRisk();
+      if(!g_execution_blocked && !g_daily_limit_reached)
+        {
+         string enable_error;
+         if(AUTO_START_ENABLED && CanEnableAutomation(enable_error))
+           {
+            g_automation_enabled = true;
+            g_status = "Histórico confirmado · automação ativa";
+           }
+         else
+            g_status = "Histórico confirmado · automação desligada";
+        }
+      UpdatePanel();
+      return;
+     }
    double requested_volume = g_contracts;
    int requested_interval = g_poll_interval_minutes;
    string requested_risk_reward = g_risk_reward_preference;
    double requested_max_stop = g_max_stop_points;
-   double requested_max_loss = g_max_loss_per_trade;
    double requested_cost = g_round_trip_cost_per_contract;
    double requested_daily_loss = g_daily_loss_limit;
    bool was_enabled = g_automation_enabled;
    bool manual_analysis_requested = false;
    bool manual_apply_requested = false;
    if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
-                             requested_risk_reward, requested_max_stop, requested_max_loss,
+                             requested_risk_reward, requested_max_stop,
                              requested_cost, requested_daily_loss,
                              manual_analysis_requested, manual_apply_requested))
       return;
@@ -732,20 +909,18 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      }
    bool risk_setting_changed = (id == CHARTEVENT_OBJECT_ENDEDIT &&
                                 (sparam == "ATEA_RR" || sparam == "ATEA_MAX_STOP" ||
-                                 sparam == "ATEA_MAX_LOSS" || sparam == "ATEA_ROUND_TRIP_COST" ||
+                                  sparam == "ATEA_ROUND_TRIP_COST" ||
                                  sparam == "ATEA_DAILY_LOSS"));
    if(risk_setting_changed)
      {
       bool risk_values_changed = (requested_risk_reward != g_risk_reward_preference ||
                                   requested_max_stop != g_max_stop_points ||
-                                  requested_max_loss != g_max_loss_per_trade ||
                                   requested_cost != g_round_trip_cost_per_contract ||
                                   requested_daily_loss != g_daily_loss_limit);
       if(risk_values_changed)
          InvalidateAnalysisForChangedSettings();
       g_risk_reward_preference = requested_risk_reward;
       g_max_stop_points = requested_max_stop;
-      g_max_loss_per_trade = requested_max_loss;
       g_round_trip_cost_per_contract = requested_cost;
       g_daily_loss_limit = requested_daily_loss;
       string risk_error;
@@ -761,7 +936,6 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
                      "Preferências de risco conferidas");
          RecordEvent("risk_preferences_changed", g_last_request_id,
                      "rr=" + g_risk_reward_preference + "; max_stop_points=" + DoubleToString(g_max_stop_points, 2) +
-                     "; max_loss=" + DoubleToString(g_max_loss_per_trade, 2) +
                      "; round_trip_cost=" + DoubleToString(g_round_trip_cost_per_contract, 2) +
                      "; daily_loss=" + DoubleToString(g_daily_loss_limit, 2));
         }
@@ -774,7 +948,11 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       g_contracts = requested_volume;
       string volume_error;
       if(sparam == "ATEA_VOLUME" && !ValidateConfiguredVolume(g_contracts, volume_error))
+        {
+         g_automation_enabled = false;
+         PanelSetAutomation(false);
          g_status = volume_error;
+        }
       else if(sparam == "ATEA_VOLUME")
         {
          g_status = "Quantidade atualizada para " + DoubleToString(g_contracts, 2) +
@@ -801,6 +979,26 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      }
    if(g_automation_enabled && !was_enabled)
      {
+      // Re-read the history and day immediately before establishing a new
+      // baseline; the last timer calculation may no longer be current.
+      bool limit_was_visible = g_daily_limit_reached;
+      UpdateDailyRisk();
+      if(g_execution_blocked)
+        {
+         g_automation_enabled = false;
+         PanelSetAutomation(false);
+         UpdatePanel();
+         return;
+        }
+      if(g_daily_limit_reached && !limit_was_visible)
+        {
+         g_automation_enabled = false;
+         g_status = "Limite diário atingido; confira o resultado antes de reativar";
+         PanelSetAutomation(false);
+         UpdatePanel();
+         return;
+        }
+      g_automation_enabled = true;
       string enable_error;
       if(!CanEnableAutomation(enable_error))
         {
@@ -810,6 +1008,20 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
         }
       else
         {
+         if(g_daily_limit_reached)
+           {
+            g_daily_baseline = g_daily_total_pnl;
+            g_daily_limit_reached = false;
+            if(!PersistDailyBlock(g_daily_trade_day))
+              {
+               g_execution_blocked = true;
+               g_automation_enabled = false;
+               g_status = "Falha ao persistir reativação diária";
+               PanelSetAutomation(false);
+               UpdatePanel();
+               return;
+              }
+           }
          g_status = "Automação ativa · primeira consulta no próximo intervalo";
          RecordEvent("automation_enabled", "", "interval_minutes=" + IntegerToString(g_poll_interval_minutes));
         }
@@ -823,8 +1035,10 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
   }
 
 void OnTradeTransaction(const MqlTradeTransaction &transaction, const MqlTradeRequest &request,
-                        const MqlTradeResult &result)
+                         const MqlTradeResult &result)
   {
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
    if(transaction.symbol != g_symbol)
       return;
    string detail = StringFormat("type=%d; order=%I64u; deal=%I64u; position=%I64u; retcode=%u; comment=%s",

@@ -1,7 +1,7 @@
 #ifndef ASSISTED_TRADING_DAILY_RISK_MQH
 #define ASSISTED_TRADING_DAILY_RISK_MQH
 
-#include <Trade/Trade.mqh>
+#include "DailyMath.mqh"
 
 datetime TradingDayStart()
   {
@@ -16,8 +16,17 @@ datetime TradingDayStart()
    return StructToTime(parts);
   }
 
-bool CalculateDailyPnl(const ulong magic, double &realized, double &floating,
-                        double &total, string &error)
+struct DailyPosition
+  {
+   ulong id;
+   ulong entry_order;
+   int direction;
+   double volume;
+   double average;
+  };
+
+bool CalculateDailyPnl(const string symbol, const ulong magic, double &realized, double &floating,
+                         double &total, string &error)
   {
    realized = 0.0;
    floating = 0.0;
@@ -30,64 +39,150 @@ bool CalculateDailyPnl(const ulong magic, double &realized, double &floating,
       error = "Horário do servidor indisponível para apuração diária";
       return false;
      }
-   if(!HistorySelect(day_start, server_now))
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   if(point <= 0 || !MathIsValidNumber(point))
+     {
+      error = "Ponto do símbolo indisponível para apuração diária";
+      return false;
+     }
+   if(!HistorySelect(0, server_now))
      {
       error = StringFormat("Não foi possível selecionar histórico diário (%d)", GetLastError());
       return false;
      }
    int deals = HistoryDealsTotal();
+   DailyPosition positions[];
    for(int i = 0; i < deals; i++)
      {
       ulong ticket = HistoryDealGetTicket(i);
-      if(ticket == 0 || (ulong)HistoryDealGetInteger(ticket, DEAL_MAGIC) != magic)
-         continue;
-      realized += HistoryDealGetDouble(ticket, DEAL_PROFIT) +
-                  HistoryDealGetDouble(ticket, DEAL_SWAP) +
-                  HistoryDealGetDouble(ticket, DEAL_COMMISSION) +
-                  HistoryDealGetDouble(ticket, DEAL_FEE);
-     }
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
-     {
-      ulong ticket = PositionGetTicket(i);
-      if(ticket == 0 || (ulong)PositionGetInteger(POSITION_MAGIC) != magic)
-         continue;
-      floating += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
-     }
-   total = realized + floating;
-   return MathIsValidNumber(realized) && MathIsValidNumber(floating) && MathIsValidNumber(total);
-  }
-
-bool CloseManagedPositions(const ulong magic, const int deviation_points,
-                           int &closed_count, string &failure_summary)
-  {
-   closed_count = 0;
-   failure_summary = "";
-   CTrade trade;
-   trade.SetAsyncMode(false);
-   trade.SetExpertMagicNumber(magic);
-   trade.SetDeviationInPoints((ulong)MathMax(0, deviation_points));
-   bool all_closed = true;
-   for(int i = PositionsTotal() - 1; i >= 0; i--)
-     {
-      ulong ticket = PositionGetTicket(i);
-      if(ticket == 0 || (ulong)PositionGetInteger(POSITION_MAGIC) != magic)
-         continue;
-      string symbol = PositionGetString(POSITION_SYMBOL);
-      bool requested = trade.PositionClose(ticket, (ulong)MathMax(0, deviation_points));
-      uint retcode = trade.ResultRetcode();
-      bool remains_open = PositionSelectByTicket(ticket);
-      if(requested && (retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_DONE_PARTIAL) && !remains_open)
+      if(ticket == 0)
         {
-         closed_count++;
-         continue;
+         error = "Histórico de negócios incompleto";
+         return false;
         }
-      all_closed = false;
-      string detail = StringFormat("%s ticket %I64u retcode %u: %s", symbol, ticket, retcode, trade.ResultRetcodeDescription());
-      if(StringLen(failure_summary) > 0)
-         failure_summary += " | ";
-      failure_summary += detail;
+      if(HistoryDealGetString(ticket, DEAL_SYMBOL) != symbol)
+         continue;
+      long type = HistoryDealGetInteger(ticket, DEAL_TYPE);
+      if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL)
+         continue;
+      ulong id = (ulong)HistoryDealGetInteger(ticket, DEAL_POSITION_ID);
+      long entry = HistoryDealGetInteger(ticket, DEAL_ENTRY);
+      ulong deal_magic = (ulong)HistoryDealGetInteger(ticket, DEAL_MAGIC);
+      int index = -1;
+      for(int j = 0; j < ArraySize(positions); j++)
+         if(positions[j].id == id) { index = j; break; }
+      if(index < 0)
+        {
+         if(deal_magic != magic)
+            continue;
+         if(id == 0 || entry != DEAL_ENTRY_IN)
+           {
+            error = "Histórico de entrada da posição gerenciada indisponível";
+            return false;
+           }
+         index = ArraySize(positions);
+         if(ArrayResize(positions, index + 1) != index + 1)
+           {
+            error = "Não foi possível alocar estado para apuração diária";
+            return false;
+           }
+         positions[index].id = id;
+         positions[index].entry_order = (ulong)HistoryDealGetInteger(ticket, DEAL_ORDER);
+         positions[index].direction = (type == DEAL_TYPE_BUY ? 1 : -1);
+         positions[index].volume = 0;
+         positions[index].average = 0;
+        }
+      double volume = HistoryDealGetDouble(ticket, DEAL_VOLUME);
+      double price = HistoryDealGetDouble(ticket, DEAL_PRICE);
+      if(!MathIsValidNumber(volume) || volume <= 0 || !MathIsValidNumber(price) || price <= 0)
+        {
+         error = "Preço ou volume de negócio inválido";
+         return false;
+        }
+      if(entry == DEAL_ENTRY_IN)
+        {
+         if(deal_magic != magic || (ulong)HistoryDealGetInteger(ticket, DEAL_ORDER) != positions[index].entry_order ||
+            (type == DEAL_TYPE_BUY ? 1 : -1) != positions[index].direction)
+           {
+            error = "Aumento ou intervenção externa na posição requer conferência";
+            return false;
+           }
+         double combined = positions[index].volume + volume;
+         positions[index].average = DailyAverageAfterFill(positions[index].average, positions[index].volume,
+                                                         price, volume);
+         positions[index].volume = combined;
+        }
+      else if(entry == DEAL_ENTRY_OUT)
+        {
+         if(positions[index].volume + 0.00000001 < volume ||
+            (type == DEAL_TYPE_BUY ? 1 : -1) == positions[index].direction)
+           {
+            error = "Fechamento inconsistente com o histórico da posição";
+            return false;
+           }
+         if((datetime)HistoryDealGetInteger(ticket, DEAL_TIME) >= day_start)
+            realized += DailyClosedPoints(positions[index].direction, positions[index].average, price, point, volume);
+         positions[index].volume -= volume;
+        }
+      else
+        {
+         error = "Reversão ou fechamento especial requer conferência";
+         return false;
+        }
      }
-   return all_closed;
+   for(int i = 0; i < PositionsTotal(); i++)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+        {
+         error = "Não foi possível consultar uma posição aberta";
+         return false;
+        }
+      if(PositionGetString(POSITION_SYMBOL) != symbol ||
+         (ulong)PositionGetInteger(POSITION_MAGIC) != magic)
+         continue;
+      ulong id = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+      bool matched = false;
+      for(int j = 0; j < ArraySize(positions); j++)
+        {
+         if(positions[j].id == id &&
+            MathAbs(positions[j].volume - PositionGetDouble(POSITION_VOLUME)) < 0.00000001)
+            matched = true;
+        }
+      if(!matched)
+        {
+         error = "Posição aberta não corresponde ao histórico disponível";
+         return false;
+        }
+     }
+   // A missing closing deal must not make the next polling cycle appear safe.
+   for(int i = 0; i < ArraySize(positions); i++)
+     {
+      if(positions[i].volume <= 0.00000001)
+         continue;
+      bool matched = false;
+      for(int j = 0; j < PositionsTotal(); j++)
+        {
+         ulong ticket = PositionGetTicket(j);
+         if(ticket == 0)
+           {
+            error = "Não foi possível consultar uma posição aberta";
+            return false;
+           }
+         if(PositionGetString(POSITION_SYMBOL) == symbol &&
+            (ulong)PositionGetInteger(POSITION_MAGIC) == magic &&
+            (ulong)PositionGetInteger(POSITION_IDENTIFIER) == positions[i].id &&
+            MathAbs(positions[i].volume - PositionGetDouble(POSITION_VOLUME)) < 0.00000001)
+            matched = true;
+        }
+      if(!matched)
+        {
+         error = "Histórico indica posição aberta não encontrada; confira os fechamentos";
+         return false;
+        }
+     }
+   total = realized;
+   return MathIsValidNumber(realized) && MathIsValidNumber(floating) && MathIsValidNumber(total);
   }
 
 #endif

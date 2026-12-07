@@ -6,6 +6,17 @@ Apresenta no gráfico do MetaTrader 5 o estado da captura e a decisão recebida 
 
 ## Requirements
 
+### Requirement: Exportação isolada de snapshot no Strategy Tester
+No Strategy Tester, o EA SHALL tentar gravar um snapshot histórico usando a mesma montagem do contrato, sem consultar o backend ou enviar ordens; o arquivo SHALL ser identificado como saída de teste e permanecer na pasta do agente. Otimizações SHALL ser recusadas.
+
+#### Scenario: Snapshot histórico disponível
+- **WHEN** o testador fornece histórico e propriedades válidas para a captura
+- **THEN** o EA grava um arquivo JSON identificado por request_id e informa seu nome no diário
+
+#### Scenario: Dados indisponíveis
+- **WHEN** os dados ou a gravação não estão disponíveis
+- **THEN** o EA informa a falha e não envia solicitação HTTP nem ordem
+
 ### Requirement: EA apresenta painel de análise e boleta
 O EA SHALL apresentar símbolo negociável, timeframe M5, duração configurada da janela de dados (24 a 168 horas inteiras, com padrão de 24 horas), direção recebida (compra, venda ou sem sinal), cenário, horário, confiança, relação risco-retorno e estado da conexão/resposta. O painel SHALL organizar recomendação, estado operacional e configurações em áreas visualmente distintas e SHALL destacar a decisão e os níveis de preço.
 
