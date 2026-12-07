@@ -26,7 +26,7 @@ MetaTrader 5 (EA/painel)
                               └─ OpenRouter com chave BYOK local
 ```
 
-O EA não calcula indicadores nem consulta provedores diretamente, e não envia dados por tick individual. O backend local calcula os indicadores SMA5/SMA20/RSI14/ATR14 que o histórico permite, registra evidências e versões, e só aceita uma decisão estruturada após validação de risco. Indicadores sem candles suficientes ficam indisponíveis. Se dados, provedor, armazenamento ou evidência não estiverem disponíveis, não produz compra/venda. O EA envia snapshots enquanto a automação estiver ligada e não houver posição aberta no símbolo. A disponibilidade de negócios/ticks e volume agressor depende do broker; campos indisponíveis são identificados como ausentes, nunca inventados.
+O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indicadores do perfil atual: EMA9/20/50, RSI14, ATR14 e Daily VWAP. Esse é o perfil adotado como referência para testes do gráfico; a disponibilidade dos valores depende do histórico, do terminal e do broker. Nesta versão, o conjunto de indicadores recebido pela API é fixo; incluir outros indicadores exigirá ampliar o contrato e a coleta no EA. O backend também calcula SMA5/SMA20/RSI14/ATR14 quando há candles suficientes e registra evidências e versões. Os agentes interpretam os indicadores disponíveis pelas definições e valores recebidos, sem exigir que todos estejam presentes nem usar um indicador isolado como veto automático. O decisor propõe candidatos sujeitos à validação determinística de risco do backend. Se dados essenciais, provedor, armazenamento ou evidência não estiverem disponíveis, pode retornar sem sinal. O EA envia snapshots enquanto a automação estiver ligada e não houver posição aberta no símbolo. A disponibilidade de negócios/ticks e volume agressor depende do broker; campos indisponíveis são identificados como ausentes, nunca inventados.
 
 ## Limites e salvaguardas do MVP
 
@@ -40,6 +40,7 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 - WIN e WDO podem aparecer com sufixos diferentes conforme o broker e o vencimento. A configuração deve mapear o nome exibido para o símbolo negociável correto.
 - Verificar o retcode e o resultado da transação do servidor; retorno positivo de `OrderSend` sozinho não significa execução concluída.
 - Exibir que decisões do backend, notícias, análise técnica e probabilidades de mercados de previsão não garantem resultado.
+- A faixa de 50% a 70% de acerto é uma meta aspiracional de avaliação em uma amostra de operações, não uma taxa medida ou garantida nem uma probabilidade que o agente consiga afirmar para cada entrada. A estratégia deve ser avaliada com dados representativos e custos reais antes de qualquer conclusão sobre desempenho.
 
 ## Configuração inicial
 
