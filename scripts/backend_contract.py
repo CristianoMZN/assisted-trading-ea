@@ -7,9 +7,17 @@ import math
 from uuid import UUID
 
 
-VERSION = "1.3"
+VERSION = "1.4"
 MIN_WINDOW_MINUTES = 24 * 60
 MAX_WINDOW_MINUTES = 7 * 24 * 60
+TERMINAL_INDICATOR_DEFINITIONS = {
+    "ema_9": "iMA(MODE_EMA, PRICE_CLOSE, 9)",
+    "ema_20": "iMA(MODE_EMA, PRICE_CLOSE, 20)",
+    "ema_50": "iMA(MODE_EMA, PRICE_CLOSE, 50)",
+    "rsi_14": "iRSI(PRICE_CLOSE, 14)",
+    "atr_14": "iATR(14)",
+    "daily_vwap": "Daily_VWAP: typical price weighted by tick_volume (minimum 1), reset by broker server day",
+}
 
 
 class ContractError(ValueError):
@@ -79,7 +87,7 @@ def _symbol_properties(value: object) -> dict:
 
 def validate_request(payload: object) -> None:
     request = _object(payload, "request")
-    _required(request, ("schema_version", "message_type", "request_id", "sent_at", "instrument", "symbol_properties", "timeframe", "window", "server_utc_offset_seconds", "history_first_available_at", "current_quote", "tick_flow", "candles", "unavailable_fields", "preferences"), "request")
+    _required(request, ("schema_version", "message_type", "request_id", "sent_at", "instrument", "symbol_properties", "timeframe", "window", "server_utc_offset_seconds", "history_first_available_at", "current_quote", "tick_flow", "candles", "terminal_indicators", "unavailable_fields", "preferences"), "request")
     _require(request["schema_version"] == VERSION, "unsupported schema_version")
     _require(request["message_type"] == "market_snapshot", "message_type must be market_snapshot")
     try:
@@ -145,6 +153,44 @@ def validate_request(payload: object) -> None:
             _require(value is None or (isinstance(value, int) and not isinstance(value, bool) and value >= 0), f"candles[{index}].{name} must be a non-negative integer or null")
     unavailable = request["unavailable_fields"]
     _require(isinstance(unavailable, list) and all(isinstance(item, str) for item in unavailable), "unavailable_fields must be an array of strings")
+
+    terminal = _object(request["terminal_indicators"], "terminal_indicators")
+    _required(terminal, ("source", "timeframe", "definitions", "values"), "terminal_indicators")
+    _require(terminal["source"] in ("MetaTrader5", "synthetic"),
+             "terminal_indicators.source must be MetaTrader5 or synthetic")
+    _require(terminal["timeframe"] == "M5", "terminal_indicators.timeframe must be M5")
+    definitions = _object(terminal["definitions"], "terminal_indicators.definitions")
+    _required(definitions, ("ema_9", "ema_20", "ema_50", "rsi_14", "atr_14", "daily_vwap"), "terminal_indicators.definitions")
+    _require(definitions == TERMINAL_INDICATOR_DEFINITIONS,
+             "terminal_indicators.definitions must match supported MetaTrader indicator parameters")
+    values = terminal["values"]
+    _require(isinstance(values, list) and 1 <= len(values) <= 288,
+             "terminal_indicators.values must contain 1 to 288 closed M5 rows")
+    candle_by_stamp = {_timestamp(candle["timestamp"], f"candles[{i}].timestamp"): i
+                       for i, candle in enumerate(candles)}
+    previous_indicator_stamp = None
+    for index, raw in enumerate(values):
+        row = _object(raw, f"terminal_indicators.values[{index}]")
+        fields = ("timestamp", "ema_9", "ema_20", "ema_50", "rsi_14", "atr_14", "daily_vwap")
+        _required(row, fields, f"terminal_indicators.values[{index}]")
+        stamp = _timestamp(row["timestamp"], f"terminal_indicators.values[{index}].timestamp")
+        _require(stamp in candle_by_stamp, f"terminal_indicators.values[{index}] must align with a candle timestamp")
+        _require(stamp + timedelta(minutes=5) <= sent_at,
+                 f"terminal_indicators.values[{index}] must describe a closed M5 candle")
+        _require(previous_indicator_stamp is None or stamp > previous_indicator_stamp,
+                 "terminal indicator timestamps must be strictly ordered")
+        previous_indicator_stamp = stamp
+        for name in fields[1:]:
+            value = row[name]
+            _require(value is None or (
+                isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+            ), f"terminal_indicators.values[{index}].{name} must be finite or null")
+            if value is not None and name == "rsi_14":
+                _require(0 <= value <= 100, f"terminal_indicators.values[{index}].rsi_14 must be between 0 and 100")
+            if value is not None and name in ("ema_9", "ema_20", "ema_50", "atr_14", "daily_vwap"):
+                _require(value >= 0, f"terminal_indicators.values[{index}].{name} must be non-negative")
+    _require(previous_indicator_stamp == _timestamp(candles[-1]["timestamp"], "candles[-1].timestamp"),
+             "terminal indicator series must end at the latest closed candle")
 
 
 def validate_response(

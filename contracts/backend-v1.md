@@ -14,7 +14,7 @@ Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os
 {
   "status": "ok",
   "service_version": "0.1.0",
-  "contract_version": "1.3",
+  "contract_version": "1.4",
   "agents": {
     "decision": true,
     "news_analysis": false,
@@ -33,11 +33,11 @@ Para testar pelo Hoppscotch, gere um snapshot sintético atualizado com `.venv/b
 
 O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada de string JSON quando um cliente envia o objeto JSON serializado como texto. O validador exige os campos abaixo; propriedades extras atualmente são ignoradas, mas clientes devem enviar apenas o contrato documentado.
 
-**Migração 1.2 → 1.3:** atualize backend e EA como um conjunto. A versão 1.2 é rejeitada com HTTP 400; não há interpretação de compatibilidade para `max_stop_points`. Na versão 1.3, esse limite usa pontos de mercado (1,0 unidade de preço por ponto), enquanto `symbol_properties.point` e `stops_level_points` mantêm as unidades técnicas do broker.
+**Migração 1.3 → 1.4:** atualize backend e EA como um conjunto. A versão 1.3 é rejeitada com HTTP 400. A versão 1.4 preserva as unidades de risco introduzidas na 1.3 e passa a exigir a série de indicadores M5 capturada pelo terminal.
 
 | Campo | Tipo | Obrigatório | Validação e significado |
 | --- | --- | --- | --- |
-| `schema_version` | string | sim | Exatamente `1.3`. A versão 1.2 (que interpretava `max_stop_points` em pontos `SYMBOL_POINT`) e outras versões são rejeitadas com HTTP 400 `unsupported_schema_version`; atualize backend e EA em conjunto. |
+| `schema_version` | string | sim | Exatamente `1.4`. A versão 1.3 e outras versões são rejeitadas com HTTP 400 `unsupported_schema_version`; atualize backend e EA em conjunto. |
 | `message_type` | string | sim | Exatamente `market_snapshot`. |
 | `request_id` | string UUID | sim | UUID válido. É devolvido na resposta para correlação. |
 | `sent_at` | timestamp ISO 8601 | sim | Deve conter fuso horário. Representa o instante da captura; timestamps são normalizados para UTC para comparação. |
@@ -50,7 +50,8 @@ O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada d
 | `current_quote` | objeto | sim | Último tick conhecido. A cotação deve ter no máximo 5 minutos de diferença para `sent_at`; o limite de idade configurado do snapshot também se aplica no processamento. |
 | `tick_flow` | objeto | sim | Volume agregado no intervalo anterior, de 1 a 5 minutos, terminando exatamente em `sent_at`. |
 | `candles` | array de objetos | sim | Não vazio, cronológico sem timestamps repetidos, dentro da janela e com OHLC coerente. Cada barra é M5. |
-| `unavailable_fields` | array de strings | sim | Campos de mercado indisponíveis no broker/terminal. A lista pode ser vazia. Ausência não deve ser codificada como zero. |
+| `terminal_indicators` | objeto | sim | Série de indicadores MetaTrader M5 em candles fechados, com origem, definições e timestamps alinhados aos candles. |
+| `unavailable_fields` | array de strings | sim | Campos indisponíveis no snapshot. Para os indicadores do terminal, identifica disponibilidade na linha mais recente; linhas históricas individualmente indisponíveis continuam representadas como `null`. A lista pode ser vazia. Ausência não deve ser codificada como zero. |
 | `preferences` | objeto | sim | Parâmetros de análise e limites usados para validar uma eventual decisão. Valores monetários estão na moeda da conta. |
 
 ### Campos aninhados da requisição
@@ -77,11 +78,19 @@ O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada d
 | `candles[].timestamp` | timestamp ISO 8601 dentro de `window.from` e `window.to`; deve aumentar estritamente ao longo do array. |
 | `candles[].open`, `high`, `low`, `close` | números finitos com `low <= min(open, close) <= max(open, close) <= high`. |
 | `candles[].tick_volume`, `real_volume`, `buy_volume`, `sell_volume` | inteiro não negativo ou `null` se não fornecido pelo broker. |
+| `terminal_indicators.source` | enum `MetaTrader5` ou `synthetic`. O validador aceita ambos e não usa esse rótulo como controle de segurança; clientes reais informam `MetaTrader5` e o gerador de transporte informa `synthetic`. |
+| `terminal_indicators.timeframe` | string exatamente `M5`. |
+| `terminal_indicators.definitions` | Objeto com exatamente as seis chaves e strings: `ema_9`: `iMA(MODE_EMA, PRICE_CLOSE, 9)`; `ema_20`: `iMA(MODE_EMA, PRICE_CLOSE, 20)`; `ema_50`: `iMA(MODE_EMA, PRICE_CLOSE, 50)`; `rsi_14`: `iRSI(PRICE_CLOSE, 14)`; `atr_14`: `iATR(14)`; `daily_vwap`: `Daily_VWAP: typical price weighted by tick_volume (minimum 1), reset by broker server day`. |
+| `terminal_indicators.values` | array ordenado de 1 a 288 registros M5 fechados, correspondentes a no máximo as 288 barras mais recentes do snapshot. |
+| `terminal_indicators.values[].timestamp` | timestamp ISO 8601 igual ao de um candle de `candles`, em ordem estrita. O registro final deve corresponder ao candle mais recente e a barra deve estar fechada até `sent_at`. |
+| `terminal_indicators.values[].ema_9`, `ema_20`, `ema_50`, `rsi_14`, `atr_14`, `daily_vwap` | número finito ou `null` quando indisponível. RSI fica entre 0 e 100; EMA, ATR e VWAP não podem ser negativos. |
 | `preferences.risk_reward` | enum string `1:2` ou `1:3`. |
 | `preferences.max_stop_points` | número finito maior que zero, em pontos de mercado: 1 ponto equivale a 1,0 unidade de preço. O backend compara diretamente com a distância de preço entrada-stop. Para WIN/WDO, preços/distâncias negociáveis continuam sujeitos ao `tick_size` do símbolo (incremento configurado de 0,5 ponto). |
 | `preferences.round_trip_cost_per_contract` | número finito não negativo, na moeda da conta por contrato, ida e volta. |
 | `preferences.contracts` | número finito maior que zero. Quantidade para estimativas; não autoriza o backend a enviar ordens. |
 | `preferences.entry_strictness` | inteiro opcional de 0 a 100, inclusive. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` do backend, cujo padrão é 50. Valores presentes inválidos, inclusive `null`, retornam HTTP 422 `invalid_request`. |
+
+O Daily VWAP instalado (`Daily_VWAP`) usa preço típico `(high + low + close) / 3`, ponderado por `tick_volume` (mínimo 1), e reinicia quando muda o dia do servidor do broker. O EA lê seu buffer em M5, sem alterar o arquivo do plugin.
 
 O rigor de entrada orienta o DECISION. Em 0, um gatilho M5 concreto pode bastar. Em 50, o agente busca confirmação no contexto. Em 100, exige evidências fortes e convergentes. Qualquer valor permite `NO_SIGNAL` e todas as propostas passam pelas mesmas validações de risco. O valor efetivo aparece no log do backend quando o DECISION é chamado.
 
@@ -95,7 +104,7 @@ O arquivo examples/request-valid.json ilustra o formato estrutural, mas contém 
 
 ## Resposta `analysis_response`
 
-- `schema_version`: string exatamente `1.3`; `message_type`: string exatamente `analysis_response`; `request_id`: o UUID recebido.
+- `schema_version`: string exatamente `1.4`; `message_type`: string exatamente `analysis_response`; `request_id`: o UUID recebido.
 - `created_at`, `expires_at`: timestamps ISO 8601 UTC. A resposta expira no máximo um minuto após a conclusão e uma decisão acionável também não ultrapassa a validade do snapshot/cotação. O cliente deve ignorar decisões quando `now >= expires_at`.
 - `instrument`: objeto ecoado da requisição (`logical_symbol`, `broker_symbol`).
 - `status`: `actionable` ou `no_signal` em conclusão HTTP 200. Falhas operacionais usam o envelope `error` e status HTTP não-200.
@@ -145,7 +154,7 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 
 ```json
 {
-  "schema_version": "1.3",
+  "schema_version": "1.4",
   "message_type": "error",
   "request_id": "123e4567-e89b-42d3-a456-426614174000",
   "error": {
@@ -158,7 +167,7 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 
 | HTTP | `error.code` | Condição e tratamento |
 | --- | --- | --- |
-| 400 | `unsupported_schema_version` | `schema_version` não é `1.3`; corrigir/atualizar cliente, não repetir sem mudança. A versão anterior 1.2 é incompatível porque sua unidade de `max_stop_points` era diferente. |
+| 400 | `unsupported_schema_version` | `schema_version` não é `1.4`; corrigir/atualizar cliente, não repetir sem mudança. A versão 1.3 não envia a série de indicadores M5 requerida. |
 | 422 | `invalid_request` | JSON objeto foi decodificado, mas não cumpre o contrato; `message` descreve o campo/regra inválida. Corrigir a requisição. |
 | 503 | `provider_key_missing` | Credencial OpenRouter não configurada. |
 | 503 | `model_not_configured` | Modelo requerido pelo agente ativo não configurado. |

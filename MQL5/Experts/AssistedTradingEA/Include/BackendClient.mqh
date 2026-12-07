@@ -125,7 +125,7 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
       error = "JSON inválido na resposta do backend";
       return false;
      }
-    if(JsonString(tokens, 0, "schema_version") != "1.3" ||
+    if(JsonString(tokens, 0, "schema_version") != "1.4" ||
       JsonString(tokens, 0, "message_type") != "analysis_response")
      {
       error = "Versão ou tipo de mensagem incompatível";

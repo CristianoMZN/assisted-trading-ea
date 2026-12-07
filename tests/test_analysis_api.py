@@ -43,6 +43,25 @@ def market_request(*, instrument="WDO", candles=20, age_seconds=0, window_minute
             "close": close, "tick_volume": 1, "real_volume": None,
             "buy_volume": None, "sell_volume": None,
         })
+    request["terminal_indicators"]["source"] = "synthetic"
+    request["terminal_indicators"]["values"] = [
+        {
+            "timestamp": candle["timestamp"],
+            "ema_9": None,
+            "ema_20": None,
+            "ema_50": None,
+            "rsi_14": None,
+            "atr_14": None,
+            "daily_vwap": None,
+        }
+        for candle in request["candles"][-288:]
+    ]
+    request["unavailable_fields"] = list(dict.fromkeys([
+        *request["unavailable_fields"],
+        "terminal_indicators.ema_9", "terminal_indicators.ema_20",
+        "terminal_indicators.ema_50", "terminal_indicators.rsi_14",
+        "terminal_indicators.atr_14", "terminal_indicators.daily_vwap",
+    ]))
     return request
 
 
@@ -80,12 +99,12 @@ class HealthNewsConfigurationTests(unittest.TestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.post("/v1/analyze", json=request)
 
-        for version in ("1.2", "1.1", "1.0", "2.0"):
+        for version in ("1.3", "1.2", "1.1", "1.0", "2.0"):
             with self.subTest(version=version):
                 response = asyncio.run(post_version(version))
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["error"]["code"], "unsupported_schema_version")
-                self.assertEqual(response.json()["schema_version"], "1.3")
+                self.assertEqual(response.json()["schema_version"], "1.4")
 
     def test_news_is_disabled_for_legacy_settings(self):
         async def get_health():
@@ -159,6 +178,10 @@ class AnalysisApiTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(body["status"], "actionable")
         self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
+        self.assertEqual(provider.calls[0][1]["snapshot"]["terminal_indicators"],
+                         request["terminal_indicators"])
+        self.assertEqual(provider.calls[1][1]["snapshot"]["terminal_indicators"],
+                         request["terminal_indicators"])
         self.assertEqual(provider.calls[1][1]["active_subagents"], ["technical_interpretation"])
         self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
         self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
@@ -174,6 +197,7 @@ class AnalysisApiTests(unittest.TestCase):
             self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
             self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
             audited = AnalysisRepository(self.factory).get(request["request_id"])
+            self.assertEqual(audited["request_snapshot"], request)
             self.assertIsNone(audited["macro_execution_id"])
             self.assertEqual(len(audited["evidence"]), len(body["sources"]))
             components = {item["component"] for item in audited["versions"]}
@@ -329,6 +353,8 @@ class AnalysisApiTests(unittest.TestCase):
             self.assertTrue(any(stage in record and "duration_ms=" in record for record in records), stage)
         self.assertNotIn("macro_cache_read", " ".join(records))
         self.assertNotIn("secret-test-key", " ".join(records))
+        self.assertTrue(any('"terminal_indicators"' in record and '"daily_vwap":null' in record
+                            for record in records))
 
     def test_snapshot_becoming_stale_during_models_is_not_actionable(self):
         self.seed()

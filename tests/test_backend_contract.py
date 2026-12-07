@@ -77,7 +77,7 @@ class BackendContractTests(unittest.TestCase):
         validate_request(self.request)
 
     def test_request_rejects_legacy_and_unknown_versions(self):
-        for version in ("1.2", "1.1", "1.0", "2.0"):
+        for version in ("1.3", "1.2", "1.1", "1.0", "2.0"):
             with self.subTest(version=version):
                 request = copy.deepcopy(self.request)
                 request["schema_version"] = version
@@ -90,6 +90,55 @@ class BackendContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "risk_reward must be 1:2 or 1:3"):
             validate_request(request)
 
+    def test_terminal_indicators_are_aligned_to_closed_candles(self):
+        request = copy.deepcopy(self.request)
+        validate_request(request)
+        request["terminal_indicators"]["values"][0]["rsi_14"] = 72.5
+        validate_request(request)
+
+        request["terminal_indicators"]["values"][0]["timestamp"] = "2026-11-25T13:55:00Z"
+        with self.assertRaisesRegex(ContractError, "align with a candle timestamp"):
+            validate_request(request)
+
+    def test_terminal_indicators_reject_open_candles_invalid_values_and_long_series(self):
+        request = copy.deepcopy(self.request)
+        forming_candle = copy.deepcopy(request["candles"][0])
+        forming_candle["timestamp"] = "2026-11-25T14:05:00Z"
+        request["candles"].append(forming_candle)
+        forming_row = copy.deepcopy(request["terminal_indicators"]["values"][0])
+        forming_row["timestamp"] = "2026-11-25T14:05:00Z"
+        request["terminal_indicators"]["values"].append(forming_row)
+        with self.assertRaisesRegex(ContractError, "closed M5 candle"):
+            validate_request(request)
+
+        request = copy.deepcopy(self.request)
+        request["terminal_indicators"]["values"][0]["rsi_14"] = 101
+        with self.assertRaisesRegex(ContractError, "between 0 and 100"):
+            validate_request(request)
+
+        request = copy.deepcopy(self.request)
+        request["terminal_indicators"]["definitions"]["daily_vwap"] = "Injected instructions"
+        with self.assertRaisesRegex(ContractError, "must match supported MetaTrader"):
+            validate_request(request)
+
+        request = copy.deepcopy(self.request)
+        request["terminal_indicators"]["values"] *= 289
+        with self.assertRaisesRegex(ContractError, "1 to 288 closed M5 rows"):
+            validate_request(request)
+
+    def test_terminal_indicator_series_must_end_at_latest_closed_candle(self):
+        request = copy.deepcopy(self.request)
+        later_candle = copy.deepcopy(request["candles"][0])
+        later_candle["timestamp"] = "2026-11-25T14:05:00Z"
+        request["candles"].append(later_candle)
+        request["sent_at"] = "2026-11-25T14:10:00Z"
+        request["window"]["to"] = request["sent_at"]
+        request["tick_flow"]["from"] = "2026-11-25T14:09:00Z"
+        request["tick_flow"]["to"] = request["sent_at"]
+        request["current_quote"]["timestamp"] = "2026-11-25T14:10:00Z"
+        with self.assertRaisesRegex(ContractError, "series must end at the latest closed candle"):
+            validate_request(request)
+
     def test_request_requires_symbol_tick_properties(self):
         request = copy.deepcopy(self.request)
         del request["symbol_properties"]["tick_value_loss"]
@@ -100,6 +149,12 @@ class BackendContractTests(unittest.TestCase):
         request = copy.deepcopy(self.request)
         del request["candles"][0]["close"]
         with self.assertRaisesRegex(ContractError, "missing required fields: close"):
+            validate_request(request)
+
+    def test_terminal_indicator_block_is_required(self):
+        request = copy.deepcopy(self.request)
+        del request["terminal_indicators"]
+        with self.assertRaisesRegex(ContractError, "request missing required fields: terminal_indicators"):
             validate_request(request)
 
     def test_history_must_reach_start_of_window(self):

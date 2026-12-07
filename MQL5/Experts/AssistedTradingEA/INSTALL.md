@@ -16,7 +16,7 @@ chmod 600 .env
 .venv/bin/python -m backend
 ```
 
-O serviço usa `127.0.0.1:9000` por padrão, e `InpBackendUrl` já vem preenchido como `http://127.0.0.1:9000/v1/analyze`. Se o backend estiver em outro endereço, altere esse campo nas propriedades do EA. Libere `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors** do terminal. `GET /health` informa as versões do serviço e do contrato. A requisição usa schema 1.3; atualize backend e EA em conjunto. O fluxo online produz evidência técnica, sem NEWS ou macro.
+O serviço usa `127.0.0.1:9000` por padrão, e `InpBackendUrl` já vem preenchido como `http://127.0.0.1:9000/v1/analyze`. Se o backend estiver em outro endereço, altere esse campo nas propriedades do EA. Libere `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors** do terminal. `GET /health` informa as versões do serviço e do contrato. A requisição usa schema 1.4; atualize backend e EA em conjunto. O fluxo online produz evidência técnica, sem NEWS ou macro.
 
 Copie `.env.example` para `.env` e informe os modelos dos agentes online e `OPENROUTER_API_KEY` conforme [backend/README.md](../../../backend/README.md). Esse arquivo permanece local e está excluído do Git. NEWS não participa do fluxo online.
 
@@ -25,9 +25,10 @@ Copie `.env.example` para `.env` e informe os modelos dos agentes online e `OPEN
 1. Abra a instância do MetaTrader 5 em que o EA será usado.
 2. No terminal, escolha **Arquivo → Abrir pasta de dados**.
 3. Copie a pasta `AssistedTradingEA` inteira para `MQL5/Experts` dentro dessa pasta de dados. Preserve o `.mq5` e a subpasta `Include` com todos os `.mqh`.
-4. Abra `MQL5/Experts/AssistedTradingEA/AssistedTradingEA.mq5` no MetaEditor dessa instância e compile com **F7**.
-5. Verifique o painel **Errors** do MetaEditor. Não use o pacote como pronto se a compilação indicar erros.
-6. Volte ao MT5, clique com o botão direito em **Expert Advisors** no Navigator e escolha **Atualizar**. Se necessário, reinicie o terminal.
+4. Confirme que o indicador `Daily_VWAP` está instalado e compilado em `MQL5/Indicators/Daily_VWAP.ex5`; o EA lê seu buffer em M5 e continua a análise com `daily_vwap: null` se o indicador estiver indisponível.
+5. Abra `MQL5/Experts/AssistedTradingEA/AssistedTradingEA.mq5` no MetaEditor dessa instância e compile com **F7**.
+6. Verifique o painel **Errors** do MetaEditor. Não use o pacote como pronto se a compilação indicar erros.
+7. Volte ao MT5, clique com o botão direito em **Expert Advisors** no Navigator e escolha **Atualizar**. Se necessário, reinicie o terminal.
 
 ## Configurar o EA
 
@@ -67,7 +68,7 @@ No terminal, abra **Ferramentas → Opções → Expert Advisors** e adicione o 
 
 Na primeira instalação, confira o histórico necessário no terminal e use **CONFIRMAR** na seção **AÇÕES**. O status do painel informa confirmação aceita ou o motivo explícito do bloqueio, como posição/ordem ativa, estado persistido ou histórico indisponível. A legenda e o botão **AJUDA** explicam o marco diário; o popover tem fechamento explícito em **FECHAR**. Abrir/fechar a ajuda não confirma histórico, não analisa, não ativa automação e não envia ordens. A confirmação não prova ausência de lacunas invisíveis. Após confirmação, a variável `AUTO_START_ENABLED`, no código-fonte, habilita a inicialização automática por padrão quando todas as travas permitem. **Isso pode enviar ordens reais**; use conta demo e desligue a negociação algorítmica enquanto estiver conferindo.
 
-Antes de migrar, atualize EA e backend em conjunto para o contrato 1.3; clientes 1.2 recebem HTTP 400 porque `max_stop_points` agora é expresso em pontos de mercado. Para voltar à versão anterior, restaure juntos os componentes compatíveis e suas configurações; não interprete silenciosamente o estado diário legado em outra unidade.
+Antes de migrar, atualize EA e backend em conjunto para o contrato 1.4; clientes 1.3 recebem HTTP 400 porque ainda não enviam a série de indicadores do terminal. Para voltar à versão anterior, restaure juntos os componentes compatíveis e suas configurações; não interprete silenciosamente o estado diário legado em outra unidade.
 
 Com a automação desligada, clique **ANALISAR AGORA** para enviar ao backend os candles M5 da janela configurada (24 horas por padrão). A análise manual exibe processamento, decisão, níveis, confiança e validade, sem enviar ordem. Confira a recomendação e clique **APLICAR RECOMENDAÇÃO** para solicitar a execução. O botão só fica habilitado para uma recomendação acionável e vigente, sem posição/ordem aberta, execução pendente ou bloqueio ativo.
 
@@ -89,14 +90,15 @@ Use primeiro uma conta demo para conferir endpoint permitido, mapeamento, tamanh
 
 Após copiar os fontes para `MQL5/Experts/AssistedTradingEA` e compilar a cópia no MetaEditor da mesma instância, valide exclusivamente em conta demo:
 
-1. Confirme os defaults nas propriedades e no painel: timeout 30.000 ms, stop 5 pontos de mercado, custo 6 por contrato na moeda da conta, perda diária 15 pontos-contrato, volume 1 e polling 2 min. Confira no log do snapshot `schema_version=1.3` e `max_stop_points=5`.
-2. Com automação desligada e sem exposição, execute **ANALISAR AGORA**. Confira uma resposta abaixo de 3 s e outra que leve mais de 3 s, mas menos de 30 s: ambas devem aguardar a conclusão sem erro prematuro. Durante cada consulta, tente iniciar outra análise e confirme que não há segundo POST/request ID.
-3. Para verificar timeout, em conta demo ajuste temporariamente `InpHttpTimeoutMs` para 3000 ms e use um provedor/configuração que leve mais que 3 s. Confirme erro de comunicação (não um status HTTP 1003), `request_id`, retorno da chamada, bytes e resumo seguro de headers na auditoria. O backend pode terminar depois do timeout; o EA não reenvia o mesmo snapshot. Restaure 30.000 ms após o teste.
-4. Com `AGENT_DECISION_ENABLED=false`, consulte e confirme HTTP 200 `no_signal` com motivo, sem preços aplicáveis e sem ordem; depois restaure a configuração. Uma resposta `actionable`, quando ocorrer, deve exibir níveis sem enviar ordem enquanto a automação estiver desligada.
-5. Em símbolo com tick 0,5 e `SYMBOL_POINT` diferente, confira stop máximo 5 como distância de preço até 5,0 (não 5 × `SYMBOL_POINT`) e confira um stop de 0,5 como meio ponto negociável. Os preços devem continuar alinhados ao tick e respeitar `stops_level`; não clique **APLICAR RECOMENDAÇÃO** durante esses testes de unidade.
-6. Abra **AJUDA**, leia o popover e feche com **FECHAR**. Verifique que abrir/fechar não confirma histórico, não muda automação, não inicia análise nem envia ordem. Teste **CONFIRMAR** uma vez com histórico/estado elegíveis e uma vez com exposição ou estado bloqueado; o status deve informar aceitação ou motivo explícito.
-7. Em um cenário controlado de conta demo, verifique a trava diária em pontos-contrato, inclusive meio ponto, preço médio após execuções parciais e persistência após reiniciar. Ao atingir o limite, confirme que novas operações param sem fechar posição nem remover SL/TP. Confira também que estado legado incompatível mantém execução bloqueada para conferência.
-8. Com posição/ordem ativa, automação ligada ou recomendação expirada, confirme que análise manual/aplicação fica indisponível. Registre os `request_id` e horários observados; não trate resposta do provedor, retcode de envio nem aparência do painel como validação de execução/compilação.
+1. Confirme os defaults nas propriedades e no painel: timeout 30.000 ms, stop 5 pontos de mercado, custo 6 por contrato na moeda da conta, perda diária 15 pontos-contrato, volume 1 e polling 2 min. Confira no log do snapshot `schema_version=1.4` e `max_stop_points=5`.
+2. Confira no evento `request_snapshot` do JSONL que `terminal_indicators.values` contém até 288 candles fechados recentes, com timestamps iguais aos candles e valores não nulos quando os buffers estiverem disponíveis. Compare uma amostra com a Janela de Dados do gráfico M5. A Daily VWAP usa o indicador instalado `Daily_VWAP`; o código do plugin pode acumular novamente a barra recalculada, então confirme que o valor não deriva ao longo dos ticks antes de confiar nele.
+3. Com automação desligada e sem exposição, execute **ANALISAR AGORA**. Confira uma resposta abaixo de 3 s e outra que leve mais de 3 s, mas menos de 30 s: ambas devem aguardar a conclusão sem erro prematuro. Durante cada consulta, tente iniciar outra análise e confirme que não há segundo POST/request ID.
+4. Para verificar timeout, em conta demo ajuste temporariamente `InpHttpTimeoutMs` para 3000 ms e use um provedor/configuração que leve mais que 3 s. Confirme erro de comunicação (não um status HTTP 1003), `request_id`, retorno da chamada, bytes e resumo seguro de headers na auditoria. O backend pode terminar depois do timeout; o EA não reenvia o mesmo snapshot. Restaure 30.000 ms após o teste.
+5. Com `AGENT_DECISION_ENABLED=false`, consulte e confirme HTTP 200 `no_signal` com motivo, sem preços aplicáveis e sem ordem; depois restaure a configuração. Uma resposta `actionable`, quando ocorrer, deve exibir níveis sem enviar ordem enquanto a automação estiver desligada.
+6. Em símbolo com tick 0,5 e `SYMBOL_POINT` diferente, confira stop máximo 5 como distância de preço até 5,0 (não 5 × `SYMBOL_POINT`) e confira um stop de 0,5 como meio ponto negociável. Os preços devem continuar alinhados ao tick e respeitar `stops_level`; não clique **APLICAR RECOMENDAÇÃO** durante esses testes de unidade.
+7. Abra **AJUDA**, leia o popover e feche com **FECHAR**. Verifique que abrir/fechar não confirma histórico, não muda automação, não inicia análise nem envia ordem. Teste **CONFIRMAR** uma vez com histórico/estado elegíveis e uma vez com exposição ou estado bloqueado; o status deve informar aceitação ou motivo explícito.
+8. Em um cenário controlado de conta demo, verifique a trava diária em pontos-contrato, inclusive meio ponto, preço médio após execuções parciais e persistência após reiniciar. Ao atingir o limite, confirme que novas operações param sem fechar posição nem remover SL/TP. Confira também que estado legado incompatível mantém execução bloqueada para conferência.
+9. Com posição/ordem ativa, automação ligada ou recomendação expirada, confirme que análise manual/aplicação fica indisponível. Registre os `request_id` e horários observados; não trate resposta do provedor, retcode de envio nem aparência do painel como validação de execução/compilação.
 
 ### Roteiro pendente para resultado diário
 

@@ -19,7 +19,7 @@ from tests.test_analysis_api import FakeProvider
 
 
 class HopscotchSnapshotTests(unittest.TestCase):
-    def test_both_instruments_generate_current_contract_13_requests(self):
+    def test_both_instruments_generate_current_contract_14_requests(self):
         for instrument, symbol, bid, ask in (("WDO", "WDOZ26", 5422.0, 5422.5), ("WIN", "WINZ26", 130000, 130005)):
             with self.subTest(instrument=instrument):
                 body = make_snapshot(instrument, symbol, bid, ask)
@@ -38,7 +38,9 @@ class HopscotchSnapshotTests(unittest.TestCase):
         result = subprocess.run(["node", "-e", wrapper], check=True, capture_output=True, text=True)
         body = json.loads(result.stdout)
         validate_request(body)
-        self.assertEqual(body["schema_version"], "1.3")
+        self.assertEqual(body["schema_version"], "1.4")
+        self.assertEqual(body["terminal_indicators"]["source"], "synthetic")
+        self.assertEqual(len(body["terminal_indicators"]["values"]), 288)
         self.assertNotIn("max_loss_per_trade", body["preferences"])
         self.assertNotIn("daily_loss_limit", body["preferences"])
 
@@ -56,7 +58,7 @@ class HopscotchSnapshotTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "between 24 hours and 7 days"):
                     make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5, minutes)
 
-    def test_generated_post_keeps_contract_13_for_both_instruments(self):
+    def test_generated_post_keeps_contract_14_for_both_instruments(self):
         engine = create_engine("sqlite://")
         Base.metadata.create_all(engine)
         factory = sessionmaker(engine, expire_on_commit=False)

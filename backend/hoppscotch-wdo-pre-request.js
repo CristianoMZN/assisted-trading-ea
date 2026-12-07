@@ -71,7 +71,7 @@ const candles = Array.from({ length: candleCount }, (_, index) => {
 });
 
 const snapshot = {
-  schema_version: "1.3",
+  schema_version: "1.4",
   message_type: "market_snapshot",
   request_id: requestId,
   sent_at: now.toISOString(),
@@ -108,7 +108,33 @@ const snapshot = {
     sell_volume: null,
   },
   candles,
-  unavailable_fields: ["real_volume", "buy_volume", "sell_volume"],
+  terminal_indicators: {
+    source: "synthetic",
+    timeframe: "M5",
+    definitions: {
+      ema_9: "iMA(MODE_EMA, PRICE_CLOSE, 9)",
+      ema_20: "iMA(MODE_EMA, PRICE_CLOSE, 20)",
+      ema_50: "iMA(MODE_EMA, PRICE_CLOSE, 50)",
+      rsi_14: "iRSI(PRICE_CLOSE, 14)",
+      atr_14: "iATR(14)",
+      daily_vwap: "Daily_VWAP: typical price weighted by tick_volume (minimum 1), reset by broker server day",
+    },
+    values: candles.slice(-288).map(({ timestamp }) => ({
+      timestamp,
+      ema_9: null,
+      ema_20: null,
+      ema_50: null,
+      rsi_14: null,
+      atr_14: null,
+      daily_vwap: null,
+    })),
+  },
+  unavailable_fields: [
+    "real_volume", "buy_volume", "sell_volume",
+    "terminal_indicators.ema_9", "terminal_indicators.ema_20",
+    "terminal_indicators.ema_50", "terminal_indicators.rsi_14",
+    "terminal_indicators.atr_14", "terminal_indicators.daily_vwap",
+  ],
   preferences: {
     ...(input.entryStrictness === null ? {} : { entry_strictness: input.entryStrictness }),
     risk_reward: input.riskReward,

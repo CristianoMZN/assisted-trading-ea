@@ -268,6 +268,8 @@ async def _analyze(payload: Any) -> JSONResponse:
         "technical_interpretation": configured_agents["technical_interpretation"] and configured_agents["decision"],
     }
     candles = payload["candles"]
+    terminal_values = payload["terminal_indicators"]["values"]
+    latest_terminal_values = terminal_values[-1]
     logger.info(
         "ANALYSIS RECEIVED request_id=%s snapshot=%s",
         request_id,
@@ -283,6 +285,16 @@ async def _analyze(payload: Any) -> JSONResponse:
                 "last_ohlc": {key: candles[-1].get(key) for key in ("open", "high", "low", "close")},
                 "latest_tick_volume": candles[-1].get("tick_volume"),
                 "latest_real_volume": candles[-1].get("real_volume"),
+            },
+            "terminal_indicators": {
+                "source": payload["terminal_indicators"]["source"],
+                "timeframe": payload["terminal_indicators"]["timeframe"],
+                "count": len(terminal_values),
+                "first_timestamp": terminal_values[0]["timestamp"],
+                "last_timestamp": latest_terminal_values["timestamp"],
+                "latest_values": {key: latest_terminal_values[key] for key in (
+                    "ema_9", "ema_20", "ema_50", "rsi_14", "atr_14", "daily_vwap"
+                )},
             },
             "current_quote": payload["current_quote"],
             "tick_flow": payload["tick_flow"],

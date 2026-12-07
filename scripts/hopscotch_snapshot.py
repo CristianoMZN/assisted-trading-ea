@@ -1,4 +1,4 @@
-"""Generate a current, synthetic contract-1.3 snapshot for HTTP smoke tests."""
+"""Generate a current, synthetic contract-1.4 snapshot for HTTP smoke tests."""
 
 from __future__ import annotations
 
@@ -50,6 +50,28 @@ def make_snapshot(instrument: str, broker_symbol: str, bid: float, ask: float,
             "close": close, "tick_volume": 100, "real_volume": None,
             "buy_volume": None, "sell_volume": None,
         })
+    payload["terminal_indicators"]["source"] = "synthetic"
+    payload["terminal_indicators"]["values"] = [
+        {
+            "timestamp": candle["timestamp"],
+            "ema_9": None,
+            "ema_20": None,
+            "ema_50": None,
+            "rsi_14": None,
+            "atr_14": None,
+            "daily_vwap": None,
+        }
+        for candle in payload["candles"]
+    ][-288:]
+    payload["unavailable_fields"] = list(dict.fromkeys([
+        *payload["unavailable_fields"],
+        "terminal_indicators.ema_9",
+        "terminal_indicators.ema_20",
+        "terminal_indicators.ema_50",
+        "terminal_indicators.rsi_14",
+        "terminal_indicators.atr_14",
+        "terminal_indicators.daily_vwap",
+    ]))
     validate_request(payload)
     return payload
 

@@ -1,6 +1,7 @@
 #property strict
 #property version   "1.00"
 #property description "Captura dados M5, consulta backend FastAPI e executa decisões após ativação manual."
+#property tester_indicator "Daily_VWAP.ex5"
 
 #include "Include/Config.mqh"
 #include "Include/Types.mqh"
@@ -890,10 +891,12 @@ int OnInit()
 
 void OnDeinit(const int reason)
   {
-   if(MQLInfoInteger(MQL_TESTER))
-      return;
-   EventKillTimer();
-   PanelRemove();
+   if(!MQLInfoInteger(MQL_TESTER))
+     {
+      EventKillTimer();
+      PanelRemove();
+     }
+   ReleaseMarketIndicatorHandles();
   }
 
 void OnTick()

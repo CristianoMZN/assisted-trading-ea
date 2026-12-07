@@ -51,7 +51,14 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         ):
             with self.subTest(key=key):
                 self.assertIn(f'\\"{key}\\"', market_data)
-        self.assertIn('\\"1.3\\"', market_data)
+        self.assertIn('\\"1.4\\"', market_data)
+        self.assertIn('\\"terminal_indicators\\"', market_data)
+        self.assertIn('iCustom(symbol, PERIOD_M5, "Daily_VWAP")', market_data)
+        self.assertIn("CopyBuffer(handle, 0, start_shift, count, values)", market_data)
+        self.assertIn("iBarShift(symbol, PERIOD_M5, rates[candle_index].time, true)", market_data)
+        self.assertIn("oldest_shift - shift", market_data)
+        self.assertIn("rates[i].time + 300 > to_server_time", market_data)
+        self.assertIn("MathMin(written, 288)", market_data)
         self.assertNotIn('\\"max_loss_per_trade\\"', market_data)
         self.assertNotIn('\\"daily_loss_limit\\"', market_data)
 
@@ -59,8 +66,8 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
         client = (EA / "Include/BackendClient.mqh").read_text(encoding="utf-8")
         execution = (EA / "Include/Execution.mqh").read_text(encoding="utf-8")
-        self.assertIn('\\"schema_version\\":\\"1.3\\"', market_data)
-        self.assertIn('JsonString(tokens, 0, "schema_version") != "1.3"', client)
+        self.assertIn('\\"schema_version\\":\\"1.4\\"', market_data)
+        self.assertIn('JsonString(tokens, 0, "schema_version") != "1.4"', client)
         self.assertIn("double actual_stop_points = actual_risk;", execution)
         self.assertIn("double minimum_distance = (double)stops_level * point;", execution)
         self.assertIn('\\"stops_level_points\\"', market_data)
@@ -121,6 +128,16 @@ class MqlNoSignalContractTests(unittest.TestCase):
         self.assertNotIn("retry", run.lower())
         self.assertIn("written == (uint)(byte_count - 1)", audit)
         self.assertNotIn("POST snapshot M5/7d", run)
+
+    def test_terminal_indicator_dependency_and_audit_payload_are_explicit(self):
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
+        install = (EA / "INSTALL.md").read_text(encoding="utf-8")
+        self.assertIn('#property tester_indicator "Daily_VWAP.ex5"', source)
+        self.assertIn("ReleaseMarketIndicatorHandles();", source)
+        self.assertIn('Daily_VWAP: typical price weighted by tick_volume (minimum 1), reset by broker server day', market_data)
+        self.assertIn("request_snapshot", install)
+        self.assertIn("MQL5/Indicators/Daily_VWAP.ex5", install)
 
 
 class MqlDailyRiskTests(unittest.TestCase):

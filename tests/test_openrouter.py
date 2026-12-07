@@ -145,11 +145,11 @@ class OpenRouterClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v6")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v7")
         prompt = load_prompt("decision")
         self.assertIn("at most 240 characters", prompt)
         self.assertIn("`entry_strictness`", prompt)
-        self.assertIn("market-decision-v6", prompt)
+        self.assertIn("market-decision-v7", prompt)
         self.assertIn("Brazilian Portuguese", prompt)
 
     def test_technical_summary_diagnostic_does_not_expose_model_text(self):
@@ -166,7 +166,7 @@ class OpenRouterClientTests(unittest.TestCase):
 
     def test_technical_interpretation_retries_one_invalid_summary(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v2")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v3")
         self.assertIn("no máximo 180 caracteres", load_prompt("technical_interpretation"))
         prompts = []
 
