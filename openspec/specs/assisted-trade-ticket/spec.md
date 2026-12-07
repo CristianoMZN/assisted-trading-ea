@@ -74,6 +74,14 @@ O EA SHALL iniciar com automação desligada. Depois de ativada manualmente pelo
 ### Requirement: Registro contém decisão automática e resultado real
 O sistema SHALL registrar snapshot enviado, resposta recebida, parâmetros usados, decisão automática e resultado efetivo da ordem, sem credenciais.
 
+#### Scenario: Snapshot registrado antes da consulta
+- **WHEN** a captura monta um snapshot completo para análise manual ou automática
+- **THEN** o EA registra o corpo completo com seu request_id antes de enviá-lo, inclusive se a resposta posterior for `no_signal` ou um erro
+
+#### Scenario: Falha no registro do snapshot
+- **WHEN** o EA não consegue registrar o snapshot antes da consulta
+- **THEN** ele interrompe a consulta, bloqueia novas operações e informa a falha
+
 #### Scenario: Ordem aceita, rejeitada ou parcialmente executada
 - **WHEN** o servidor reporta o resultado da solicitação ou a transação da ordem
 - **THEN** o registro relaciona o resultado e os identificadores retornados à decisão automática e ao snapshot associado

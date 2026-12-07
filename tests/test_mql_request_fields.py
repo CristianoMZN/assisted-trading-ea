@@ -49,6 +49,20 @@ class MqlNoSignalContractTests(unittest.TestCase):
         self.assertIn('manual ? "manual_response_rejected" : "response_rejected"', source)
 
 
+    def test_complete_request_is_logged_before_http_for_every_response(self):
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        audit = (EA / "Include/AuditLog.mqh").read_text(encoding="utf-8")
+        run = source[source.index("void RunAnalysis("):source.index("int OnInit()")]
+        capture = run.index("if(!BuildMarketSnapshot(")
+        record = run.index('if(!RecordEvent("request_snapshot", g_last_request_id, body))')
+        post = run.index("if(!PostMarketSnapshot(")
+        self.assertLess(capture, record)
+        self.assertLess(record, post)
+        self.assertIn("return;", run[record:post])
+        self.assertIn("written == (uint)(byte_count - 1)", audit)
+        self.assertNotIn("POST snapshot M5/7d", run)
+
+
 class MqlDailyRiskTests(unittest.TestCase):
     def test_daily_pnl_and_close_are_scoped_to_ea_magic(self):
         daily = (EA / "Include/DailyRisk.mqh").read_text(encoding="utf-8")

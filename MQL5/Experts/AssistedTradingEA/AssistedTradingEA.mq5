@@ -547,8 +547,16 @@ void RunAnalysis(const bool manual)
       UpdatePanel();
       return;
      }
+   // Persist the complete request before HTTP, including for errors/no_signal.
+   if(!RecordEvent("request_snapshot", g_last_request_id, body))
+     {
+      g_analysis_in_progress = false;
+      UpdatePanel();
+      return;
+     }
    if(!RecordEvent(manual ? "manual_analysis_requested" : "snapshot_sent", g_last_request_id,
-                   "POST snapshot M5/7d; payload_bytes=" + IntegerToString(StringLen(body))))
+                    "POST snapshot M5/" + IntegerToString(InpSnapshotWindowHours) +
+                    "h; payload_chars=" + IntegerToString(StringLen(body))))
      {
       g_analysis_in_progress = false;
       UpdatePanel();
