@@ -39,13 +39,7 @@ bool CalculateDailyPnl(const string symbol, const ulong magic, double &realized,
       error = "Horário do servidor indisponível para apuração diária";
       return false;
      }
-   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
-   if(point <= 0 || !MathIsValidNumber(point))
-     {
-      error = "Ponto do símbolo indisponível para apuração diária";
-      return false;
-     }
-   if(!HistorySelect(0, server_now))
+    if(!HistorySelect(0, server_now))
      {
       error = StringFormat("Não foi possível selecionar histórico diário (%d)", GetLastError());
       return false;
@@ -121,7 +115,7 @@ bool CalculateDailyPnl(const string symbol, const ulong magic, double &realized,
             return false;
            }
          if((datetime)HistoryDealGetInteger(ticket, DEAL_TIME) >= day_start)
-            realized += DailyClosedPoints(positions[index].direction, positions[index].average, price, point, volume);
+             realized += DailyClosedPoints(positions[index].direction, positions[index].average, price, volume);
          positions[index].volume -= volume;
         }
       else

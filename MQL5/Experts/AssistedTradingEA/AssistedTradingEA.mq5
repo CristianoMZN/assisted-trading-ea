@@ -84,8 +84,20 @@ void ExportTesterSnapshot()
 
 string DailyBlockGlobalName()
   {
+   return StringFormat("ATEA_MKT1_%I64u_%I64u_%s",
+                       (ulong)AccountInfoInteger(ACCOUNT_LOGIN), InpMagicNumber, g_symbol);
+  }
+
+string LegacyDailyPointsName()
+  {
    return StringFormat("ATEA_PTS_%I64u_%I64u_%s",
                        (ulong)AccountInfoInteger(ACCOUNT_LOGIN), InpMagicNumber, g_symbol);
+  }
+
+string LegacyDailyMarkerName()
+  {
+   return StringFormat("ATEA_DAILY_%I64u_%I64u",
+                       (ulong)AccountInfoInteger(ACCOUNT_LOGIN), InpMagicNumber);
   }
 
 bool LoadDailyBlock(const datetime trading_day)
@@ -140,6 +152,70 @@ bool PersistDailyBlock(const datetime trading_day)
    ResetLastError();
    GlobalVariablesFlush();
    return (GetLastError() == 0);
+  }
+
+bool MigrateLegacyDailyState(const datetime trading_day, bool &found, string &error)
+  {
+   found = false;
+   error = "";
+   string legacy_points = LegacyDailyPointsName();
+   string legacy_marker = LegacyDailyMarkerName();
+   bool has_points_marker = GlobalVariableCheck(legacy_points);
+   bool has_points_base = GlobalVariableCheck(legacy_points + "_base");
+   bool has_points_block = GlobalVariableCheck(legacy_points + "_block");
+   bool has_old_marker = GlobalVariableCheck(legacy_marker);
+   bool legacy_marker_blocks = false;
+   found = (has_points_marker || has_points_base || has_points_block || has_old_marker);
+   if(!found)
+      return true;
+
+   if(has_old_marker)
+     {
+      datetime old_day = (datetime)GlobalVariableGet(legacy_marker);
+      if(old_day <= 0 || old_day > trading_day)
+        {
+         error = "Marco diário legado inválido; execução permanece bloqueada";
+         return false;
+        }
+      legacy_marker_blocks = (old_day == trading_day);
+     }
+
+   g_daily_baseline = 0.0;
+   g_daily_limit_reached = false;
+   if(has_points_marker || has_points_base || has_points_block)
+     {
+      if(!has_points_marker || !has_points_base || !has_points_block)
+        {
+         error = "Estado legado de risco diário incompleto; confira a trava antes de operar";
+         return false;
+        }
+      datetime old_day = (datetime)GlobalVariableGet(legacy_points);
+      double old_baseline = GlobalVariableGet(legacy_points + "_base");
+      double old_block = GlobalVariableGet(legacy_points + "_block");
+      if(old_day <= 0 || old_day > trading_day || !MathIsValidNumber(old_baseline) ||
+         (old_block != 0.0 && old_block != 1.0))
+        {
+         error = "Estado legado de risco diário inválido; execução permanece bloqueada";
+         return false;
+        }
+      if(old_block == 1.0)
+         g_daily_limit_reached = true;
+      else if(old_day == trading_day && MathAbs(old_baseline) > 0.00000001 && !legacy_marker_blocks)
+        {
+         error = "Marco legado em pontos SYMBOL_POINT não pode ser convertido com segurança";
+         return false;
+        }
+     }
+
+   if(legacy_marker_blocks)
+      g_daily_limit_reached = true;
+
+   if(!PersistDailyBlock(trading_day))
+     {
+      error = "Não foi possível gravar o estado de risco diário versionado";
+      return false;
+     }
+   return true;
   }
 
 bool ValidateRiskPreferences(string &error)
@@ -651,21 +727,23 @@ void RunAnalysis(const bool manual)
       return;
      }
 
-   string response;
-   string http_error;
-   int http_status;
-   if(!PostMarketSnapshot(InpBackendUrl, InpHttpTimeoutMs, body, response, http_status, http_error))
-     {
-      ZeroMemory(g_analysis);
-      g_analysis_in_progress = false;
-      g_status = "Erro do backend: " + http_error;
-      RecordEvent(manual ? "manual_backend_error" : "backend_error", g_last_request_id,
-                  http_error + "; HTTP=" + IntegerToString(http_status));
+    string response;
+    string http_error;
+    string http_diagnostic;
+    int http_status;
+    if(!PostMarketSnapshot(InpBackendUrl, InpHttpTimeoutMs, g_last_request_id, body,
+                           response, http_status, http_diagnostic, http_error))
+      {
+       ZeroMemory(g_analysis);
+       g_analysis_in_progress = false;
+       g_status = "Erro do backend: " + http_error;
+       RecordEvent(manual ? "manual_backend_error" : "backend_error", g_last_request_id,
+                   http_error + "; " + http_diagnostic);
       UpdatePanel();
       return;
      }
-   if(!RecordEvent(manual ? "manual_backend_response" : "backend_response", g_last_request_id,
-                   "HTTP " + IntegerToString(http_status) + "; response=" + response))
+    if(!RecordEvent(manual ? "manual_backend_response" : "backend_response", g_last_request_id,
+                    "HTTP " + IntegerToString(http_status) + "; " + http_diagnostic + "; response=" + response))
      {
       g_analysis_in_progress = false;
       UpdatePanel();
@@ -765,12 +843,28 @@ int OnInit()
    PanelCreate(g_contracts, g_poll_interval_minutes, g_automation_enabled,
                 g_risk_reward_preference, g_max_stop_points,
                 g_round_trip_cost_per_contract, g_daily_loss_limit);
-   string daily_name = DailyBlockGlobalName();
-   bool state_exists = GlobalVariableCheck(daily_name);
-   bool state_partial = GlobalVariableCheck(daily_name + "_base") || GlobalVariableCheck(daily_name + "_block");
-   g_history_confirmed = state_exists;
-   if(!state_exists && state_partial)
-      g_status = "Estado diário incompleto; confira antes de prosseguir";
+    string daily_name = DailyBlockGlobalName();
+    bool state_exists = GlobalVariableCheck(daily_name);
+    bool state_partial = GlobalVariableCheck(daily_name + "_base") || GlobalVariableCheck(daily_name + "_block");
+    g_history_confirmed = state_exists;
+    if(!state_exists && state_partial)
+      {
+       g_execution_blocked = true;
+       g_status = "Estado diário incompleto; execução bloqueada para conferência";
+      }
+    else if(!state_exists)
+      {
+       bool legacy_state_found;
+       string migration_error;
+       if(!MigrateLegacyDailyState(TradingDayStart(), legacy_state_found, migration_error))
+         {
+          g_execution_blocked = true;
+          g_history_confirmed = legacy_state_found;
+          g_status = migration_error;
+         }
+       else if(legacy_state_found)
+          g_history_confirmed = true;
+      }
    UpdateDailyRisk();
    UpdatePanel();
    if(!EventSetTimer(MathMax(60, MathMin(300, g_poll_interval_minutes * 60))))
@@ -832,22 +926,38 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
   {
    if(MQLInfoInteger(MQL_TESTER))
       return;
-   if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")
-     {
-      ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
-      string name = DailyBlockGlobalName();
-      string history_error;
-      datetime day = TradingDayStart();
-      if(g_execution_blocked || g_history_confirmed || GlobalVariableCheck(name) ||
-         GlobalVariableCheck(name + "_base") || GlobalVariableCheck(name + "_block") ||
-         StringLen(g_symbol) == 0 || HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol) ||
-         day <= 0 || !CalculateDailyPnl(g_symbol, InpMagicNumber, g_daily_realized_pnl,
-                                        g_daily_floating_pnl, g_daily_total_pnl, history_error))
-        {
-         g_status = "Confirmação indisponível; confira histórico e estado local: " + history_error;
-         UpdatePanel();
-         return;
-        }
+    if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")
+      {
+       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
+       string name = DailyBlockGlobalName();
+       string history_error;
+       datetime day = TradingDayStart();
+       history_error = "";
+       if(g_execution_blocked)
+          history_error = "estado local bloqueado; reinicie somente após conferir a trava";
+       else if(g_history_confirmed)
+          history_error = "histórico já foi confirmado nesta instância";
+       else if(GlobalVariableCheck(name) || GlobalVariableCheck(name + "_base") ||
+               GlobalVariableCheck(name + "_block"))
+          history_error = "estado diário já existe ou está incompleto";
+       else if(StringLen(g_symbol) == 0)
+          history_error = "símbolo negociável indisponível";
+       else if(HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
+          history_error = "existe posição ou ordem ativa no símbolo";
+       else if(day <= 0)
+          history_error = "horário do servidor indisponível";
+       else if(!CalculateDailyPnl(g_symbol, InpMagicNumber, g_daily_realized_pnl,
+                                  g_daily_floating_pnl, g_daily_total_pnl, history_error))
+         {
+          if(StringLen(history_error) == 0)
+             history_error = "histórico necessário indisponível";
+         }
+       if(StringLen(history_error) > 0)
+         {
+          g_status = "Confirmação bloqueada: " + history_error;
+          UpdatePanel();
+          return;
+         }
       if(!PersistDailyBlock(day))
         {
          g_execution_blocked = true;
@@ -855,19 +965,25 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          UpdatePanel();
          return;
         }
-      g_history_confirmed = true;
-      UpdateDailyRisk();
-      if(!g_execution_blocked && !g_daily_limit_reached)
-        {
-         string enable_error;
-         if(AUTO_START_ENABLED && CanEnableAutomation(enable_error))
-           {
-            g_automation_enabled = true;
-            g_status = "Histórico confirmado · automação ativa";
-           }
-         else
-            g_status = "Histórico confirmado · automação desligada";
-        }
+       g_history_confirmed = true;
+       UpdateDailyRisk();
+       if(g_execution_blocked)
+          g_status = "Histórico confirmado, mas execução bloqueada: confira o estado diário";
+       else if(g_daily_limit_reached)
+          g_status = "Histórico confirmado, mas o limite diário está atingido";
+       else if(AUTO_START_ENABLED)
+         {
+          string enable_error;
+          if(CanEnableAutomation(enable_error))
+            {
+             g_automation_enabled = true;
+             g_status = "Histórico confirmado · automação ativa";
+            }
+          else
+             g_status = "Histórico confirmado · automação não ativada: " + enable_error;
+         }
+       else
+          g_status = "Histórico confirmado · automação desligada";
       UpdatePanel();
       return;
      }
@@ -880,11 +996,14 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    bool was_enabled = g_automation_enabled;
    bool manual_analysis_requested = false;
    bool manual_apply_requested = false;
-   if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
-                             requested_risk_reward, requested_max_stop,
-                             requested_cost, requested_daily_loss,
-                             manual_analysis_requested, manual_apply_requested))
-      return;
+    if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
+                              requested_risk_reward, requested_max_stop,
+                              requested_cost, requested_daily_loss,
+                              manual_analysis_requested, manual_apply_requested))
+       return;
+    if(id == CHARTEVENT_OBJECT_CLICK &&
+       (sparam == "ATEA_HISTORY_HELP" || sparam == "ATEA_HISTORY_HELP_CLOSE"))
+       return;
    if(manual_analysis_requested)
      {
       if(g_automation_enabled)

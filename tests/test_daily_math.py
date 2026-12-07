@@ -21,14 +21,15 @@ int main() {
   avg = DailyAverageAfterFill(avg, 1, 110, 1);
   if (std::abs(avg - 105) > 1e-9) return 1;
   double open_volume = 2;
-  double closed_points = DailyClosedPoints(1, avg, 105, 1, 1);
+  double closed_points = DailyClosedPoints(1, avg, 105, 1);
   open_volume -= 1;
   if (std::abs(closed_points) > 1e-9 || std::abs(open_volume - 1) > 1e-9) return 2;
-  if (std::abs(DailyClosedPoints(1, avg, 95, 1, open_volume) + 10) > 1e-9) return 3;
+  if (std::abs(DailyClosedPoints(1, avg, 95, open_volume) + 10) > 1e-9) return 3;
   double short_avg = DailyAverageAfterFill(0, 0, 110, 1);
   short_avg = DailyAverageAfterFill(short_avg, 1, 100, 1);
   if (std::abs(short_avg - 105) > 1e-9) return 4;
-  if (std::abs(DailyClosedPoints(-1, short_avg, 115, 0.5, 2) + 40) > 1e-9) return 5;
+  if (std::abs(DailyClosedPoints(-1, short_avg, 115, 2) + 20) > 1e-9) return 5;
+  if (std::abs(DailyClosedPoints(1, 100, 100.5, 1) - 0.5) > 1e-9) return 6;
   if (std::abs(DailyAverageAfterFill(100, 3, 110, 1) - 102.5) > 1e-9) return 5;
   return 0;
 }

@@ -54,8 +54,22 @@ class DeterministicRiskTests(unittest.TestCase):
 
     def test_maximum_stop_is_enforced(self):
         request = copy.deepcopy(self.request)
-        request["preferences"]["max_stop_points"] = 99
+        request["preferences"]["max_stop_points"] = 0.5
         self.assert_reason("max_stop_exceeded", request=request)
+
+    def test_market_point_limit_is_independent_of_broker_point(self):
+        request = copy.deepcopy(self.request)
+        request["symbol_properties"]["point"] = 0.001
+        request["preferences"]["max_stop_points"] = 1.0
+        self.assertEqual(validate_operational_candidate(self.candidate, request)["stop_loss"], 5421.5)
+        request["preferences"]["max_stop_points"] = 0.5
+        self.assert_reason("max_stop_exceeded", request=request)
+
+    def test_broker_stop_level_still_uses_symbol_point(self):
+        request = copy.deepcopy(self.request)
+        request["symbol_properties"]["point"] = 0.001
+        request["symbol_properties"]["stops_level_points"] = 1001
+        self.assert_reason("stop_level_violation", request=request)
 
     def test_target_ignores_model_value_and_preference_is_enforced(self):
         candidate = dict(self.candidate, take_profit=5423.5)

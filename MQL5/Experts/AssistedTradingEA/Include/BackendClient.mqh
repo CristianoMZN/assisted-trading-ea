@@ -125,7 +125,7 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
       error = "JSON inválido na resposta do backend";
       return false;
      }
-   if(JsonString(tokens, 0, "schema_version") != "1.2" ||
+    if(JsonString(tokens, 0, "schema_version") != "1.3" ||
       JsonString(tokens, 0, "message_type") != "analysis_response")
      {
       error = "Versão ou tipo de mensagem incompatível";
@@ -253,11 +253,43 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
    return true;
   }
 
-bool PostMarketSnapshot(const string endpoint, const int timeout_ms, const string body,
-                        string &response, int &http_status, string &error)
+string SafeResponseHeaderSummary(const string headers)
+  {
+   string summary = "";
+   int start = 0;
+   while(start < StringLen(headers))
+     {
+      int newline = StringFind(headers, "\n", start);
+      string line = (newline < 0 ? StringSubstr(headers, start) :
+                     StringSubstr(headers, start, newline - start));
+      StringReplace(line, "\r", "");
+      int colon = StringFind(line, ":");
+      if(colon > 0)
+        {
+         string name = StringSubstr(line, 0, colon);
+         StringToLower(name);
+         if(name == "content-type" || name == "content-length" ||
+            name == "date" || name == "retry-after")
+           {
+            if(StringLen(summary) > 0)
+               summary += ",";
+            summary += name + "=present";
+           }
+        }
+      if(newline < 0)
+         break;
+      start = newline + 1;
+     }
+   return (StringLen(summary) > 0 ? summary : "none");
+  }
+
+bool PostMarketSnapshot(const string endpoint, const int timeout_ms, const string request_id,
+                        const string body, string &response, int &http_status,
+                        string &diagnostic, string &error)
   {
    response = "";
    error = "";
+   diagnostic = StringFormat("request_id=%s; received_bytes=0; safe_headers=none", request_id);
    http_status = -1;
    if(StringLen(endpoint) == 0 || (StringFind(endpoint, "http://") != 0 && StringFind(endpoint, "https://") != 0))
      {
@@ -274,15 +306,29 @@ bool PostMarketSnapshot(const string endpoint, const int timeout_ms, const strin
    ArrayResize(request_data, byte_count - 1);
    char response_data[];
    string response_headers;
-   http_status = WebRequest("POST", endpoint, "Content-Type: application/json\r\n", timeout_ms,
-                            request_data, response_data, response_headers);
-   if(http_status < 0)
-     {
-      error = StringFormat("WebRequest falhou (%d). Libere o endpoint nas opções do MetaTrader.", GetLastError());
-      return false;
-     }
-   response = CharArrayToString(response_data, 0, -1, CP_UTF8);
-   if(http_status < 200 || http_status >= 300)
+    ResetLastError();
+    int call_result = WebRequest("POST", endpoint, "Content-Type: application/json\r\n", timeout_ms,
+                                 request_data, response_data, response_headers);
+    int platform_error = GetLastError();
+    int received_bytes = ArraySize(response_data);
+    diagnostic = StringFormat("request_id=%s; webrequest_return=%d; received_bytes=%d; safe_headers=%s",
+                              request_id, call_result, received_bytes,
+                              SafeResponseHeaderSummary(response_headers));
+    if(call_result < 0)
+      {
+       error = StringFormat("Falha de transporte/plataforma no WebRequest (erro %d). Libere o endpoint nas opções do MetaTrader.",
+                            platform_error);
+       return false;
+      }
+    if(call_result < 100 || call_result > 599)
+      {
+       error = StringFormat("Retorno anômalo do WebRequest (%d); não classificado como status HTTP.",
+                            call_result);
+       return false;
+      }
+    http_status = call_result;
+    response = CharArrayToString(response_data, 0, -1, CP_UTF8);
+    if(http_status < 200 || http_status >= 300)
      {
       string detail = StringSubstr(response, 0, 500);
       JsonToken error_tokens[];
@@ -294,7 +340,7 @@ bool PostMarketSnapshot(const string endpoint, const int timeout_ms, const strin
          if(StringLen(code) > 0 || StringLen(message) > 0)
             detail = code + (StringLen(message) > 0 ? ": " + message : "");
         }
-      error = StringFormat("Backend respondeu HTTP %d: %s", http_status, detail);
+       error = StringFormat("Backend respondeu HTTP %d: %s", http_status, detail);
       return false;
      }
    return true;

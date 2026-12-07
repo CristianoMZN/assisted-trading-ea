@@ -7,7 +7,7 @@ import math
 from uuid import UUID
 
 
-VERSION = "1.2"
+VERSION = "1.3"
 MIN_WINDOW_MINUTES = 24 * 60
 MAX_WINDOW_MINUTES = 7 * 24 * 60
 

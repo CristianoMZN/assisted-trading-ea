@@ -149,7 +149,7 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
    string logical = LogicalSymbolName();
    string sent_at = UtcIso8601(to_time);
    string quote_real_volume = (current_quote.volume_real > 0 ? DoubleToString(current_quote.volume_real, 8) : "null");
-   body = "{\"schema_version\":\"1.2\",\"message_type\":\"market_snapshot\",\"request_id\":\"" +
+    body = "{\"schema_version\":\"1.3\",\"message_type\":\"market_snapshot\",\"request_id\":\"" +
           request_id + "\",\"sent_at\":\"" + sent_at + "\",\"instrument\":{\"logical_symbol\":\"" +
           logical + "\",\"broker_symbol\":\"" + JsonEscape(symbol) + "\"},\"symbol_properties\":{" +
           "\"point\":" + DoubleToString(point, 10) + ",\"tick_size\":" + DoubleToString(tick_size, 10) +

@@ -45,10 +45,10 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 
 - Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
-- A API v1.2 retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
-- O backend escuta em `127.0.0.1:9000` por padrão. Endpoint e timeout HTTP são configuráveis no EA; intervalo de polling é configurável de 1 a 5 minutos.
+- A API v1.3 retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
+- O backend escuta em `127.0.0.1:9000` por padrão. O timeout HTTP padrão e máximo são 30.000 ms; polling padrão de 2 minutos (intervalo editável de 1 a 5 minutos).
 - Boleta: direção, quantidade ajustável, entrada a mercado, stop loss e take profit retornados pelo backend.
-- Limites: propriedades de volume/preço e tick do broker, stop máximo e custo por operação, além de perda diária local em pontos-contrato. Não existe limite financeiro por operação.
+- Limites: propriedades de volume/preço e tick do broker, stop máximo de 5 pontos de mercado (1 ponto = 1,0 unidade de preço), custo padrão de 6 por contrato, 1 contrato inicial e perda diária padrão de 15 pontos-contrato. Não existe limite financeiro por operação.
 
 ## Iniciar o backend local
 
@@ -75,11 +75,11 @@ Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1
 5. Volte ao MetaTrader. No **Navegador**, clique com o botão direito em **Consultor expert** e escolha **Atualizar**. Expanda `Consultor expert → AssistedTradingEA`; o EA deve aparecer como um item abaixo dessa pasta.
 6. Abra um gráfico do instrumento pretendido, por exemplo, dando dois cliques em `WDOF27` na Observação do Mercado, e selecione o período **M5**.
 7. Arraste o item `AssistedTradingEA` do Navegador para o gráfico. Nas entradas, configure `InpLogicalInstrument` (WIN/WDO), `InpBrokerSymbol` com o nome exato do broker, a URL completa da API, intervalo, quantidade e limite de perda.
-8. Configure RR, stop máximo, custo por contrato e limite de perda diária em pontos-contrato no painel. Para testar somente a interface, configure `InpUseFixture=true` e `InpFixtureNoSignal=true`. A fixture mostra um estado de teste, não chama o backend e não envia ordens. Depois, volte `InpUseFixture=false`.
+8. Os defaults são stop máximo 5 pontos de mercado, custo 6 por contrato, limite diário 15 pontos-contrato, volume 1 e polling 2 minutos. Confira tarifas e limites do broker antes de usar. Para testar somente a interface, configure `InpUseFixture=true` e `InpFixtureNoSignal=true`. A fixture mostra um estado de teste, não chama o backend e não envia ordens. Depois, volte `InpUseFixture=false`.
 
 O terminal precisa ter a URL do backend liberada em **Ferramentas → Opções → Experts → Relacione no quadro abaixo as URL que deseja permitir a função WebRequest**. O checkbox de DLL não é necessário. A primeira instalação requer conferência e confirmação do histórico; após essa etapa, a automação pode iniciar automaticamente se as travas permitirem.
 
-**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. A migração do EA para 1.2 está em andamento e ainda não foi validada. O backend incluído roda localmente e expõe o contrato v1.2 em `POST /v1/analyze`.
+**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. A migração do EA para 1.3 está em andamento e ainda não foi validada. O backend incluído roda localmente e expõe o contrato v1.3 em `POST /v1/analyze`.
 
 ## Referências técnicas
 

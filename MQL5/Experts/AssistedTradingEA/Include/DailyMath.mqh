@@ -9,9 +9,9 @@ double DailyAverageAfterFill(const double average, const double open_volume,
   }
 
 double DailyClosedPoints(const int direction, const double average,
-                         const double exit_price, const double point, const double volume)
+                         const double exit_price, const double volume)
   {
-   return direction * (exit_price - average) / point * volume;
+   return direction * (exit_price - average) * volume;
   }
 
 #endif

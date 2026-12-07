@@ -95,7 +95,7 @@ class OnlineFlowTests(unittest.TestCase):
                 provider = FakeProvider(OpenRouterError("provider_timeout", "Timed out.", retryable=True)) if case == "provider" else FakeProvider()
                 response = self.send(request, provider)
                 body = response.json()
-                self.assertEqual(body["schema_version"], "1.2")
+                self.assertEqual(body["schema_version"], "1.3")
                 self.assertEqual(body["request_id"], request["request_id"])
                 if case == "stale":
                     self.assertEqual(response.status_code, 200)

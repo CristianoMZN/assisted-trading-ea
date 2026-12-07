@@ -77,7 +77,7 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
     max_stop_points = preferences.get("max_stop_points")
     if not _finite_positive(max_stop_points):
         _fail("risk_limit_unconfigured", "Configure um máximo de stop positivo.")
-    stop_points = risk_distance / point
+    stop_points = risk_distance
     if stop_points > float(max_stop_points) + 1e-8:
         _fail("max_stop_exceeded", "Stop excede o máximo configurado em pontos.")
 

@@ -174,7 +174,7 @@ bool ValidateAndSendMarketOrder(const AnalysisData &analysis, const string symbo
       return false;
      }
 
-   double actual_stop_points = actual_risk / point;
+    double actual_stop_points = actual_risk;
    if(actual_stop_points > max_stop_points + 0.000001)
      {
       error = StringFormat("Stop atual %.2f pontos excede limite %.2f pontos",

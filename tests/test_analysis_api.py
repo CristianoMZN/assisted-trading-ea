@@ -80,12 +80,12 @@ class HealthNewsConfigurationTests(unittest.TestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.post("/v1/analyze", json=request)
 
-        for version in ("1.1", "1.0", "2.0"):
+        for version in ("1.2", "1.1", "1.0", "2.0"):
             with self.subTest(version=version):
                 response = asyncio.run(post_version(version))
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["error"]["code"], "unsupported_schema_version")
-                self.assertEqual(response.json()["schema_version"], "1.2")
+                self.assertEqual(response.json()["schema_version"], "1.3")
 
     def test_news_is_disabled_for_legacy_settings(self):
         async def get_health():

@@ -1,4 +1,4 @@
-"""Generate a current, synthetic contract-1.2 snapshot for HTTP smoke tests."""
+"""Generate a current, synthetic contract-1.3 snapshot for HTTP smoke tests."""
 
 from __future__ import annotations
 

@@ -14,7 +14,7 @@ Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os
 {
   "status": "ok",
   "service_version": "0.1.0",
-  "contract_version": "1.2",
+  "contract_version": "1.3",
   "agents": {
     "decision": true,
     "news_analysis": false,
@@ -33,9 +33,11 @@ Para testar pelo Hoppscotch, gere um snapshot sintético atualizado com `.venv/b
 
 O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada de string JSON quando um cliente envia o objeto JSON serializado como texto. O validador exige os campos abaixo; propriedades extras atualmente são ignoradas, mas clientes devem enviar apenas o contrato documentado.
 
+**Migração 1.2 → 1.3:** atualize backend e EA como um conjunto. A versão 1.2 é rejeitada com HTTP 400; não há interpretação de compatibilidade para `max_stop_points`. Na versão 1.3, esse limite usa pontos de mercado (1,0 unidade de preço por ponto), enquanto `symbol_properties.point` e `stops_level_points` mantêm as unidades técnicas do broker.
+
 | Campo | Tipo | Obrigatório | Validação e significado |
 | --- | --- | --- | --- |
-| `schema_version` | string | sim | Exatamente `1.2`. A versão 1.1 e outras versões são rejeitadas com HTTP 400; atualize backend e EA em conjunto. |
+| `schema_version` | string | sim | Exatamente `1.3`. A versão 1.2 (que interpretava `max_stop_points` em pontos `SYMBOL_POINT`) e outras versões são rejeitadas com HTTP 400 `unsupported_schema_version`; atualize backend e EA em conjunto. |
 | `message_type` | string | sim | Exatamente `market_snapshot`. |
 | `request_id` | string UUID | sim | UUID válido. É devolvido na resposta para correlação. |
 | `sent_at` | timestamp ISO 8601 | sim | Deve conter fuso horário. Representa o instante da captura; timestamps são normalizados para UTC para comparação. |
@@ -57,11 +59,11 @@ O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada d
 | --- | --- |
 | `instrument.logical_symbol` | string `WIN` ou `WDO`. |
 | `instrument.broker_symbol` | string não vazia, por exemplo `WDOZ26`; deve corresponder ao símbolo usado pelo terminal. |
-| `symbol_properties.point` | número finito positivo: unidade de ponto do símbolo. |
+| `symbol_properties.point` | número finito positivo: unidade de ponto técnico `SYMBOL_POINT` do broker/terminal; usado para converter `stops_level_points` em distância de preço. Não define a unidade de `preferences.max_stop_points`. |
 | `symbol_properties.tick_size` | número finito positivo: variação mínima negociável de preço. Preços de entrada, stop e alvo devem respeitá-la. |
 | `symbol_properties.tick_value_loss` | número finito positivo: valor monetário de um tick por contrato em caso de perda. |
 | `symbol_properties.tick_value_profit` | número finito positivo: valor monetário de um tick por contrato em caso de ganho. |
-| `symbol_properties.stops_level_points` | inteiro não negativo: distância mínima do broker para stop/alvo, expressa em pontos. |
+| `symbol_properties.stops_level_points` | inteiro não negativo: distância mínima do broker para stop/alvo, expressa em pontos técnicos; a distância de preço é `stops_level_points * symbol_properties.point`. |
 | `symbol_properties.digits` | inteiro de 0 a 12: casas decimais do preço do símbolo. |
 | `window.from`, `window.to` | timestamps ISO 8601 com fuso horário. A janela é inclusiva para a validação dos timestamps dos candles. |
 | `current_quote.timestamp` | timestamp ISO 8601; deve ser igual ou anterior a `sent_at`, com diferença máxima de 5 minutos. |
@@ -76,7 +78,7 @@ O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada d
 | `candles[].open`, `high`, `low`, `close` | números finitos com `low <= min(open, close) <= max(open, close) <= high`. |
 | `candles[].tick_volume`, `real_volume`, `buy_volume`, `sell_volume` | inteiro não negativo ou `null` se não fornecido pelo broker. |
 | `preferences.risk_reward` | enum string `1:2` ou `1:3`. |
-| `preferences.max_stop_points` | número finito maior que zero. |
+| `preferences.max_stop_points` | número finito maior que zero, em pontos de mercado: 1 ponto equivale a 1,0 unidade de preço. O backend compara diretamente com a distância de preço entrada-stop. Para WIN/WDO, preços/distâncias negociáveis continuam sujeitos ao `tick_size` do símbolo (incremento configurado de 0,5 ponto). |
 | `preferences.round_trip_cost_per_contract` | número finito não negativo, na moeda da conta por contrato, ida e volta. |
 | `preferences.contracts` | número finito maior que zero. Quantidade para estimativas; não autoriza o backend a enviar ordens. |
 | `preferences.entry_strictness` | inteiro opcional de 0 a 100, inclusive. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` do backend, cujo padrão é 50. Valores presentes inválidos, inclusive `null`, retornam HTTP 422 `invalid_request`. |
@@ -93,7 +95,7 @@ O arquivo examples/request-valid.json ilustra o formato estrutural, mas contém 
 
 ## Resposta `analysis_response`
 
-- `schema_version`: string exatamente `1.2`; `message_type`: string exatamente `analysis_response`; `request_id`: o UUID recebido.
+- `schema_version`: string exatamente `1.3`; `message_type`: string exatamente `analysis_response`; `request_id`: o UUID recebido.
 - `created_at`, `expires_at`: timestamps ISO 8601 UTC. A resposta expira no máximo um minuto após a conclusão e uma decisão acionável também não ultrapassa a validade do snapshot/cotação. O cliente deve ignorar decisões quando `now >= expires_at`.
 - `instrument`: objeto ecoado da requisição (`logical_symbol`, `broker_symbol`).
 - `status`: `actionable` ou `no_signal` em conclusão HTTP 200. Falhas operacionais usam o envelope `error` e status HTTP não-200.
@@ -115,7 +117,7 @@ O arquivo examples/request-valid.json ilustra o formato estrutural, mas contém 
 | `estimated_loss` | número | Perda bruta estimada mais custo de ida e volta para `preferences.contracts`, na moeda da conta. Incluído pelo backend após validação de risco. |
 | `net_expected_reward` | número | Retorno bruto estimado menos custo de ida e volta para a quantidade configurada, na moeda da conta; precisa ser positivo. Incluído pelo backend após validação de risco. |
 
-O modelo propõe direção, entrada e stop. O backend calcula o alvo pela distância entrada-stop e RR selecionado, ignora eventual alvo do modelo e valida símbolo/tick, distância mínima do broker, preço de referência, stop máximo, RR e retorno líquido positivo. Calcula perda estimada incluindo custos, sem aplicar limite financeiro por operação. Nenhuma ordem é enviada pelo endpoint.
+O modelo propõe direção, entrada e stop. O backend calcula o alvo pela distância entrada-stop e RR selecionado, ignora eventual alvo do modelo e valida símbolo/tick, distância mínima do broker, preço de referência, stop máximo em pontos de mercado (distância de preço direta), RR e retorno líquido positivo. `stops_level_points` continua convertido por `symbol_properties.point`; `tick_size` continua governando alinhamento/arredondamento de preços. Calcula perda estimada incluindo custos, sem aplicar limite financeiro por operação. Nenhuma ordem é enviada pelo endpoint.
 
 ### `reason_code` de respostas HTTP 200 `no_signal`
 
@@ -143,7 +145,7 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 
 ```json
 {
-  "schema_version": "1.2",
+  "schema_version": "1.3",
   "message_type": "error",
   "request_id": "123e4567-e89b-42d3-a456-426614174000",
   "error": {
@@ -156,7 +158,7 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 
 | HTTP | `error.code` | Condição e tratamento |
 | --- | --- | --- |
-| 400 | `unsupported_schema_version` | `schema_version` não é `1.2`; corrigir cliente, não repetir sem mudança. |
+| 400 | `unsupported_schema_version` | `schema_version` não é `1.3`; corrigir/atualizar cliente, não repetir sem mudança. A versão anterior 1.2 é incompatível porque sua unidade de `max_stop_points` era diferente. |
 | 422 | `invalid_request` | JSON objeto foi decodificado, mas não cumpre o contrato; `message` descreve o campo/regra inválida. Corrigir a requisição. |
 | 503 | `provider_key_missing` | Credencial OpenRouter não configurada. |
 | 503 | `model_not_configured` | Modelo requerido pelo agente ativo não configurado. |

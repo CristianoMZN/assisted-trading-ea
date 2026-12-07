@@ -16,7 +16,7 @@ chmod 600 .env
 .venv/bin/python -m backend
 ```
 
-O serviço usa `127.0.0.1:9000` por padrão, e `InpBackendUrl` já vem preenchido como `http://127.0.0.1:9000/v1/analyze`. Se o backend estiver em outro endereço, altere esse campo nas propriedades do EA. Libere `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors** do terminal. `GET /health` informa as versões do serviço e do contrato. A requisição em migração usa schema 1.2; o fluxo online produz evidência técnica, sem NEWS ou macro. Em HTTP não-200, o painel e a auditoria exibem o detalhe devolvido pelo backend quando disponível.
+O serviço usa `127.0.0.1:9000` por padrão, e `InpBackendUrl` já vem preenchido como `http://127.0.0.1:9000/v1/analyze`. Se o backend estiver em outro endereço, altere esse campo nas propriedades do EA. Libere `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors** do terminal. `GET /health` informa as versões do serviço e do contrato. A requisição usa schema 1.3; atualize backend e EA em conjunto. O fluxo online produz evidência técnica, sem NEWS ou macro.
 
 Copie `.env.example` para `.env` e informe os modelos dos agentes online e `OPENROUTER_API_KEY` conforme [backend/README.md](../../../backend/README.md). Esse arquivo permanece local e está excluído do Git. NEWS não participa do fluxo online.
 
@@ -36,42 +36,44 @@ Copie `.env.example` para `.env` e informe os modelos dos agentes online e `OPEN
 | `InpLogicalInstrument` | `WIN` ou `WDO` | Deve corresponder ao contrato do gráfico. |
 | `InpBrokerSymbol` | Símbolo exato do broker, como `WDOZ26` | Pode ficar vazio para usar o símbolo do gráfico atual. |
 | `InpBackendUrl` | `http://127.0.0.1:9000/v1/analyze` | Use o endereço local do serviço; não um URL de teste como webhook.site. |
-| `InpPollingIntervalMinutes` | 1 a 5 | Intervalo entre snapshots/análises, em minutos. |
+| `InpPollingIntervalMinutes` | 1 a 5; padrão 2 | Intervalo entre snapshots/análises, em minutos. |
 | `InpSnapshotWindowHours` | 24 a 168; padrão 24 | Duração em horas inteiras da janela de candles M5. Fins de semana e fechamentos podem reduzir a quantidade de candles recebidos. |
-| `InpHttpTimeoutMs` | 250 a 30000 | Tempo máximo de espera pela resposta, em milissegundos. |
+| `InpHttpTimeoutMs` | 250 a 30000; padrão 30000 (30 s) | Tempo máximo de espera pela resposta, em milissegundos. |
 | `InpRiskRewardPreference` | `1:2` ou `1:3` | Razão geométrica entre distância até o stop e até o alvo. |
-| `InpMaxStopPoints` | Distância máxima do stop em pontos MT5 | Precisa ser maior que zero para enviar uma análise. É medido em `SYMBOL_POINT`, não em ticks. Consulte a conversão abaixo antes de definir. |
-| `InpRoundTripCostPerContract` | Custos totais de entrada + saída por contrato | Moeda da conta; inclua tarifas/comissões aplicáveis. Zero significa que o EA assume custo zero. |
-| `InpDailyLossLimit` | Perda diária máxima tolerada | Valor positivo em pontos-contrato. Ao atingir, suspende a automação e preserva posições e proteções. |
-| `InpInitialContracts` | Quantidade inicial de contratos | Deve respeitar mínimo, máximo e passo do símbolo; também pode ser ajustada no painel. |
+| `InpMaxStopPoints` | Distância máxima do stop em pontos de mercado; padrão 5 | Precisa ser maior que zero. Um ponto de mercado equivale a 1,0 unidade de preço; as distâncias executáveis continuam alinhadas ao tick negociável. |
+| `InpRoundTripCostPerContract` | Custos totais de entrada + saída por contrato; padrão 6 | Moeda da conta; inclua tarifas/comissões aplicáveis. |
+| `InpDailyLossLimit` | Perda diária máxima tolerada; padrão 15 | Valor positivo em pontos-contrato de mercado. Ao atingir, suspende a automação e preserva posições e proteções. |
+| `InpInitialContracts` | Quantidade inicial de contratos; padrão 1 | Deve respeitar mínimo, máximo e passo do símbolo; também pode ser ajustada no painel. |
 | `InpMagicNumber` | Identificador numérico deste EA | Mantenha o padrão se só houver uma instância; use outro valor para separar instâncias. |
 | `InpDeviationPoints` | Desvio máximo de execução em pontos MT5 | Tolerância de preço para a execução/fechamento; também depende de `SYMBOL_POINT`. |
 | `InpUseFixture` / `InpFixtureNoSignal` | `false` para uso normal | Fixture é só demonstração e nunca envia ordens reais. |
 | `InpLogFileName` | Nome do arquivo JSON Lines | O padrão grava a auditoria em `MQL5/Files`. |
 
-### Converter pontos e ticks
+### Pontos de mercado, pontos MT5 e ticks
 
-No MT5, abra a Observação do Mercado, clique com o botão direito em `WDOZ26` e escolha **Especificação**. Confira `Point`, `Tick size` e `Stops level`. O limite em pontos corresponde a `InpMaxStopPoints × Point` de variação de preço. Por exemplo, se `Point=0.001` e `Tick size=0.5`, um tick equivale a 500 pontos; nesse caso, `InpMaxStopPoints=5` permite só 0.005 de preço, menos que um tick, e bloqueará stops válidos. A distância também precisa respeitar o `Stops level` do broker.
+No MT5, abra a Observação do Mercado, clique com o botão direito em `WDOZ26` e escolha **Especificação**. Confira `Point`, `Tick size` e `Stops level`. `InpMaxStopPoints` usa pontos de mercado: 1 ponto equivale a 1,0 unidade de preço, portanto o padrão 5 permite distância de até 5,0. A distância ainda precisa alinhar-se ao `Tick size`; com tick de 0,5, incrementos de stop válidos são 0,5. `SYMBOL_POINT` permanece a unidade técnica usada para converter o `Stops level` do broker, não a unidade do limite configurado.
 
-Defina `InpMaxStopPoints` e `InpDailyLossLimit` com valores positivos para operar. O limite diário é local e não é enviado ao backend. Informe os custos conforme sua conta; não use valores de exemplo sem conferir o valor do tick e as tarifas do broker. O retorno líquido precisa ser positivo. A estimativa não inclui slippage.
+`InpDailyLossLimit` é apurado em pontos-contrato de mercado (diferença de preço multiplicada pelo volume fechado), permite frações de 0,5 e não inclui custos monetários nem P&L aberto. O limite diário é local e não é enviado ao backend. Os defaults de custo (6 na moeda da conta) e risco são exemplos operacionais acordados; confirme tarifas e regras do seu broker. O retorno líquido precisa ser positivo. A estimativa não inclui slippage.
 
 Nos campos numéricos editáveis, use ponto como separador decimal, sem espaços nem zeros à esquerda desnecessários (por exemplo, `0.5`). Texto inválido não é interpretado como custo zero. O intervalo de polling deve ser um número inteiro de 1 a 5.
 
 O limite diário considera resultado realizado no símbolo e Magic ID em pontos-contrato, sem P&L aberto nem custos monetários. Ao atingir, o EA desliga a automação sem fechar posições. A reativação manual usa um novo marco; a virada do dia não religa automaticamente uma automação bloqueada.
 
-A persistência usa variáveis globais do terminal; erros reportados pelo MT5 bloqueiam a execução. `GlobalVariablesFlush` não retorna status, portanto não há garantia de detecção de uma falha de gravação que o terminal não reporte. Confira o estado após reinícios e não trate o armazenamento como proteção infalível.
+A persistência usa estado versionado em variáveis globais do terminal (`ATEA_MKT1`). Bloqueios ativos do estado anterior são preservados. Um marco de perda legado em pontos `SYMBOL_POINT` que não possa ser convertido com segurança mantém a execução bloqueada para conferência; não apague as variáveis globais antigas manualmente. Erros reportados pelo MT5 bloqueiam a execução. `GlobalVariablesFlush` não retorna status, portanto não há garantia de detecção de uma falha de gravação que o terminal não reporte. Confira o estado após reinícios e não trate o armazenamento como proteção infalível.
 
 No terminal, abra **Ferramentas → Opções → Expert Advisors** e adicione o endereço do backend à lista de URLs permitidas para `WebRequest`. Ative **Negociação algorítmica** no terminal e permita negociação nas propriedades do EA.
 
 ## Ativação e comportamento
 
-Na primeira instalação, confira o histórico necessário no terminal e use **CONFIRME HISTÓRICO CONFERIDO**. Essa confirmação não prova ausência de lacunas invisíveis. Após confirmação, a variável `AUTO_START_ENABLED`, no código-fonte, habilita a inicialização automática por padrão quando todas as travas permitem. **Isso pode enviar ordens reais**; use conta demo e desligue a negociação algorítmica enquanto estiver conferindo.
+Na primeira instalação, confira o histórico necessário no terminal e use **CONFIRMAR** na seção **AÇÕES**. O status do painel informa confirmação aceita ou o motivo explícito do bloqueio, como posição/ordem ativa, estado persistido ou histórico indisponível. A legenda e o botão **AJUDA** explicam o marco diário; o popover tem fechamento explícito em **FECHAR**. Abrir/fechar a ajuda não confirma histórico, não analisa, não ativa automação e não envia ordens. A confirmação não prova ausência de lacunas invisíveis. Após confirmação, a variável `AUTO_START_ENABLED`, no código-fonte, habilita a inicialização automática por padrão quando todas as travas permitem. **Isso pode enviar ordens reais**; use conta demo e desligue a negociação algorítmica enquanto estiver conferindo.
 
-Antes de migrar, atualize EA e backend em conjunto para o contrato 1.2; clientes 1.1 recebem HTTP 400. Para voltar à versão anterior, restaure juntos os componentes compatíveis e suas configurações, sem reinterpretar o estado diário antigo em moeda como pontos-contrato.
+Antes de migrar, atualize EA e backend em conjunto para o contrato 1.3; clientes 1.2 recebem HTTP 400 porque `max_stop_points` agora é expresso em pontos de mercado. Para voltar à versão anterior, restaure juntos os componentes compatíveis e suas configurações; não interprete silenciosamente o estado diário legado em outra unidade.
 
 Com a automação desligada, clique **ANALISAR AGORA** para enviar ao backend os candles M5 da janela configurada (24 horas por padrão). A análise manual exibe processamento, decisão, níveis, confiança e validade, sem enviar ordem. Confira a recomendação e clique **APLICAR RECOMENDAÇÃO** para solicitar a execução. O botão só fica habilitado para uma recomendação acionável e vigente, sem posição/ordem aberta, execução pendente ou bloqueio ativo.
 
-O EA revalida validade e símbolo e repete as verificações de exposição, volume, preço, stop, relação risco-retorno, apuração diária, permissão de negociação, distância mínima do broker e custos antes de enviar. Se uma condição falhar, a interface mostra o motivo e nenhuma ordem é enviada. `no_signal`, erro HTTP, resposta inválida ou expirada não podem ser aplicados. Uma análise nova substitui a anterior; alterar volume ou parâmetros de risco também invalida a recomendação atual e exige nova análise.
+O EA revalida validade e símbolo e repete as verificações de exposição, volume, preço, stop, relação risco-retorno, apuração diária, permissão de negociação, distância mínima do broker e custos antes de enviar. Se uma condição falhar, a interface mostra o motivo e nenhuma ordem é enviada. `no_signal`, erro HTTP, resposta inválida ou expirada não podem ser aplicados. Uma análise nova substitui a anterior; alterar volume ou parâmetros de risco também invalida a recomendação atual e exige nova análise. A chamada HTTP é síncrona e pode levar até 30 segundos por padrão (máximo configurável também de 30.000 ms); o diagnóstico registra o `request_id`, bytes recebidos e apenas nomes de headers permitidos, sem valores potencialmente sensíveis.
+
+Enquanto a chamada estiver pendente, o EA rejeita novas análises. Após timeout, ele não reenvia automaticamente o mesmo snapshot/request ID; o backend pode continuar processando. O polling automático normal, se ativo, só inicia uma análise posterior no próximo intervalo com snapshot e `request_id` novos. O mesmo identificador correlaciona no log local captura, envio e resultado/erro daquela chamada.
 
 Com automação ativa, o botão manual fica indisponível. O polling automático preserva o comportamento existente: uma resposta atual e válida que proponha compra/venda pode gerar ordem real a mercado sem confirmação individual, desde que passe pelas mesmas validações.
 
@@ -85,16 +87,20 @@ Use primeiro uma conta demo para conferir endpoint permitido, mapeamento, tamanh
 
 ### Verificação da boleta no terminal demo
 
-Após copiar e compilar esta revisão no MetaEditor da mesma instância, confira no gráfico:
+Após copiar os fontes para `MQL5/Experts/AssistedTradingEA` e compilar a cópia no MetaEditor da mesma instância, valide exclusivamente em conta demo:
 
-1. Com automação desligada e sem exposição, **ANALISAR AGORA** fica disponível. Durante a consulta, o painel mostra análise pendente e impede outra consulta e a aplicação. Uma resposta `actionable` exibe direção e níveis sem enviar ordem; `no_signal` mostra o motivo e deixa **APLICAR RECOMENDAÇÃO** indisponível.
-2. Com o backend parado ou inacessível, a consulta mostra erro de serviço, limpa a boleta anterior e não oferece aplicação. Após uma resposta acionável expirar, a direção e os níveis deixam de aparecer como atuais.
-3. Alterar volume ou limites de risco após uma análise limpa a recomendação atual e pede nova análise. Em um cenário com stop acima do máximo ou retorno líquido não positivo, confira que o bloqueio mostra o motivo e não registra execução confirmada.
-4. Com posição ou ordem ativa no símbolo, ou automação ligada, a análise manual e a aplicação ficam indisponíveis. Ao ligar a automação em conta demo, confirme que o polling continua usando o backend e que nenhuma entrada ocorre se houver bloqueio.
+1. Confirme os defaults nas propriedades e no painel: timeout 30.000 ms, stop 5 pontos de mercado, custo 6 por contrato na moeda da conta, perda diária 15 pontos-contrato, volume 1 e polling 2 min. Confira no log do snapshot `schema_version=1.3` e `max_stop_points=5`.
+2. Com automação desligada e sem exposição, execute **ANALISAR AGORA**. Confira uma resposta abaixo de 3 s e outra que leve mais de 3 s, mas menos de 30 s: ambas devem aguardar a conclusão sem erro prematuro. Durante cada consulta, tente iniciar outra análise e confirme que não há segundo POST/request ID.
+3. Para verificar timeout, em conta demo ajuste temporariamente `InpHttpTimeoutMs` para 3000 ms e use um provedor/configuração que leve mais que 3 s. Confirme erro de comunicação (não um status HTTP 1003), `request_id`, retorno da chamada, bytes e resumo seguro de headers na auditoria. O backend pode terminar depois do timeout; o EA não reenvia o mesmo snapshot. Restaure 30.000 ms após o teste.
+4. Com `AGENT_DECISION_ENABLED=false`, consulte e confirme HTTP 200 `no_signal` com motivo, sem preços aplicáveis e sem ordem; depois restaure a configuração. Uma resposta `actionable`, quando ocorrer, deve exibir níveis sem enviar ordem enquanto a automação estiver desligada.
+5. Em símbolo com tick 0,5 e `SYMBOL_POINT` diferente, confira stop máximo 5 como distância de preço até 5,0 (não 5 × `SYMBOL_POINT`) e confira um stop de 0,5 como meio ponto negociável. Os preços devem continuar alinhados ao tick e respeitar `stops_level`; não clique **APLICAR RECOMENDAÇÃO** durante esses testes de unidade.
+6. Abra **AJUDA**, leia o popover e feche com **FECHAR**. Verifique que abrir/fechar não confirma histórico, não muda automação, não inicia análise nem envia ordem. Teste **CONFIRMAR** uma vez com histórico/estado elegíveis e uma vez com exposição ou estado bloqueado; o status deve informar aceitação ou motivo explícito.
+7. Em um cenário controlado de conta demo, verifique a trava diária em pontos-contrato, inclusive meio ponto, preço médio após execuções parciais e persistência após reiniciar. Ao atingir o limite, confirme que novas operações param sem fechar posição nem remover SL/TP. Confira também que estado legado incompatível mantém execução bloqueada para conferência.
+8. Com posição/ordem ativa, automação ligada ou recomendação expirada, confirme que análise manual/aplicação fica indisponível. Registre os `request_id` e horários observados; não trate resposta do provedor, retcode de envio nem aparência do painel como validação de execução/compilação.
 
 ### Roteiro pendente para resultado diário
 
-Após a revisão da implementação, compile a cópia no MetaEditor da sua instância e teste exclusivamente em conta demo:
+O roteiro acima permanece pendente até você compilar a cópia no MetaEditor e informar os resultados obtidos no seu terminal MT5:
 
 1. Na primeira instalação, confira o histórico do símbolo e Magic ID no terminal; sem confirmar, verifique que não há operação. Confirme no painel e confira as demais travas. A ausência de negócios não prova que o histórico do broker está completo.
 2. Verifique operação de um e de vários contratos. Compare as parcelas efetivamente executadas, o preço médio e o resultado em pontos-contrato com o histórico; confira encerramento por stop, alvo e manual.

@@ -5,6 +5,7 @@
 #include "Json.mqh"
 
 string PANEL_PREFIX = "ATEA_";
+bool g_history_help_open = false;
 
 void PanelCreateLabel(const string name, const int y)
   {
@@ -50,6 +51,74 @@ void PanelCreateSection(const string name, const int y, const int height, const 
    ObjectSetInteger(0, section_name, OBJPROP_HIDDEN, true);
   }
 
+void PanelCreateHelpLabel(const string name, const int x, const int y, const string text,
+                          const color text_color)
+  {
+   if(ObjectFind(0, name) < 0)
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, text_color);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+   ObjectSetString(0, name, OBJPROP_FONT, "Tahoma");
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, name, OBJPROP_HIDDEN, true);
+  }
+
+void PanelCloseHistoryHelp()
+  {
+   ObjectDelete(0, PANEL_PREFIX + "HISTORY_HELP_BG");
+   ObjectDelete(0, PANEL_PREFIX + "HISTORY_HELP_TITLE");
+   ObjectDelete(0, PANEL_PREFIX + "HISTORY_HELP_LINE1");
+   ObjectDelete(0, PANEL_PREFIX + "HISTORY_HELP_LINE2");
+   ObjectDelete(0, PANEL_PREFIX + "HISTORY_HELP_LINE3");
+   ObjectDelete(0, PANEL_PREFIX + "HISTORY_HELP_CLOSE");
+   g_history_help_open = false;
+   ObjectSetInteger(0, PANEL_PREFIX + "HISTORY_HELP", OBJPROP_STATE, false);
+   ChartRedraw(0);
+  }
+
+void PanelOpenHistoryHelp()
+  {
+   string bg = PANEL_PREFIX + "HISTORY_HELP_BG";
+   if(ObjectFind(0, bg) >= 0)
+      return;
+   ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 22);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 558);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, 490);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 166);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'35,43,54');
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, C'120,145,170');
+   ObjectSetInteger(0, bg, OBJPROP_BACK, false);
+   ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+   PanelCreateHelpLabel(PANEL_PREFIX + "HISTORY_HELP_TITLE", 34, 570,
+                        "Ajuda · confirmação inicial do histórico", clrLightSkyBlue);
+   PanelCreateHelpLabel(PANEL_PREFIX + "HISTORY_HELP_LINE1", 34, 596,
+                        "Confira o histórico completo do símbolo e Magic ID antes de confirmar.", clrWhite);
+   PanelCreateHelpLabel(PANEL_PREFIX + "HISTORY_HELP_LINE2", 34, 618,
+                        "A confirmação registra o marco diário e pode liberar automação após as travas.", clrWhite);
+   PanelCreateHelpLabel(PANEL_PREFIX + "HISTORY_HELP_LINE3", 34, 640,
+                        "Abrir/fechar esta ajuda não confirma histórico, analisa nem envia ordens.", clrWhite);
+   string close = PANEL_PREFIX + "HISTORY_HELP_CLOSE";
+   ObjectCreate(0, close, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, close, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, close, OBJPROP_XDISTANCE, 396);
+   ObjectSetInteger(0, close, OBJPROP_YDISTANCE, 680);
+   ObjectSetInteger(0, close, OBJPROP_XSIZE, 92);
+   ObjectSetInteger(0, close, OBJPROP_YSIZE, 24);
+   ObjectSetInteger(0, close, OBJPROP_COLOR, clrWhite);
+   ObjectSetInteger(0, close, OBJPROP_BGCOLOR, C'65,75,88');
+   ObjectSetString(0, close, OBJPROP_TEXT, "FECHAR");
+   ObjectSetInteger(0, close, OBJPROP_HIDDEN, true);
+   g_history_help_open = true;
+   ChartRedraw(0);
+  }
+
 void PanelCreate(const double initial_volume, const int initial_interval, const bool automation_enabled,
                  const string initial_risk_reward, const double max_stop_points,
                   const double round_trip_cost,
@@ -62,7 +131,7 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, 8);
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, 15);
    ObjectSetInteger(0, bg, OBJPROP_XSIZE, 520);
-   ObjectSetInteger(0, bg, OBJPROP_YSIZE, 680);
+    ObjectSetInteger(0, bg, OBJPROP_YSIZE, 740);
    ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'24,30,38');
    ObjectSetInteger(0, bg, OBJPROP_COLOR, C'72,82,94');
    ObjectSetInteger(0, bg, OBJPROP_BACK, false);
@@ -73,7 +142,7 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    PanelCreateSection("MARKET_SECTION", 44, 66, C'31,39,49');
    PanelCreateSection("RECOMMENDATION_SECTION", 116, 136, C'31,39,49');
    PanelCreateSection("RISK_SECTION", 258, 220, C'31,39,49');
-   PanelCreateSection("ACTIONS_SECTION", 484, 194, C'31,39,49');
+    PanelCreateSection("ACTIONS_SECTION", 484, 142, C'31,39,49');
 
    PanelCreateLabel(PANEL_PREFIX + "TITLE", 24);
    ObjectSetInteger(0, PANEL_PREFIX + "TITLE", OBJPROP_FONTSIZE, 11);
@@ -100,11 +169,12 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    PanelCreateLabel(PANEL_PREFIX + "VOLUME_LABEL", 428);
    PanelCreateLabel(PANEL_PREFIX + "INTERVAL_LABEL", 456);
    PanelCreateLabel(PANEL_PREFIX + "ACTIONS_HEADER", 490);
-   PanelCreateLabel(PANEL_PREFIX + "POLL", 570);
-   PanelCreateLabel(PANEL_PREFIX + "POSITION", 592);
-   PanelCreateLabel(PANEL_PREFIX + "DAILY_PNL", 614);
-   PanelCreateLabel(PANEL_PREFIX + "DAILY_STATE", 636);
-   PanelCreateLabel(PANEL_PREFIX + "DAILY_CLOSE", 658);
+    PanelCreateLabel(PANEL_PREFIX + "ACTIONS_HELP_LEGEND", 602);
+    PanelCreateLabel(PANEL_PREFIX + "POLL", 630);
+    PanelCreateLabel(PANEL_PREFIX + "POSITION", 652);
+    PanelCreateLabel(PANEL_PREFIX + "DAILY_PNL", 674);
+    PanelCreateLabel(PANEL_PREFIX + "DAILY_STATE", 696);
+    PanelCreateLabel(PANEL_PREFIX + "DAILY_CLOSE", 718);
 
    PanelCreateEdit(PANEL_PREFIX + "RR", 300, 284, 100, initial_risk_reward);
    PanelCreateEdit(PANEL_PREFIX + "MAX_STOP", 300, 312, 100, DoubleToString(max_stop_points, 2));
@@ -112,11 +182,21 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    if(ObjectFind(0, history_name) < 0)
       ObjectCreate(0, history_name, OBJ_BUTTON, 0, 0, 0);
    ObjectSetInteger(0, history_name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-   ObjectSetInteger(0, history_name, OBJPROP_XDISTANCE, 24);
-   ObjectSetInteger(0, history_name, OBJPROP_YDISTANCE, 340);
-   ObjectSetInteger(0, history_name, OBJPROP_XSIZE, 240);
+    ObjectSetInteger(0, history_name, OBJPROP_XDISTANCE, 24);
+    ObjectSetInteger(0, history_name, OBJPROP_YDISTANCE, 572);
+    ObjectSetInteger(0, history_name, OBJPROP_XSIZE, 140);
    ObjectSetInteger(0, history_name, OBJPROP_YSIZE, 22);
-   ObjectSetString(0, history_name, OBJPROP_TEXT, "CONFIRME HISTÓRICO CONFERIDO");
+    ObjectSetString(0, history_name, OBJPROP_TEXT, "CONFIRMAR");
+    string help_name = PANEL_PREFIX + "HISTORY_HELP";
+    if(ObjectFind(0, help_name) < 0)
+       ObjectCreate(0, help_name, OBJ_BUTTON, 0, 0, 0);
+    ObjectSetInteger(0, help_name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+    ObjectSetInteger(0, help_name, OBJPROP_XDISTANCE, 174);
+    ObjectSetInteger(0, help_name, OBJPROP_YDISTANCE, 572);
+    ObjectSetInteger(0, help_name, OBJPROP_XSIZE, 74);
+    ObjectSetInteger(0, help_name, OBJPROP_YSIZE, 22);
+    ObjectSetString(0, help_name, OBJPROP_TEXT, "AJUDA");
+    ObjectSetInteger(0, help_name, OBJPROP_HIDDEN, true);
    PanelCreateEdit(PANEL_PREFIX + "ROUND_TRIP_COST", 300, 368, 100, DoubleToString(round_trip_cost, 2));
    PanelCreateEdit(PANEL_PREFIX + "DAILY_LOSS", 300, 396, 100, DoubleToString(daily_loss_limit, 2));
    PanelCreateEdit(PANEL_PREFIX + "VOLUME", 300, 424, 100, DoubleToString(initial_volume, 2));
@@ -127,7 +207,7 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
       ObjectCreate(0, analyze_name, OBJ_BUTTON, 0, 0, 0);
    ObjectSetInteger(0, analyze_name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
    ObjectSetInteger(0, analyze_name, OBJPROP_XDISTANCE, 24);
-   ObjectSetInteger(0, analyze_name, OBJPROP_YDISTANCE, 514);
+    ObjectSetInteger(0, analyze_name, OBJPROP_YDISTANCE, 514);
    ObjectSetInteger(0, analyze_name, OBJPROP_XSIZE, 220);
    ObjectSetInteger(0, analyze_name, OBJPROP_YSIZE, 26);
    ObjectSetInteger(0, analyze_name, OBJPROP_BGCOLOR, C'35,91,130');
@@ -159,13 +239,15 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    ObjectSetInteger(0, button_name, OBJPROP_FONTSIZE, 9);
    ObjectSetInteger(0, button_name, OBJPROP_BGCOLOR, (automation_enabled ? clrDarkGreen : clrMaroon));
    ObjectSetString(0, button_name, OBJPROP_TEXT, (automation_enabled ? "AUTOMAÇÃO: LIGADA" : "AUTOMAÇÃO: DESLIGADA"));
-   ObjectSetInteger(0, button_name, OBJPROP_HIDDEN, true);
+    ObjectSetInteger(0, button_name, OBJPROP_HIDDEN, true);
 
    ObjectSetString(0, PANEL_PREFIX + "TITLE", OBJPROP_TEXT, "BOLETA ASSISTIDA · MQL5 / BACKEND");
    ObjectSetString(0, PANEL_PREFIX + "MARKET_HEADER", OBJPROP_TEXT, "MERCADO E ESTADO");
    ObjectSetString(0, PANEL_PREFIX + "RECOMMENDATION_HEADER", OBJPROP_TEXT, "RECOMENDAÇÃO");
    ObjectSetString(0, PANEL_PREFIX + "RISK_HEADER", OBJPROP_TEXT, "CONFIGURAÇÕES DE RISCO E EXECUÇÃO");
-   ObjectSetString(0, PANEL_PREFIX + "ACTIONS_HEADER", OBJPROP_TEXT, "AÇÕES");
+    ObjectSetString(0, PANEL_PREFIX + "ACTIONS_HEADER", OBJPROP_TEXT, "AÇÕES");
+    ObjectSetString(0, PANEL_PREFIX + "ACTIONS_HELP_LEGEND", OBJPROP_TEXT,
+                    "Confira o histórico e o marco diário antes de confirmar.");
    ObjectSetString(0, PANEL_PREFIX + "RR_LABEL", OBJPROP_TEXT, "RR (1:2 ou 1:3):");
    ObjectSetString(0, PANEL_PREFIX + "MAX_STOP_LABEL", OBJPROP_TEXT, "Stop máximo (pontos):");
    ObjectSetString(0, PANEL_PREFIX + "COST_LABEL", OBJPROP_TEXT, "Custo/contrato (moeda conta):");
@@ -267,12 +349,27 @@ bool PanelHandleChartEvent(const int id, const string &object_name, bool &automa
       ObjectSetInteger(0, object_name, OBJPROP_STATE, false);
       return true;
      }
-   if(id == CHARTEVENT_OBJECT_CLICK && object_name == PANEL_PREFIX + "AUTO")
+    if(id == CHARTEVENT_OBJECT_CLICK && object_name == PANEL_PREFIX + "AUTO")
      {
       automation_enabled = !automation_enabled;
       PanelSetAutomation(automation_enabled);
       return true;
-     }
+      }
+    if(id == CHARTEVENT_OBJECT_CLICK && object_name == PANEL_PREFIX + "HISTORY_HELP")
+      {
+       ObjectSetInteger(0, object_name, OBJPROP_STATE, false);
+       if(g_history_help_open)
+          PanelCloseHistoryHelp();
+       else
+          PanelOpenHistoryHelp();
+       return true;
+      }
+    if(id == CHARTEVENT_OBJECT_CLICK && object_name == PANEL_PREFIX + "HISTORY_HELP_CLOSE")
+      {
+       ObjectSetInteger(0, object_name, OBJPROP_STATE, false);
+       PanelCloseHistoryHelp();
+       return true;
+      }
    if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PANEL_PREFIX + "VOLUME")
      {
       volume = PanelReadVolume();

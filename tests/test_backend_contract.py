@@ -77,7 +77,7 @@ class BackendContractTests(unittest.TestCase):
         validate_request(self.request)
 
     def test_request_rejects_legacy_and_unknown_versions(self):
-        for version in ("1.1", "1.0", "2.0"):
+        for version in ("1.2", "1.1", "1.0", "2.0"):
             with self.subTest(version=version):
                 request = copy.deepcopy(self.request)
                 request["schema_version"] = version

@@ -10,13 +10,13 @@ enum ENUM_LOGICAL_INSTRUMENT
 input ENUM_LOGICAL_INSTRUMENT InpLogicalInstrument = LOGICAL_WDO; // Ativo lógico (WIN/WDO)
 input string InpBrokerSymbol = ""; // Símbolo do broker (vazio = gráfico)
 input string InpBackendUrl = "http://127.0.0.1:9000/v1/analyze"; // URL da API FastAPI
-input int InpPollingIntervalMinutes = 1; // Intervalo da análise (minutos)
+input int InpPollingIntervalMinutes = 2; // Intervalo da análise (minutos)
 input int InpSnapshotWindowHours = 24; // Histórico M5 enviado (horas; 24 a 168)
-input int InpHttpTimeoutMs = 3000; // Timeout da API (ms)
+input int InpHttpTimeoutMs = 30000; // Timeout da API (ms)
 input string InpRiskRewardPreference = "1:2"; // RR geométrico (1:2 ou 1:3)
-input double InpMaxStopPoints = 0.0; // Stop máximo (pontos MT5, não ticks)
-input double InpRoundTripCostPerContract = 0.0; // Custo ida + volta/contrato (moeda da conta)
-input double InpDailyLossLimit = 0.0; // Limite de perda diária (pontos-contrato)
+input double InpMaxStopPoints = 5.0; // Stop máximo (pontos de mercado; 1 ponto = 1.0 unidade de preço)
+input double InpRoundTripCostPerContract = 6.0; // Custo ida + volta/contrato (moeda da conta)
+input double InpDailyLossLimit = 15.0; // Limite diário (pontos-contrato de mercado)
 input double InpInitialContracts = 1.0; // Quantidade inicial de contratos
 input ulong InpMagicNumber = 72511025; // Magic ID deste EA
 input int InpDeviationPoints = 10; // Desvio máximo (pontos MT5)

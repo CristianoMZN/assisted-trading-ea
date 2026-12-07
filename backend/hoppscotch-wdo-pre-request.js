@@ -14,7 +14,7 @@ const input = {
   digits: 1,
   riskReward: "1:2",
   entryStrictness: null, // null usa o padrão do backend; informe um inteiro de 0 a 100
-  maxStopPoints: 100.0,
+  maxStopPoints: 5.0, // pontos de mercado: 1 ponto = 1.0 unidade de preço
   roundTripCostPerContract: 1.5,
   contracts: 1.0,
 };
@@ -71,7 +71,7 @@ const candles = Array.from({ length: candleCount }, (_, index) => {
 });
 
 const snapshot = {
-  schema_version: "1.2",
+  schema_version: "1.3",
   message_type: "market_snapshot",
   request_id: requestId,
   sent_at: now.toISOString(),

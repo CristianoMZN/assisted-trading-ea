@@ -7,6 +7,24 @@ EA = ROOT / "MQL5/Experts/AssistedTradingEA"
 
 
 class MqlRiskPreferenceContractTests(unittest.TestCase):
+    def test_operational_defaults_match_documentation(self):
+        config = (EA / "Include/Config.mqh").read_text(encoding="utf-8")
+        install = (EA / "INSTALL.md").read_text(encoding="utf-8")
+        for setting in (
+            "InpPollingIntervalMinutes = 2",
+            "InpHttpTimeoutMs = 30000",
+            "InpMaxStopPoints = 5.0",
+            "InpRoundTripCostPerContract = 6.0",
+            "InpDailyLossLimit = 15.0",
+            "InpInitialContracts = 1.0",
+        ):
+            with self.subTest(setting=setting):
+                self.assertIn(setting, config)
+        for statement in ("padrão 2", "padrão 5", "padrão 6", "padrão 15", "padrão 1"):
+            with self.subTest(statement=statement):
+                self.assertIn(statement, install)
+        self.assertIn("250 a 30000; padrão 30000 (30 s)", install)
+
     def test_panel_edits_and_validates_all_risk_preferences(self):
         panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
@@ -33,9 +51,19 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         ):
             with self.subTest(key=key):
                 self.assertIn(f'\\"{key}\\"', market_data)
-        self.assertIn('\\"1.2\\"', market_data)
+        self.assertIn('\\"1.3\\"', market_data)
         self.assertNotIn('\\"max_loss_per_trade\\"', market_data)
         self.assertNotIn('\\"daily_loss_limit\\"', market_data)
+
+    def test_mql_request_and_response_use_schema_13_and_separate_market_points(self):
+        market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
+        client = (EA / "Include/BackendClient.mqh").read_text(encoding="utf-8")
+        execution = (EA / "Include/Execution.mqh").read_text(encoding="utf-8")
+        self.assertIn('\\"schema_version\\":\\"1.3\\"', market_data)
+        self.assertIn('JsonString(tokens, 0, "schema_version") != "1.3"', client)
+        self.assertIn("double actual_stop_points = actual_risk;", execution)
+        self.assertIn("double minimum_distance = (double)stops_level * point;", execution)
+        self.assertIn('\\"stops_level_points\\"', market_data)
 
     def test_unavailable_market_volumes_are_not_replaced_with_zeros(self):
         market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
@@ -47,6 +75,19 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
 
 
 class MqlNoSignalContractTests(unittest.TestCase):
+    def test_http_diagnostics_classify_status_transport_and_anomalous_returns(self):
+        client = (EA / "Include/BackendClient.mqh").read_text(encoding="utf-8")
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        self.assertIn("call_result < 0", client)
+        self.assertIn("call_result < 100 || call_result > 599", client)
+        self.assertIn("http_status = call_result;", client)
+        self.assertIn("GetLastError()", client)
+        self.assertIn("received_bytes=%d; safe_headers=%s", client)
+        self.assertIn("request_id=%s;", client)
+        self.assertIn('"content-type" || name == "content-length"', client)
+        self.assertNotIn("response_headers)", source)
+        self.assertNotIn("authorization", client.lower())
+        self.assertIn("http_error + \"; \" + http_diagnostic", source)
     def test_reason_codes_and_absent_sources_are_handled_fail_closed(self):
         client = (EA / "Include/BackendClient.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
@@ -69,9 +110,15 @@ class MqlNoSignalContractTests(unittest.TestCase):
         capture = run.index("if(!BuildMarketSnapshot(")
         record = run.index('if(!RecordEvent("request_snapshot", g_last_request_id, body))')
         post = run.index("if(!PostMarketSnapshot(")
+        pending_guard = run.index("if(g_analysis_in_progress)")
         self.assertLess(capture, record)
         self.assertLess(record, post)
+        self.assertLess(pending_guard, capture)
         self.assertIn("return;", run[record:post])
+        self.assertIn("InpHttpTimeoutMs, g_last_request_id, body", run)
+        self.assertIn('RecordEvent(manual ? "manual_backend_error" : "backend_error", g_last_request_id', run)
+        self.assertIn('RecordEvent(manual ? "manual_backend_response" : "backend_response", g_last_request_id', run)
+        self.assertNotIn("retry", run.lower())
         self.assertIn("written == (uint)(byte_count - 1)", audit)
         self.assertNotIn("POST snapshot M5/7d", run)
 
@@ -80,6 +127,7 @@ class MqlDailyRiskTests(unittest.TestCase):
     def test_daily_points_are_scoped_and_do_not_close_positions(self):
         daily = (EA / "Include/DailyRisk.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        math = (EA / "Include/DailyMath.mqh").read_text(encoding="utf-8")
         self.assertIn("HistorySelect(0, server_now)", daily)
         self.assertIn("deal_magic != magic", daily)
         self.assertIn("DEAL_SYMBOL) != symbol", daily)
@@ -93,11 +141,25 @@ class MqlDailyRiskTests(unittest.TestCase):
         self.assertNotIn("POSITION_PROFIT", daily)
         self.assertNotIn("CloseManagedPositions(InpMagicNumber", source)
         self.assertIn("UpdateDailyRisk();", source)
+        self.assertIn("direction * (exit_price - average) * volume", math)
+        self.assertNotIn("SYMBOL_POINT", daily)
+
+    def test_daily_state_migration_versions_units_and_fails_closed(self):
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        self.assertIn("ATEA_MKT1_", source)
+        self.assertIn("ATEA_PTS_", source)
+        self.assertIn("ATEA_DAILY_", source)
+        self.assertIn("Marco legado em pontos SYMBOL_POINT não pode ser convertido com segurança", source)
+        self.assertIn("if(old_block == 1.0)", source)
+        self.assertIn("g_daily_limit_reached = true;", source)
+        self.assertIn("g_execution_blocked = true;", source)
 
     def test_final_order_gate_rechecks_stop_and_net_costs(self):
         execution = (EA / "Include/Execution.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
         self.assertIn("actual_stop_points > max_stop_points", execution)
+        self.assertIn("double actual_stop_points = actual_risk;", execution)
+        self.assertNotIn("actual_risk / point", execution)
         self.assertIn("round_trip_cost_per_contract * volume", execution)
         self.assertNotIn("max_loss", execution)
         self.assertIn("estimated_target_profit - total_cost", execution)
@@ -123,7 +185,9 @@ class MqlDailyRiskTests(unittest.TestCase):
         reactivation = source[source.index("if(g_automation_enabled && !was_enabled)"):]
         self.assertLess(reactivation.index("UpdateDailyRisk();"), reactivation.index("g_daily_baseline = g_daily_total_pnl"))
         self.assertIn('sparam == "ATEA_CONFIRM_HISTORY"', source)
-        self.assertIn("g_execution_blocked || g_history_confirmed || GlobalVariableCheck(name)", source)
+        self.assertIn("if(g_execution_blocked)", source)
+        self.assertIn("else if(g_history_confirmed)", source)
+        self.assertIn("else if(GlobalVariableCheck(name)", source)
         self.assertIn("g_execution_blocked || !g_history_confirmed || g_daily_limit_reached", source)
         self.assertNotIn("PositionClose(", source)
         self.assertIn("DAILY_PNL", panel)
@@ -157,6 +221,45 @@ class MqlTesterSnapshotTests(unittest.TestCase):
             self.assertIn("if(MQLInfoInteger(MQL_TESTER))", handler)
         tick = source[source.index("void OnTick()"):source.index("void OnTimer()")]
         self.assertIn("ExportTesterSnapshot();", tick)
+
+    def test_history_confirmation_and_help_are_separate_actions(self):
+        panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        self.assertIn('"ACTIONS_SECTION", 484', panel)
+        self.assertIn('OBJPROP_TEXT, "CONFIRMAR"', panel)
+        self.assertIn("ACTIONS_HELP_LEGEND", panel)
+        self.assertIn("HISTORY_HELP_CLOSE", panel)
+        handler = panel[panel.index("bool PanelHandleChartEvent"):panel.index("void PanelUpdate")]
+        self.assertIn('object_name == PANEL_PREFIX + "HISTORY_HELP"', handler)
+        self.assertIn('object_name == PANEL_PREFIX + "HISTORY_HELP_CLOSE"', handler)
+        self.assertIn("PanelOpenHistoryHelp();", handler)
+        self.assertIn("PanelCloseHistoryHelp();", handler)
+        self.assertIn("return true;", handler)
+        confirmation = source[source.index('if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")'):
+                              source.index("double requested_volume")]
+        self.assertNotIn("HISTORY_HELP", confirmation)
+        self.assertIn("if(!PanelHandleChartEvent", source)
+        help_guard = source.index('sparam == "ATEA_HISTORY_HELP" || sparam == "ATEA_HISTORY_HELP_CLOSE"')
+        self.assertLess(help_guard, source.index("if(manual_analysis_requested)"))
+
+    def test_history_confirmation_shows_acceptance_or_block_reason(self):
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        confirmation = source[source.index('if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")'):
+                              source.index("double requested_volume")]
+        for feedback in (
+            "Confirmação bloqueada:",
+            "Histórico confirmado · automação ativa",
+            "Histórico confirmado, mas o limite diário está atingido",
+            "Histórico confirmado · automação não ativada:",
+        ):
+            with self.subTest(feedback=feedback):
+                self.assertIn(feedback, confirmation)
+        self.assertIn("if(!PersistDailyBlock(day))", confirmation)
+        self.assertIn("g_history_confirmed = true;", confirmation)
+        help_handling = source[source.index('if(!PanelHandleChartEvent'):source.index("bool risk_setting_changed")]
+        self.assertLess(help_handling.index('sparam == "ATEA_HISTORY_HELP_CLOSE"'),
+                        help_handling.index("if(manual_analysis_requested)"))
+        self.assertIn("return;", help_handling)
 
     def test_auto_start_is_gated_and_fixture_cannot_order(self):
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
