@@ -52,7 +52,7 @@ O EA não calcula indicadores nem consulta provedores diretamente, e não envia 
 
 ## Iniciar o backend local
 
-Na raiz do repositório, crie o ambiente Python, instale dependências, aplique migrations e inicie o serviço:
+Na primeira execução, prepare o ambiente, instale as dependências e configure o arquivo local `.env`:
 
 ```bash
 python3 -m venv .venv
@@ -60,11 +60,37 @@ python3 -m venv .venv
 cp .env.example .env
 chmod 600 .env
 # Edite .env, configure AGENT_*_ENABLED, os modelos dos agentes e OPENROUTER_API_KEY
-.venv/bin/alembic upgrade head
-.venv/bin/python -m backend
+```
+
+Depois, na raiz do repositório, aplique as migrações e inicie o servidor:
+
+```bash
+make migrate
+make backend  # primeiro plano; Ctrl+C encerra
 ```
 
 Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, os modelos dos agentes e a chave OpenRouter; esse arquivo é ignorado pelo Git. NEWS permanece inativo online. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
+
+## Comandos úteis
+
+Execute os comandos na raiz do repositório, após criar `.venv` e instalar `requirements.txt`:
+
+| Comando | Função |
+| --- | --- |
+| `make help` | Lista os alvos disponíveis. |
+| `make backend` | Inicia o backend local em primeiro plano; encerre com `Ctrl+C`. |
+| `make migrate` | Aplica as migrações pendentes ao banco configurado. |
+| `make test` | Executa a suíte Python completa com `unittest`. |
+| `make snapshot INSTRUMENT=WDO BROKER_SYMBOL=WDOZ26 BID=5422.0 ASK=5422.5` | Gera em stdout um snapshot sintético atual para copiar ao Hoppscotch. |
+| `make deploy-mt5` | Faz backup e substitui o conteúdo de `MQL5/Experts` da instalação configurada pelos fontes do projeto. |
+
+No alvo `snapshot`, `INSTRUMENT`, `BROKER_SYMBOL`, `BID` e `ASK` são obrigatórios. `WINDOW_MINUTES` é opcional (24 horas por padrão; de 1440 a 10080 em passos de 5) e `ENTRY_STRICTNESS` também é opcional (0–100). Exemplo:
+
+```bash
+make snapshot INSTRUMENT=WIN BROKER_SYMBOL=WINZ26 BID=130000 ASK=130005 WINDOW_MINUTES=10080 ENTRY_STRICTNESS=50
+```
+
+O snapshot é sintético, serve apenas para validar transporte/contrato e não representa cotação real. **Atenção:** `make deploy-mt5` substitui a pasta `MQL5/Experts` inteira após criar um backup; confira o destino antes de executá-lo. Os fontes `.mq5` ainda precisam ser compilados no MetaEditor.
 
 ## Instalar e importar no MetaTrader 5
 

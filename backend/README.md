@@ -10,11 +10,13 @@ python3 -m venv .venv
 cp .env.example .env
 chmod 600 .env
 # Edit .env, set agent switches/models and OPENROUTER_API_KEY
-.venv/bin/alembic upgrade head
+make migrate
 make backend
 ```
 
-The POST route runs technical interpretation when enabled, then sends its output to DECISION. NEWS is disabled online regardless of legacy settings: the route never collects RSS, performs web research, or reads macro cache. `refresh-macro` remains a separate optional manual research/cache command. Apply `.venv/bin/alembic upgrade head` before starting the server.
+`make backend` starts the server in the foreground (press `Ctrl+C` to stop it). Other useful targets from the repository root are `make test` for the complete Python test suite and `make snapshot INSTRUMENT=WDO BROKER_SYMBOL=WDOZ26 BID=5422.0 ASK=5422.5` to print a fresh synthetic request for Hoppscotch. The snapshot target also accepts optional `WINDOW_MINUTES` (1440–10080, default 1440) and `ENTRY_STRICTNESS` (0–100). Apply `make migrate` before starting the server and whenever a new database migration is introduced.
+
+The POST route runs technical interpretation when enabled, then sends its output to DECISION. NEWS is disabled online regardless of legacy settings: the route never collects RSS, performs web research, or reads macro cache. `refresh-macro` remains a separate optional manual research/cache command.
 
 Keep `.env` local; it is excluded from Git. Environment variables exported by the shell take precedence over values in `.env`. For the OpenRouter key, `OPENROUTER_API_KEY` from the environment or `.env` takes precedence over a credential previously saved in the OS vault/database. The key is sent only by the backend to OpenRouter; never put it in EA inputs or request payloads.
 

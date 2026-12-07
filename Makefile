@@ -5,18 +5,41 @@ override PROJECT_EA_DIR := $(PROJECT_ROOT)/MQL5/Experts
 override MT5_MQL5_DIR := /home/past/.mt5/drive_c/Program Files/MetaTrader 5/MQL5
 override MT5_EXPERTS_DIR := $(MT5_MQL5_DIR)/Experts
 
-.PHONY: help deploy-mt5 backend
+.PHONY: help backend migrate test snapshot deploy-mt5
 
 help:
 	@printf '%s\n' \
 	  'Targets:' \
 	  '  make backend      Start at 127.0.0.1:9000 in the foreground; press Ctrl+C to stop it.' \
+	  '  make migrate      Apply pending local database migrations.' \
+	  '  make test         Run the complete Python unittest suite.' \
+	  '  make snapshot     Generate a synthetic request for Hoppscotch (set INSTRUMENT, BROKER_SYMBOL, BID, ASK).' \
 	  '  make deploy-mt5  Back up the current MT5 Experts folder, then replace its contents with this project’s EA sources.' \
 	  '                   The copied .mq5/.mqh sources still need to be compiled in MetaEditor.'
 
 backend:
 	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }
 	@cd "$(PROJECT_ROOT)" && exec .venv/bin/python -m backend
+
+migrate:
+	@test -x "$(PROJECT_ROOT)/.venv/bin/alembic" || { echo 'Backend virtualenv/dependencies are missing; follow backend/README.md to set them up.' >&2; exit 1; }
+	@cd "$(PROJECT_ROOT)" && .venv/bin/alembic upgrade head
+
+test:
+	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }
+	@cd "$(PROJECT_ROOT)" && .venv/bin/python -m unittest discover -s tests
+
+snapshot:
+	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }
+	@test -n "$(INSTRUMENT)" || { echo 'Set INSTRUMENT=WIN or WDO.' >&2; exit 1; }
+	@test -n "$(BROKER_SYMBOL)" || { echo 'Set BROKER_SYMBOL to the broker symbol.' >&2; exit 1; }
+	@test -n "$(BID)" || { echo 'Set BID to the current bid.' >&2; exit 1; }
+	@test -n "$(ASK)" || { echo 'Set ASK to the current ask.' >&2; exit 1; }
+	@cd "$(PROJECT_ROOT)" && .venv/bin/python -m backend generate-test-request \
+		--instrument "$(INSTRUMENT)" --broker-symbol "$(BROKER_SYMBOL)" \
+		--bid "$(BID)" --ask "$(ASK)" \
+		$(if $(WINDOW_MINUTES),--window-minutes "$(WINDOW_MINUTES)") \
+		$(if $(ENTRY_STRICTNESS),--entry-strictness "$(ENTRY_STRICTNESS)")
 
 deploy-mt5:
 	@set -eu; \
