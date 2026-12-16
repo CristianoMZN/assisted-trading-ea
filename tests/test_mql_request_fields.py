@@ -13,14 +13,14 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         for setting in (
             "InpPollingIntervalMinutes = 2",
             "InpHttpTimeoutMs = 30000",
-            "InpMaxStopPoints = 5.0",
+            "InpStopDistancePoints = 10.0",
             "InpRoundTripCostPerContract = 6.0",
             "InpDailyLossLimit = 15.0",
             "InpInitialContracts = 1.0",
         ):
             with self.subTest(setting=setting):
                 self.assertIn(setting, config)
-        for statement in ("padrão 2", "padrão 5", "padrão 6", "padrão 15", "padrão 1"):
+        for statement in ("padrão 2", "padrão 10", "padrão 6", "padrão 15", "padrão 1"):
             with self.subTest(statement=statement):
                 self.assertIn(statement, install)
         self.assertIn("250 a 30000; padrão 30000 (30 s)", install)
@@ -28,11 +28,11 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
     def test_panel_edits_and_validates_all_risk_preferences(self):
         panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
-        for field in ("RR", "MAX_STOP", "ROUND_TRIP_COST", "DAILY_LOSS"):
+        for field in ("RR", "STOP_LOSS", "ROUND_TRIP_COST", "DAILY_LOSS"):
             with self.subTest(field=field):
                 self.assertIn(f'PANEL_PREFIX + "{field}"', panel)
                 self.assertIn(f'"ATEA_{field}"', source)
-        for setting in ("risk_reward_preference", "max_stop_points", "round_trip_cost_per_contract", "daily_loss_limit"):
+        for setting in ("risk_reward_preference", "stop_distance_points", "round_trip_cost_per_contract", "daily_loss_limit"):
             with self.subTest(setting=setting):
                 self.assertIn(setting, source)
         self.assertIn("ValidateRiskPreferences", source)
@@ -46,12 +46,14 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
         for key in (
             "schema_version", "symbol_properties", "point", "tick_size", "tick_value_loss",
-            "tick_value_profit", "stops_level_points", "risk_reward", "max_stop_points",
+            "tick_value_profit", "stops_level_points", "risk_reward", "stop_distance_points",
             "round_trip_cost_per_contract", "contracts",
         ):
             with self.subTest(key=key):
                 self.assertIn(f'\\"{key}\\"', market_data)
-        self.assertIn('\\"1.4\\"', market_data)
+        self.assertIn('\\"1.5\\"', market_data)
+        self.assertNotIn('\\"1.4\\"', market_data)
+        self.assertNotIn('\\"max_stop_points\\"', market_data)
         self.assertIn('\\"terminal_indicators\\"', market_data)
         self.assertIn('iCustom(symbol, PERIOD_M5, "Daily_VWAP")', market_data)
         self.assertIn("CopyBuffer(handle, 0, start_shift, count, values)", market_data)
@@ -62,15 +64,22 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         self.assertNotIn('\\"max_loss_per_trade\\"', market_data)
         self.assertNotIn('\\"daily_loss_limit\\"', market_data)
 
-    def test_mql_request_and_response_use_schema_13_and_separate_market_points(self):
+    def test_mql_request_and_response_use_schema_15_and_derive_levels_locally(self):
         market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
         client = (EA / "Include/BackendClient.mqh").read_text(encoding="utf-8")
         execution = (EA / "Include/Execution.mqh").read_text(encoding="utf-8")
-        self.assertIn('\\"schema_version\\":\\"1.4\\"', market_data)
-        self.assertIn('JsonString(tokens, 0, "schema_version") != "1.4"', client)
-        self.assertIn("double actual_stop_points = actual_risk;", execution)
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        self.assertIn('\\"schema_version\\":\\"1.5\\"', market_data)
+        self.assertIn('JsonString(tokens, 0, "schema_version") != "1.5"', client)
+        # The decision carries only the direction; the EA derives SL/TP locally.
+        self.assertNotIn('"stop_loss"', client)
+        self.assertNotIn('"take_profit"', client)
+        self.assertIn("ExecutionLevels(buy, entry, stop_distance_points, tick_size, rr_multiple,", execution)
         self.assertIn("double minimum_distance = (double)stops_level * point;", execution)
         self.assertIn('\\"stops_level_points\\"', market_data)
+        # Post-trade protection compares the real position with the effective levels.
+        self.assertIn("MathAbs(actual_sl - g_analysis.execution_sl)", source)
+        self.assertIn("MathAbs(actual_tp - g_analysis.execution_tp)", source)
 
     def test_unavailable_market_volumes_are_not_replaced_with_zeros(self):
         market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
@@ -171,12 +180,17 @@ class MqlDailyRiskTests(unittest.TestCase):
         self.assertIn("g_daily_limit_reached = true;", source)
         self.assertIn("g_execution_blocked = true;", source)
 
-    def test_final_order_gate_rechecks_stop_and_net_costs(self):
+    def test_final_order_gate_rechecks_levels_and_net_costs(self):
         execution = (EA / "Include/Execution.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
-        self.assertIn("actual_stop_points > max_stop_points", execution)
-        self.assertIn("double actual_stop_points = actual_risk;", execution)
-        self.assertNotIn("actual_risk / point", execution)
+        # Levels are derived from the live quote and the configured distance.
+        self.assertIn("ExecutionLevels(buy, entry, stop_distance_points, tick_size, rr_multiple,", execution)
+        self.assertIn("executed_entry = entry;", execution)
+        # Stops level is checked from the closing side (broker rule).
+        self.assertIn("double closing_price = (buy ? tick.bid : tick.ask);", execution)
+        self.assertIn("closing_price - executed_sl < minimum_distance", execution)
+        self.assertNotIn("actual_stop_points > max_stop_points", execution)
+        self.assertNotIn("actual_risk", execution)
         self.assertIn("round_trip_cost_per_contract * volume", execution)
         self.assertNotIn("max_loss", execution)
         self.assertIn("estimated_target_profit - total_cost", execution)
@@ -185,6 +199,9 @@ class MqlDailyRiskTests(unittest.TestCase):
         self.assertGreaterEqual(apply.count("UpdateDailyRisk();"), 2)
         self.assertIn("ValidateRiskPreferences(preference_error)", apply)
         self.assertLess(apply.rindex("UpdateDailyRisk();"), apply.index("ValidateAndSendMarketOrder("))
+        # Effective levels reach the audit log and the post-trade check.
+        self.assertIn("g_analysis.execution_entry", source)
+        self.assertIn("drift=%+.2f", source)
 
     def test_daily_block_survives_restart_and_resets_without_reenabling(self):
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")

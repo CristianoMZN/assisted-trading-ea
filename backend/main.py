@@ -161,16 +161,16 @@ def log_analysis_result(response: dict, *, symbol: str, candle_count: int, start
         return
     decision = response.get("decision") or {}
     logger.info(
-        "ANALYSIS FINAL request_id=%s symbol=%s status=%s direction=%s entry_type=%s reference_price=%s stop_loss=%s take_profit=%s risk_reward=%s estimated_loss=%s net_expected_reward=%s candles=%d duration_ms=%d response=%s",
+        "ANALYSIS FINAL request_id=%s symbol=%s status=%s direction=%s entry_type=%s reference_price=%s risk_reward=%s scenario=%s confidence=%s estimated_loss=%s net_expected_reward=%s candles=%d duration_ms=%d response=%s",
         request_id,
         symbol,
         response.get("status", "unknown"),
         decision.get("direction", "-"),
         decision.get("entry_type", "-"),
         decision.get("reference_price", "-"),
-        decision.get("stop_loss", "-"),
-        decision.get("take_profit", "-"),
         decision.get("risk_reward", "-"),
+        decision.get("scenario", "-"),
+        decision.get("confidence", "-"),
         decision.get("estimated_loss", "-"),
         decision.get("net_expected_reward", "-"),
         candle_count,

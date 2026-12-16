@@ -20,7 +20,7 @@ The POST route runs technical interpretation when enabled, then sends its output
 
 Keep `.env` local; it is excluded from Git. Environment variables exported by the shell take precedence over values in `.env`. For the OpenRouter key, `OPENROUTER_API_KEY` from the environment or `.env` takes precedence over a credential previously saved in the OS vault/database. The key is sent only by the backend to OpenRouter; never put it in EA inputs or request payloads.
 
-The service version is `0.1.0` and the contract version is `1.4`. It binds to `127.0.0.1:9000` by default. Override the bind address with `BACKEND_HOST`, the port with `BACKEND_PORT`, and the Uvicorn log level with `BACKEND_LOG_LEVEL` (`critical`, `error`, `warning`, `info`, `debug`, or `trace`). `BACKEND_PORT` must be an integer from 1 through 65535.
+The service version is `0.1.0` and the contract version is `1.5`. It binds to `127.0.0.1:9000` by default. Override the bind address with `BACKEND_HOST`, the port with `BACKEND_PORT`, and the Uvicorn log level with `BACKEND_LOG_LEVEL` (`critical`, `error`, `warning`, `info`, `debug`, or `trace`). `BACKEND_PORT` must be an integer from 1 through 65535.
 
 Set environment variables in the shell that launches the service, for example:
 
@@ -28,7 +28,7 @@ Set environment variables in the shell that launches the service, for example:
 BACKEND_HOST=127.0.0.1 BACKEND_PORT=8123 BACKEND_LOG_LEVEL=debug .venv/bin/python -m backend
 ```
 
-The HTTP API has exactly two routes: `GET /health` and `POST /v1/analyze`. FastAPI's generated `/docs`, `/redoc`, and `/openapi.json` routes are disabled. `GET /health` returns service/contract versions and the effective agent flags; `POST /v1/analyze` accepts contract version 1.4 snapshots as JSON. Version 1.3 and other unsupported versions are rejected with HTTP 400 (`unsupported_schema_version`); 1.4 also requires terminal M5 indicator values. The market-point stop unit introduced in 1.3 is unchanged. Malformed JSON may receive the framework's HTTP 422 `detail` response; decoded but invalid snapshots receive `invalid_request`. Full request/response fields, the health response, and error envelopes are in [`contracts/backend-v1.md`](../contracts/backend-v1.md).
+The HTTP API has exactly two routes: `GET /health` and `POST /v1/analyze`. FastAPI's generated `/docs`, `/redoc`, and `/openapi.json` routes are disabled. `GET /health` returns service/contract versions and the effective agent flags; `POST /v1/analyze` accepts contract version 1.5 snapshots as JSON. Version 1.4 and other unsupported versions are rejected with HTTP 400 (`unsupported_schema_version`). The market-point stop unit introduced in 1.3 is unchanged; in 1.5 the backend returns only the direction and the EA derives the execution levels. Malformed JSON may receive the framework's HTTP 422 `detail` response; decoded but invalid snapshots receive `invalid_request`. Full request/response fields, the health response, and error envelopes are in [`contracts/backend-v1.md`](../contracts/backend-v1.md).
 
 For migration from 1.3, update the backend and EA together. Do not send old clients against this backend: schema 1.3 is rejected because it does not include the terminal indicator series.
 
@@ -64,13 +64,13 @@ O comando gera preços e candles sintéticos para testar o fluxo, sem representa
 
 ## Current analysis status
 
-`GET /health` reports service/contract versions and the effective agent flags, including `news_analysis: false`. `POST /v1/analyze` accepts schema 1.4 and an M5 window from 24 hours to 7 days, inclusive; the snapshot generator and EA default to 24 hours. The window end may lag `sent_at` by up to five minutes. The EA sends up to 288 recent closed-bar terminal values for EMA9/20/50, RSI14, ATR14, and Daily VWAP, aligned by candle timestamp; synthetic generator values are null and explicitly marked synthetic. The backend continues calculating SMA5/SMA20/RSI14/ATR14 independently. With fewer than five valid candles the endpoint returns `no_signal` (`insufficient_market_data`). With five to 19 candles the backend calculates available indicators and marks the rest unavailable; from 20 candles it can calculate SMA5/SMA20/RSI14/ATR14. The route runs technical interpretation when enabled, then passes its output to DECISION, without NEWS, RSS, web research or macro cache. DECISION can return an actionable trade only after deterministic target calculation and price, tick, stop, RR, cost, and positive net return checks. Partial analysis cannot return an actionable trade. A stale snapshot or quote returns `no_signal` with `stale_market_snapshot`; the clock is checked again after model calls. Other errors use the contract envelope with `schema_version`, `message_type: error`, `request_id`, and an `error` object containing `code`, `message`, and `retryable`.
+`GET /health` reports service/contract versions and the effective agent flags, including `news_analysis: false`. `POST /v1/analyze` accepts schema 1.5 and an M5 window from 24 hours to 7 days, inclusive; the snapshot generator and EA default to 24 hours. The window end may lag `sent_at` by up to five minutes. The EA sends up to 288 recent closed-bar terminal values for EMA9/20/50, RSI14, ATR14, and Daily VWAP, aligned by candle timestamp; synthetic generator values are null and explicitly marked synthetic. The backend continues calculating SMA5/SMA20/RSI14/ATR14 independently. With fewer than five valid candles the endpoint returns `no_signal` (`insufficient_market_data`). With five to 19 candles the backend calculates available indicators and marks the rest unavailable; from 20 candles it can calculate SMA5/SMA20/RSI14/ATR14. The route runs technical interpretation when enabled, then passes its output to DECISION, without NEWS, RSS, web research or macro cache. DECISION can return an actionable trade only after the backend derives the configured plan (stop distance + RR) on the reference quote and validates it against tick, broker stop levels, cost, and positive net return. Partial analysis cannot return an actionable trade. A stale snapshot or quote returns `no_signal` with `stale_market_snapshot`; the clock is checked again after model calls. Other errors use the contract envelope with `schema_version`, `message_type: error`, `request_id`, and an `error` object containing `code`, `message`, and `retryable`.
 
 Each analysis stores the evidence and versions for the agents that ran. Server terminal logs use `request_id` to correlate the request, processing stages, model calls, persistence, and final HTTP response. `ANALYSIS RECEIVED` prints a compact summary of the validated request and latest terminal indicator values, not every candle or indicator row. The EA separately records the complete serialized payload in its existing `request_snapshot` JSONL event before HTTP; this is the local audit source for every sent indicator row. `ANALYSIS INDICATORS` prints the backend-calculated indicators. `ANALYSIS MODELS` shows the effective model IDs, and `MODEL START`/`MODEL RESULT` show each enabled agent's model, prompt version, processing context and normalized output accepted by validation. Stage lines include elapsed milliseconds. `ANALYSIS FINAL` records every `no_signal` at warning level with its reason and every actionable result with BUY/SELL, entry type, reference price, stop, target, risk/reward and estimated monetary values. `ANALYSIS RESPONSE` prints the response body and HTTP status. Structured HTTP errors log their envelope; unexpected backend exceptions include a traceback. FastAPI validation failures log method, route, and error count while keeping FastAPI's standard 422 body. Credentials and invalid raw provider responses are not logged.
 
 The technical prompt is versioned as `technical-interpretation-v3`. It uses the terminal EMA/VWAP series as distinct chart evidence from backend-calculated SMA/RSI/ATR, and asks for a single Portuguese sentence of at most 180 characters in `summary`; the backend validates a non-empty string with a hard 240-character limit. Invalid technical output is retried once with format feedback and then returns `invalid_model_output` if still invalid. Provider calls can take time, so the snapshot may expire during analysis.
 
-The decision prompt is versioned as `market-decision-v7`. It reviews enabled subagent outputs against the snapshot, separate terminal/backend indicator sources, and attributed evidence using the effective entry strictness. At 0, one concrete M5 trigger can suffice. At 50, the agent looks for supporting context. At 100, it requires strong, converging evidence. All levels allow `NO_SIGNAL` and use the same deterministic risk checks. The backend logs the effective value with the request ID when calling DECISION. Human-readable `scenario` text is generated in Brazilian Portuguese; schema keys and fixed enum values remain unchanged.
+The decision prompt is versioned as `market-decision-v9`. It reviews enabled subagent outputs against the snapshot, separate terminal/backend indicator sources, and attributed evidence using the effective entry strictness. At 0, one concrete M5 trigger can suffice. At 50, the agent looks for supporting context. At 100, it requires strong, converging evidence. All levels allow `NO_SIGNAL` and use the same deterministic risk checks. The backend logs the effective value with the request ID when calling DECISION. Human-readable `scenario` text is generated in Brazilian Portuguese; schema keys and fixed enum values remain unchanged.
 
 The `scenario` explanation must be a non-empty string of at most 240 characters and written in Brazilian Portuguese for display in the MetaTrader panel. If OpenRouter returns a malformed decision, the backend responds with `invalid_model_output` and a safe validation reason. Raw model responses are not persisted.
 
@@ -100,13 +100,13 @@ Set `OPENROUTER_MODEL_TECHNICAL_INTERPRETATION` and `OPENROUTER_MODEL_DECISION` 
 
 O único endpoint de análise é POST /v1/analyze. O contrato completo, incluindo tipos, limites, regras temporais, todos os reason_code, envelopes de erro e exemplos, está em [contracts/backend-v1.md](../contracts/backend-v1.md). Essa especificação deve ser atualizada junto com qualquer mudança do validador ou da resposta.
 
-### Corpo de entrada market_snapshot (versão 1.4)
+### Corpo de entrada market_snapshot (versão 1.5)
 
 Todos os campos abaixo são obrigatórios, salvo quando o valor pode ser explicitamente null. Envie um objeto JSON. Timestamps devem ser ISO 8601 com fuso horário; o backend compara os instantes em UTC.
 
 | Campo | Forma e regra |
 | --- | --- |
-| schema_version | "1.4"; 1.3 e outras versões retornam HTTP 400 `unsupported_schema_version`. |
+| schema_version | "1.5"; 1.4 e versões anteriores retornam HTTP 400 `unsupported_schema_version`. |
 | message_type | "market_snapshot". |
 | request_id | UUID válido; retornado para correlação. |
 | sent_at | Timestamp de captura. O snapshot/cotação precisa estar dentro de MARKET_SNAPSHOT_MAX_AGE_SECONDS (30 s padrão, máximo 300 s). |
@@ -121,20 +121,20 @@ Todos os campos abaixo são obrigatórios, salvo quando o valor pode ser explici
 | candles | Array não vazio de objetos com timestamp, open, high, low, close, tick_volume, real_volume, buy_volume, sell_volume. Timestamp crescente e dentro da janela; OHLC finito e coerente. Volumes são inteiros >= 0 ou null. São necessários >= 5 candles para análise; 5–19 produzem análise parcial sem decisão acionável; >= 20 habilitam SMA5/SMA20/RSI14/ATR14. |
 | terminal_indicators | Objeto de origem MetaTrader5, timeframe M5, definições e valores de até 288 candles fechados recentes. Os timestamps precisam corresponder aos candles enviados; valores ausentes são null. Os agentes recebem EMA9/20/50, RSI14, ATR14 e Daily VWAP separadamente dos indicadores calculados pelo backend. |
 | unavailable_fields | Array de strings com os campos indisponíveis; nunca substitua dado ausente por zero. |
-| preferences | risk_reward = "1:2" ou "1:3"; max_stop_points e contracts finitos > 0; round_trip_cost_per_contract finito >= 0. `max_stop_points` usa pontos de mercado (1 ponto = 1,0 unidade de preço) e é comparado diretamente com a distância entrada-stop; tick_size continua controlando incrementos negociáveis (0,5 para WIN/WDO). entry_strictness é opcional, inteiro de 0 a 100, e sobrescreve o valor base do backend. Valores monetários usam a moeda da conta. |
+| preferences | risk_reward = "1:2" ou "1:3"; stop_distance_points e contracts finitos > 0; round_trip_cost_per_contract finito >= 0. `stop_distance_points` usa pontos de mercado (1 ponto = 1,0 unidade de preço) e define a distância da entrada até o stop loss que o EA aplicará; o take profit é derivado dela pelo RR. O backend deriva e valida o plano na cotação de referência, arredondando a distância para baixo ao tick. entry_strictness é opcional, inteiro de 0 a 100, e sobrescreve o valor base do backend. Valores monetários usam a moeda da conta. |
 
 Regras adicionais e a estrutura JSON completa estão no contrato normativo. Campos extras são ignorados pelo validador atual; não dependa disso para compatibilidade futura. O serviço aceita uma camada de string JSON válida para compatibilidade com clientes que serializam o body. Sintaxe JSON malformada pode ser rejeitada pelo FastAPI antes da rota e retornar HTTP 422 no formato FastAPI (detail), não no envelope de erro da aplicação.
 
 ### Respostas HTTP 200
 
-Conclusões de análise usam schema_version "1.4", message_type "analysis_response", o request_id recebido, timestamps created_at/expires_at, o objeto instrument, status, decision, reason_code, reason e sources.
+Conclusões de análise usam schema_version "1.5", message_type "analysis_response", o request_id recebido, timestamps created_at/expires_at, o objeto instrument, status, decision, reason_code, reason e sources.
 
 | status | decision | reason_code / reason |
 | --- | --- | --- |
-| actionable | Objeto com direction (BUY/SELL), entry_type (MARKET), reference_price, stop_loss, take_profit, risk_reward, scenario, confidence, estimated_loss e net_expected_reward. | Ambos null. |
+| actionable | Objeto com direction (BUY/SELL), entry_type (MARKET), reference_price (preço da análise, informativo), risk_reward, scenario, confidence, estimated_loss e net_expected_reward. A resposta não contém stop_loss/take_profit: o EA deriva os níveis da cotação viva no envio. | Ambos null. |
 | no_signal | null. | Código snake_case e explicação não vazia. Pode indicar dados insuficientes, snapshot vencido, DECISION desativado, decisão do modelo ou reprovação nas validações de risco. Lista completa em contracts/backend-v1.md. |
 
-estimated_loss inclui perda estimada e custo da operação para a quantidade informada. net_expected_reward é o retorno estimado depois do custo e precisa ser positivo. sources inclui evidência technical, com interpretação do modelo quando executada. Os blocos têm type, status, source, observed_at, valid_until, summary e dados específicos em data. A resposta acionável expira em até um minuto e nunca depois da validade do snapshot/cotação.
+estimated_loss inclui perda estimada e custo da operação para a quantidade informada, usando a distância de stop configurada na cotação de referência. net_expected_reward é o retorno estimado depois do custo e precisa ser positivo. sources inclui evidência technical, com interpretação do modelo quando executada. Os blocos têm type, status, source, observed_at, valid_until, summary e dados específicos em data. A resposta acionável expira em até um minuto e nunca depois da validade do snapshot/cotação.
 
 ### Respostas de erro
 
@@ -144,7 +144,7 @@ Falhas internas não tratadas podem resultar em HTTP 500 no formato padrão do F
 
 | HTTP | error.code | Significado |
 | --- | --- | --- |
-| 400 | unsupported_schema_version | Campo schema_version ausente ou diferente de 1.4. |
+| 400 | unsupported_schema_version | Campo schema_version ausente ou diferente de 1.5. |
 | 422 | invalid_request | Objeto JSON com campos/tipos/valores que não cumprem o contrato. JSON sintaticamente inválido pode receber o 422 padrão do FastAPI. |
 | 503 | provider_key_missing | Credencial OpenRouter não configurada. |
 | 503 | model_not_configured | Modelo necessário para agente ativo não configurado. |
@@ -164,15 +164,11 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | decision_agent_disabled | Agente DECISION desligado; subagentes não são executados. |
 | model_no_signal | DECISION não propôs operação. |
 | invalid_direction | Direção candidata não é BUY ou SELL. |
-| symbol_properties_unavailable | Especificações de tick/stops não permitem validar o risco. |
-| invalid_prices | Entrada, stop ou alvo sem preço positivo válido. |
-| entry_price_mismatch | Preço de entrada diverge da cotação por mais de um tick. |
-| invalid_price_order | Ordem dos preços não é coerente com a direção. |
-| off_tick | Algum preço não respeita tick_size. |
-| stop_level_violation | Stop/alvo viola distância mínima do broker. |
-| risk_limit_unconfigured | Limite, custo ou quantidade necessários são inválidos/ausentes. |
-| max_stop_exceeded | Stop excede max_stop_points. |
-| risk_reward_mismatch | Relação risco-retorno da proposta difere da preferência. |
+| symbol_properties_unavailable | Especificações de tick/stops não permitem validar o plano derivado. |
+| invalid_prices | Cotação de referência ou preços derivados sem preço positivo válido. |
+| off_tick | Entrada, stop ou alvo derivados não respeitam tick_size. |
+| stop_level_violation | Stop/alvo derivados violam distância mínima do broker. |
+| risk_limit_unconfigured | Distância de stop, RR, custo ou quantidade necessários são inválidos/ausentes. |
 | net_return_non_positive | Custos zeram ou negativam o retorno esperado. |
 
 ## Environment settings

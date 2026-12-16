@@ -67,8 +67,8 @@ class BackendContractTests(unittest.TestCase):
 
     def test_request_requires_valid_risk_preferences(self):
         request = copy.deepcopy(self.request)
-        request["preferences"]["max_stop_points"] = 0
-        with self.assertRaisesRegex(ContractError, "max_stop_points must be positive"):
+        request["preferences"]["stop_distance_points"] = 0
+        with self.assertRaisesRegex(ContractError, "stop_distance_points must be positive"):
             validate_request(request)
 
     def test_request_without_financial_limits_is_valid(self):
@@ -77,7 +77,7 @@ class BackendContractTests(unittest.TestCase):
         validate_request(self.request)
 
     def test_request_rejects_legacy_and_unknown_versions(self):
-        for version in ("1.3", "1.2", "1.1", "1.0", "2.0"):
+        for version in ("1.4", "1.3", "1.2", "1.1", "1.0", "2.0"):
             with self.subTest(version=version):
                 request = copy.deepcopy(self.request)
                 request["schema_version"] = version
@@ -198,10 +198,16 @@ class BackendContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "reason_code must be stable snake_case"):
             self.validate_response(response)
 
-    def test_incompatible_risk_reward_is_rejected(self):
+    def test_non_positive_net_reward_is_rejected(self):
         response = copy.deepcopy(self.response)
-        response["decision"]["take_profit"] = 5425.5
-        with self.assertRaisesRegex(ContractError, "do not match declared risk_reward"):
+        response["decision"]["net_expected_reward"] = 0
+        with self.assertRaisesRegex(ContractError, "net_expected_reward must be positive"):
+            self.validate_response(response)
+
+    def test_off_tick_reference_price_is_rejected(self):
+        response = copy.deepcopy(self.response)
+        response["decision"]["reference_price"] = 5422.4  # not a multiple of tick 0.5
+        with self.assertRaisesRegex(ContractError, "reference_price must respect the tick size"):
             self.validate_response(response)
 
 

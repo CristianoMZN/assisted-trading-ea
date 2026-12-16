@@ -52,13 +52,13 @@ Com configuração válida, retorna HTTP 200 com JSON contendo `status` (`ok`), 
 
 ### `POST /v1/analyze`
 
-Enviar `Content-Type: application/json` e um objeto `market_snapshot` no body. A versão implementada é `schema_version: "1.2"`; `message_type` deve ser `market_snapshot`. O identificador `request_id` é UUID. A rota também aceita, por compatibilidade, uma camada de string contendo JSON válido. O request completo e um exemplo copiável estão em [`contracts/backend-v1.md`](contracts/backend-v1.md) e [`contracts/examples/request-valid.json`](contracts/examples/request-valid.json).
+Enviar `Content-Type: application/json` e um objeto `market_snapshot` no body. A versão implementada é `schema_version: "1.5"`; `message_type` deve ser `market_snapshot`. O identificador `request_id` é UUID. A rota também aceita, por compatibilidade, uma camada de string contendo JSON válido. O request completo e um exemplo copiável estão em [`contracts/backend-v1.md`](contracts/backend-v1.md) e [`contracts/examples/request-valid.json`](contracts/examples/request-valid.json).
 
 Campos obrigatórios do objeto raiz:
 
 | Campo | Tipo/regra |
 | --- | --- |
-| `schema_version` | String exatamente `1.2`. |
+| `schema_version` | String exatamente `1.5`. |
 | `message_type` | String exatamente `market_snapshot`. |
 | `request_id` | UUID. É ecoado nas respostas para correlação. |
 | `sent_at` | Timestamp ISO 8601 com fuso horário. |
@@ -84,7 +84,7 @@ Campos aninhados aceitos:
 | `current_quote` | `timestamp`, `bid`, `ask`, `last`, `volume`, `volume_real`, `flags`. Timestamp entre `sent_at - 5 min` e `sent_at`; preços finitos, `bid ≥ 0`, `ask ≥ bid`, `last ≥ 0`; `volume` inteiro ≥ 0; `volume_real` ≥ 0 ou `null`; `flags` inteiro. |
 | `tick_flow` | `from`, `to`, `classification_available`, `buy_volume`, `sell_volume`. Se `classification_available=false`, os dois volumes devem ser `null`; se true, ambos números não negativos. |
 | `candles[]` | `timestamp`, `open`, `high`, `low`, `close`, `tick_volume`, `real_volume`, `buy_volume`, `sell_volume`. Preços finitos e coerentes (`low ≤ open/close ≤ high`); cada volume é inteiro não negativo ou `null`. |
-| `preferences` | `risk_reward` (`1:2` ou `1:3`), `max_stop_points` (> 0), `round_trip_cost_per_contract` (≥ 0) e `contracts` (> 0). `entry_strictness` é opcional, inteiro de 0 a 100. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50). Números monetários usam a moeda da conta. |
+| `preferences` | `risk_reward` (`1:2` ou `1:3`), `stop_distance_points` (> 0, pontos de mercado: distância da entrada até o SL que o EA aplicará), `round_trip_cost_per_contract` (≥ 0) e `contracts` (> 0). `entry_strictness` é opcional, inteiro de 0 a 100. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50). Números monetários usam a moeda da conta. |
 
 Limites temporais e de candles, semântica de todos os campos e detalhes de validação estão no contrato normativo. O body não deve conter segredos ou credenciais. Para Hoppscotch/Postman, gere um snapshot novo antes de cada envio; não reutilize uma cotação antiga. O comando e as instruções estão em [`backend/HOPSCOTCH.md`](backend/HOPSCOTCH.md) e `backend/README.md`. Use a rota real `POST /v1/analyze`; o EA e a ferramenta de teste compartilham o mesmo contrato.
 
@@ -94,12 +94,12 @@ HTTP 200 contém sempre `schema_version`, `message_type: "analysis_response"`, `
 
 | `status` | Campos condicionais |
 | --- | --- |
-| `actionable` | `decision` tem `direction` (`BUY`/`SELL`), `entry_type` (sempre `MARKET`), `reference_price`, `stop_loss`, `take_profit`, `risk_reward` (`1:2`/`1:3`), `scenario`, `confidence` (`low`/`medium`/`high`), `estimated_loss` e `net_expected_reward`. `reason_code` e `reason` são `null`. |
+| `actionable` | `decision` tem `direction` (`BUY`/`SELL`), `entry_type` (sempre `MARKET`), `reference_price` (preço da análise, informativo), `risk_reward` (`1:2`/`1:3`), `scenario`, `confidence` (`low`/`medium`/`high`), `estimated_loss` e `net_expected_reward`. Não contém `stop_loss`/`take_profit`: o EA deriva os níveis da cotação viva no envio. `reason_code` e `reason` são `null`. |
 | `no_signal` | `decision` é `null`; `reason_code` é código snake_case estável e `reason` é texto não vazio. |
 
 `sources` é array de evidências usadas/calculadas. Todo bloco tem `type`, `status`, `source`, `observed_at`, `valid_until` e `summary`, e pode incluir `data`. O fluxo online produz evidência `technical`; seus dados estão em `contracts/backend-v1.md`. O backend não executa ordens.
 
-Os códigos `no_signal` implementados/documentados são: `insufficient_market_data`, `stale_market_snapshot`, `decision_agent_disabled`, `model_no_signal`, `invalid_direction`, `symbol_properties_unavailable`, `invalid_prices`, `entry_price_mismatch`, `invalid_price_order`, `off_tick`, `stop_level_violation`, `risk_limit_unconfigured`, `max_stop_exceeded`, `risk_reward_mismatch` e `net_return_non_positive`. A lista completa e as condições estão no contrato; ao adicionar/remover código, atualize código, contrato, README e exemplos correspondentes.
+Os códigos `no_signal` implementados/documentados são: `insufficient_market_data`, `stale_market_snapshot`, `decision_agent_disabled`, `model_no_signal`, `invalid_direction`, `symbol_properties_unavailable`, `invalid_prices`, `off_tick`, `stop_level_violation`, `risk_limit_unconfigured` e `net_return_non_positive`. A lista completa e as condições estão no contrato; ao adicionar/remover código, atualize código, contrato, README e exemplos correspondentes.
 
 Erros de aplicação usam `{schema_version, message_type: "error", request_id, error: {code, message, retryable}}`: HTTP 400 `unsupported_schema_version`; HTTP 422 `invalid_request`; HTTP 503 pode incluir `provider_key_missing`, `model_not_configured`, `credential_storage_unavailable`, `provider_timeout`, `provider_unavailable`, `model_parameters_unsupported`, `invalid_model_output` ou `storage_unavailable`. JSON sintaticamente malformado ou body vazio pode ser rejeitado pelo FastAPI antes da rota em HTTP 422 com formato FastAPI (`detail`), sem o envelope da aplicação. Não prometa envelope próprio nesse caso.
 
@@ -107,7 +107,7 @@ Erros de aplicação usam `{schema_version, message_type: "error", request_id, e
 
 1. O backend valida o contrato, calcula indicadores técnicos determinísticos e monta evidências do snapshot.
 2. O agente de **interpretação técnica** (`technical_interpretation`), quando habilitado, interpreta os indicadores e contexto; é um subagente, separado do cálculo determinístico.
-3. O agente **DECISION** é o agente principal: recebe as evidências e a saída técnica disponível, decide `BUY`, `SELL` ou `NO_SIGNAL` e propõe entrada e stop. O backend deriva o alvo pelo RR selecionado e valida a proposta com regras determinísticas de preço, tick, stop, RR, perda, custo e retorno líquido. Só depois disso responde `actionable`.
+3. O agente **DECISION** é o agente principal: recebe as evidências e a saída técnica disponível e decide `BUY`, `SELL` ou `NO_SIGNAL`. O backend deriva o plano de execução (stop pela distância configurada, alvo pelo RR) na cotação de referência e o valida com regras determinísticas de tick, distância mínima do broker, perda, custo e retorno líquido. Só depois disso responde `actionable`; entrada, stop e alvo efetivos são derivados pelo EA da cotação viva no momento do envio.
 
 Flags online: `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`. DECISION desativado impede a interpretação e gera `decision_agent_disabled`. NEWS é sempre inativo na API, mesmo com `AGENT_NEWS_ANALYSIS_ENABLED` legado: não há RSS, pesquisa web nem consulta a cache macro. O comando macro legado permanece separado. Para defaults, modelos e configurações adicionais, consulte `.env.example` e `backend/README.md`.
 
@@ -122,7 +122,7 @@ A boleta é o EA em `MQL5/Experts/AssistedTradingEA/`. O backend apenas analisa;
 - As únicas direções operacionais são compra (`BUY`) e venda (`SELL`), decididas pelo agente DECISION. Sem decisão acionável, não há ordem.
 - A entrada é sempre **a mercado**. A resposta traz `entry_type: "MARKET"`; o EA usa `TRADE_ACTION_DEAL` com `ORDER_TYPE_BUY` ou `ORDER_TYPE_SELL`, tomando a cotação executável atual e anexando SL/TP.
 - Não implementar nem documentar `BUY_LIMIT`, `SELL_LIMIT`, `BUY_STOP`, `SELL_STOP` ou `STOP_LIMIT`: não fazem parte do escopo atual. Não converter recomendação a mercado em ordem pendente.
-- O backend devolve preço de referência, stop e alvo. O EA verifica validade, símbolo, volume, cotação/tick, exposição, limites de risco, custo e regras do broker antes do envio; não envia a decisão de volta ao backend para executá-la.
+- O backend devolve apenas a direção e o contexto. O EA deriva entrada, stop e alvo da cotação viva no momento do envio (entrada = ask/bid, SL = entrada ∓ distância de stop, TP = entrada ± RR × distância) e verifica validade, símbolo, volume, cotação/tick, exposição, limites de risco, custo e regras do broker antes do envio; não envia a decisão de volta ao backend para executá-la.
 
 ### Controles editáveis na boleta
 
@@ -131,7 +131,7 @@ Os campos editáveis no painel em tempo de execução são:
 | Campo da boleta | Regra/efeito |
 | --- | --- |
 | Relação risco-retorno | `1:2` ou `1:3`; enviada em `preferences.risk_reward`. |
-| Stop máximo | Maior distância permitida em pontos MT5 (`SYMBOL_POINT`, não tick). Deve ser positivo. |
+| Stop Loss | Distância da entrada até o SL em pontos de mercado (1 ponto = 1,0 unidade de preço); enviada em `preferences.stop_distance_points`. O TP é derivado dela pelo RR. Deve ser positivo. |
 | Custo por contrato | Custo total de entrada e saída por contrato na moeda da conta; pode ser zero. |
 | Limite de perda diária | Valor positivo em pontos-contrato. Ao atingir, bloqueia novas operações e desliga automação, preservando posições e proteções. |
 | Contratos/volume | Deve respeitar mínimo, máximo e passo do símbolo negociável. |
@@ -144,13 +144,13 @@ Entradas disponíveis nas propriedades do EA antes da inicialização:
 | `InpLogicalInstrument` | `WIN` ou `WDO`. | `WDO` |
 | `InpBrokerSymbol` | Símbolo exato do broker; vazio usa `_Symbol`. | `""` |
 | `InpBackendUrl` | URL completa do backend, terminando em `/v1/analyze`. | `http://127.0.0.1:9000/v1/analyze` |
-| `InpPollingIntervalMinutes` | 1–5 minutos; também editável no painel. | `1` |
+| `InpPollingIntervalMinutes` | 1–5 minutos; também editável no painel. | `2` |
 | `InpSnapshotWindowHours` | 24–168 horas inteiras para candles M5. | `24` |
-| `InpHttpTimeoutMs` | 250–30000 ms. | `3000` |
+| `InpHttpTimeoutMs` | 250–30000 ms. | `30000` |
 | `InpRiskRewardPreference` | `1:2` ou `1:3`; também editável no painel. | `1:2` |
-| `InpMaxStopPoints` | Stop máximo positivo em pontos MT5; também editável no painel. | `0.0` |
-| `InpRoundTripCostPerContract` | Custo total entrada + saída por contrato, moeda da conta; também editável. | `0.0` |
-| `InpDailyLossLimit` | Limite diário positivo em pontos-contrato; também editável. | `0.0` |
+| `InpStopDistancePoints` | Distância do stop loss em pontos de mercado; também editável no painel. | `10.0` |
+| `InpRoundTripCostPerContract` | Custo total entrada + saída por contrato, moeda da conta; também editável. | `6.0` |
+| `InpDailyLossLimit` | Limite diário positivo em pontos-contrato; também editável. | `15.0` |
 | `InpInitialContracts` | Volume inicial dentro do mínimo/máximo/passo do símbolo; também editável. | `1.0` |
 | `InpMagicNumber` | Identificador das operações gerenciadas por esta instância. | `72511025` |
 | `InpDeviationPoints` | Desvio de preço não negativo, em pontos MT5. | `10` |

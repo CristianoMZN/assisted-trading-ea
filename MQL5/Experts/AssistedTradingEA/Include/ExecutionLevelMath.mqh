@@ -1,0 +1,42 @@
+#ifndef ASSISTED_TRADING_EXECUTION_LEVEL_MATH_MQH
+#define ASSISTED_TRADING_EXECUTION_LEVEL_MATH_MQH
+
+// Pure arithmetic shared by the EA and the isolated native tests.
+// stop_distance_points and prices are in market points (1 point = 1.0 price
+// unit); tick_size is the symbol's tradable increment. The configured stop
+// distance is floored to whole ticks so the configured risk is never exceeded.
+
+double ExecutionStopTicks(const double stop_distance_points, const double tick_size)
+  {
+   if(tick_size <= 0 || !MathIsValidNumber(stop_distance_points) || stop_distance_points <= 0)
+      return 0.0;
+   double ticks = MathFloor(stop_distance_points / tick_size + 0.000000001);
+   return (ticks < 1.0 ? 1.0 : ticks);
+  }
+
+double ExecutionEffectiveStopDistance(const double stop_distance_points, const double tick_size)
+  {
+   return ExecutionStopTicks(stop_distance_points, tick_size) * tick_size;
+  }
+
+// Derives SL/TP from the live entry price: SL at the effective stop distance,
+// TP at rr_multiple times that distance. Both land on the tick grid because the
+// entry is quoted on ticks and the distance is a whole number of ticks.
+void ExecutionLevels(const bool buy, const double entry, const double stop_distance_points,
+                     const double tick_size, const int rr_multiple,
+                     double &sl, double &tp, double &effective_distance)
+  {
+   effective_distance = ExecutionEffectiveStopDistance(stop_distance_points, tick_size);
+   if(buy)
+     {
+      sl = entry - effective_distance;
+      tp = entry + effective_distance * rr_multiple;
+     }
+   else
+     {
+      sl = entry + effective_distance;
+      tp = entry - effective_distance * rr_multiple;
+     }
+  }
+
+#endif

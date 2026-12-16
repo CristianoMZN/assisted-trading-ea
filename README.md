@@ -2,14 +2,14 @@
 
 > **Migração em andamento:** os fontes do frontend estão incompletos e não foram validados no MT5. Não implante nem opere esta revisão parcial.
 
-Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão OpenRouter e valida deterministicamente a decisão antes de retornar uma entrada, stop loss e take profit. A análise online não coleta notícias nem consulta contexto macro.
+Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão OpenRouter e valida deterministicamente o plano de risco configurado antes de retornar a direção; entrada, stop loss e take profit são derivados pelo EA no momento da execução, a partir da cotação viva, do stop configurado e do RR. A análise online não coleta notícias nem consulta contexto macro.
 
 ## Objetivo do MVP
 
 - Capturar candles M5 do símbolo configurado, com janela padrão de 24 horas ajustável pelo operador, além dos dados de ticks e volume disponíveis no terminal.
 - Enviar os dados ao endpoint Python configurado pelo operador, sem chaves de provedores no terminal.
 - Apresentar separadamente a resposta do backend, incluindo direção (compra, venda ou sem sinal), cenário, horário, confiança e evidências/fontes retornadas.
-- Receber do backend a entrada a mercado, stop loss, take profit e relação risco-retorno geométrica de 1:2 ou 1:3. O EA envia a preferência selecionada; a quantidade de contratos fica ajustável pelo cliente e deve respeitar os limites do símbolo.
+- Receber do backend a direção (compra ou venda); entrada, stop loss e take profit são derivados pelo EA da cotação viva, do stop loss configurado e da relação risco-retorno geométrica de 1:2 ou 1:3. O EA envia a preferência e a distância de stop; a quantidade de contratos fica ajustável pelo cliente e deve respeitar os limites do símbolo.
 - Executar automaticamente uma ordem real quando a automação estiver ligada e o backend retornar decisão válida; não pedir confirmação por operação. A primeira instalação exige conferência manual do histórico; o código prevê inicialização automática após as travas.
 - Deixar a quantidade de contratos configurável pelo cliente antes de ligar a automação.
 - Registrar snapshot associado, resposta, decisão automática e resultado efetivo da execução sem credenciais.
@@ -26,14 +26,14 @@ MetaTrader 5 (EA/painel)
                               └─ OpenRouter com chave BYOK local
 ```
 
-O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indicadores do perfil atual: EMA9/20/50, RSI14, ATR14 e Daily VWAP. Esse é o perfil adotado como referência para testes do gráfico; a disponibilidade dos valores depende do histórico, do terminal e do broker. Nesta versão, o conjunto de indicadores recebido pela API é fixo; incluir outros indicadores exigirá ampliar o contrato e a coleta no EA. O backend também calcula SMA5/SMA20/RSI14/ATR14 quando há candles suficientes e registra evidências e versões. Os agentes interpretam os indicadores disponíveis pelas definições e valores recebidos, sem exigir que todos estejam presentes nem usar um indicador isolado como veto automático. O decisor propõe candidatos sujeitos à validação determinística de risco do backend. Se dados essenciais, provedor, armazenamento ou evidência não estiverem disponíveis, pode retornar sem sinal. O EA envia snapshots enquanto a automação estiver ligada e não houver posição aberta no símbolo. A disponibilidade de negócios/ticks e volume agressor depende do broker; campos indisponíveis são identificados como ausentes, nunca inventados.
+O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indicadores do perfil atual: EMA9/20/50, RSI14, ATR14 e Daily VWAP. Esse é o perfil adotado como referência para testes do gráfico; a disponibilidade dos valores depende do histórico, do terminal e do broker. Nesta versão, o conjunto de indicadores recebido pela API é fixo; incluir outros indicadores exigirá ampliar o contrato e a coleta no EA. O backend também calcula SMA5/SMA20/RSI14/ATR14 quando há candles suficientes e registra evidências e versões. Os agentes interpretam os indicadores disponíveis pelas definições e valores recebidos, sem exigir que todos estejam presentes nem usar um indicador isolado como veto automático. O decisor propõe a direção, sujeita à validação determinística do plano derivado no backend. Se dados essenciais, provedor, armazenamento ou evidência não estiverem disponíveis, pode retornar sem sinal. O EA envia snapshots enquanto a automação estiver ligada e não houver posição aberta no símbolo. A disponibilidade de negócios/ticks e volume agressor depende do broker; campos indisponíveis são identificados como ausentes, nunca inventados.
 
 ## Limites e salvaguardas do MVP
 
 - A automação pode iniciar automaticamente após confirmação inicial do histórico e validação das travas; cada decisão válida é executada sem confirmação por operação. Isso pode enviar ordens reais.
 - Não há martingale, aumento automático de posição ou nova consulta enquanto existir posição aberta no símbolo.
 - Bloquear envio se a resposta do backend estiver vencida, inválida ou incompatível, ou se preço, volume, stop ou alvo violarem as propriedades do símbolo.
-- Exigir RR geométrico 1:2 ou 1:3, stop máximo, custo de ida e volta por contrato e limite diário local em pontos-contrato. Não há limite financeiro por operação. O backend calcula perda estimada e verifica retorno líquido, distância mínima do broker e stop máximo. A estimativa não inclui slippage.
+- Exigir RR geométrico 1:2 ou 1:3, distância de stop, custo de ida e volta por contrato e limite diário local em pontos-contrato. Não há limite financeiro por operação. O backend deriva o plano com a distância configurada e verifica retorno líquido, distância mínima do broker e tick; o EA deriva os níveis da cotação viva no envio. A estimativa não inclui slippage.
 - Ao atingir o limite diário negativo, o EA suspende automação e bloqueia novas operações, preservando posições e proteções. A reativação manual estabelece novo marco; a virada do dia não liga automação bloqueada.
 - No Strategy Tester, o EA tem um caminho isolado para exportar um snapshot histórico em JSON; ele não consulta o backend nem envia ordens. Essa saída usa dados simulados e não substitui a captura ao vivo.
 - A quantidade é ajustável pelo cliente dentro do mínimo, máximo e passo de volume do símbolo.
@@ -46,10 +46,10 @@ O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indi
 
 - Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
-- A API v1.4 recebe indicadores capturados pelo MT5 junto ao snapshot e retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
+- A API v1.5 recebe indicadores capturados pelo MT5 junto ao snapshot e retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
 - O backend escuta em `127.0.0.1:9000` por padrão. O timeout HTTP padrão e máximo são 30.000 ms; polling padrão de 2 minutos (intervalo editável de 1 a 5 minutos).
-- Boleta: direção, quantidade ajustável, entrada a mercado, stop loss e take profit retornados pelo backend.
-- Limites: propriedades de volume/preço e tick do broker, stop máximo de 5 pontos de mercado (1 ponto = 1,0 unidade de preço), custo padrão de 6 por contrato, 1 contrato inicial e perda diária padrão de 15 pontos-contrato. Não existe limite financeiro por operação.
+- Boleta: direção retornada pelo backend, quantidade ajustável, entrada a mercado e stop loss/take profit derivados do stop configurado e do RR no momento da execução.
+- Limites: propriedades de volume/preço e tick do broker, stop de 10 pontos de mercado (1 ponto = 1,0 unidade de preço), custo padrão de 6 por contrato, 1 contrato inicial e perda diária padrão de 15 pontos-contrato. Não existe limite financeiro por operação.
 
 ## Iniciar o backend local
 

@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.4",
+  "schema_version": "1.5",
   "message_type": "market_snapshot",
   "request_id": "123e4567-e89b-42d3-a456-426614174000",
   "sent_at": "2026-11-25T14:05:00Z",
@@ -75,14 +75,19 @@
     ]
   },
   "unavailable_fields": [
-    "real_volume", "buy_volume", "sell_volume",
-    "terminal_indicators.ema_9", "terminal_indicators.ema_20",
-    "terminal_indicators.ema_50", "terminal_indicators.rsi_14",
-    "terminal_indicators.atr_14", "terminal_indicators.daily_vwap"
+    "real_volume",
+    "buy_volume",
+    "sell_volume",
+    "terminal_indicators.ema_9",
+    "terminal_indicators.ema_20",
+    "terminal_indicators.ema_50",
+    "terminal_indicators.rsi_14",
+    "terminal_indicators.atr_14",
+    "terminal_indicators.daily_vwap"
   ],
   "preferences": {
     "risk_reward": "1:2",
-    "max_stop_points": 100.0,
+    "stop_distance_points": 10.0,
     "round_trip_cost_per_contract": 1.5,
     "contracts": 1.0,
     "entry_strictness": 50

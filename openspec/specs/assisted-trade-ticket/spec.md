@@ -7,22 +7,22 @@ Permite ao cliente configurar quantidade e risco e, após ativação manual da a
 ## Requirements
 
 ### Requirement: Boleta apresenta a decisão do backend
-O EA SHALL receber e apresentar ação (compra, venda ou sem sinal), execução a mercado, stop loss, take profit e relação risco-retorno. O cliente SHALL poder configurar quantidade e relação risco-retorno 1:2 ou 1:3. O backend decide se há operação, direção e preços respeitando essas preferências.
+O EA SHALL receber e apresentar ação (compra, venda ou sem sinal) e execução a mercado. O cliente SHALL poder configurar quantidade, relação risco-retorno 1:2 ou 1:3 e a distância do stop loss em pontos de mercado. O backend decide se há operação e a direção; entrada, stop loss e take profit são derivados pelo EA no momento do envio a partir da cotação viva, da distância de stop e do RR configurados.
 
 #### Scenario: Backend retorna decisão válida com automação desligada
 - **WHEN** existe uma resposta atual e válida do backend com compra ou venda e a automação está desligada
-- **THEN** o EA exibe símbolo, entrada a mercado, quantidade, stop loss, take profit e relação risco-retorno sem enviar ordem
+- **THEN** o EA exibe símbolo, entrada a mercado, quantidade, stop loss e take profit derivados do stop e do RR configurados, e a relação risco-retorno, sem enviar ordem
 
 #### Scenario: Sem decisão válida
 - **WHEN** não há resposta válida e atual para o símbolo configurado
 - **THEN** o EA informa sem sinal e não prepara uma ordem acionável
 
-#### Scenario: Backend retorna relação não aceita
-- **WHEN** a resposta não corresponde à relação risco-retorno configurada ou seus preços não correspondem à relação declarada dentro da precisão do símbolo
+#### Scenario: Backend retorna direção inválida
+- **WHEN** a resposta não corresponde à direção esperada ou seus campos essenciais são inválidos
 - **THEN** o EA rejeita a boleta e bloqueia o envio
 
 ### Requirement: Boleta respeita limites do símbolo e risco configurado
-Antes de qualquer envio automático, o EA SHALL validar quantidade contra volume mínimo, máximo e passo do símbolo, preços contra tick size e stops level, e perda estimada contra o limite máximo por operação, o máximo de stop em pontos e o custo configurados pelo cliente.
+Antes de qualquer envio automático, o EA SHALL derivar entrada, stop loss e take profit da cotação viva e da distância de stop configurada, e validar quantidade contra volume mínimo, máximo e passo do símbolo, preços contra tick size e stops level, distância de stop em pontos de mercado e retorno líquido após o custo configurado. Um ponto de mercado SHALL equivaler a 1,0 unidade de preço; distâncias configuradas e executadas SHALL respeitar incrementos negociáveis do símbolo. Não SHALL exigir limite financeiro por operação.
 
 #### Scenario: Quantidade fora dos limites do símbolo
 - **WHEN** a quantidade é inferior, superior ou incompatível com o passo permitido pelo broker
@@ -33,7 +33,7 @@ Antes de qualquer envio automático, o EA SHALL validar quantidade contra volume
 - **THEN** o EA bloqueia o envio e mostra quais valores precisam ser corrigidos
 
 #### Scenario: Limite de risco excedido ou não configurado
-- **WHEN** a perda estimada excede o limite do cliente, o stop excede o máximo configurado ou o limite máximo por operação não está definido
+- **WHEN** a distância de stop configurada não é positiva ou a distância derivada não cabe no instrumento
 - **THEN** o EA bloqueia o envio e identifica a configuração ou valor incompatível
 
 #### Scenario: Custo inviabiliza o retorno líquido
@@ -41,35 +41,55 @@ Antes de qualquer envio automático, o EA SHALL validar quantidade contra volume
 - **THEN** o EA bloqueia o envio e informa que os custos inviabilizam o retorno esperado
 
 ### Requirement: Automação exige ativação explícita e começa desligada
-O EA SHALL iniciar com automação desligada. Depois de ativada manualmente pelo cliente, SHALL executar uma ordem a mercado para cada decisão válida do backend, sem confirmação individual, desde que todas as validações de dados, símbolo e risco sejam atendidas. O cliente SHALL poder desligar a automação no painel a qualquer momento.
+O EA SHALL iniciar a automação conforme variável configurável no código-fonte, ligada por padrão, e SHALL executar decisões válidas sem confirmação individual somente após validações de dados, símbolo e risco. O cliente SHALL poder desligá-la no painel.
 
 #### Scenario: Cliente ativa a automação
-- **WHEN** o cliente liga a automação e endpoint, símbolo, quantidade e limite de perda estão válidos
-- **THEN** o EA indica que a automação está ativa e inicia polling no intervalo configurado
+- **WHEN** o cliente liga a automação e endpoint, símbolo, quantidade e configurações obrigatórias estão válidos
+- **THEN** o EA indica automação ativa e inicia polling
+
+#### Scenario: Inicialização automática habilitada
+- **WHEN** a variável está ligada e a inicialização e validações necessárias são bem-sucedidas
+- **THEN** o EA inicia a consulta ao backend sem aguardar ativação manual
+
+#### Scenario: Primeira instalação
+- **WHEN** não existe estado diário anterior porque é a primeira instalação
+- **THEN** o EA mantém automação e execução bloqueadas até o operador conferir o histórico no terminal e confirmar explicitamente essa conferência
+
+#### Scenario: Histórico inicial confirmado
+- **WHEN** o operador confirma a conferência e a apuração, persistência e demais travas são validadas
+- **THEN** o EA cria o estado inicial e permite ativar a automação conforme a configuração
 
 #### Scenario: Automação está desligada
-- **WHEN** a automação não foi ativada manualmente
-- **THEN** o EA não envia ordens, mesmo que exista uma recomendação válida
+- **WHEN** a automação está desligada
+- **THEN** o EA não envia ordens automaticamente, mesmo que exista recomendação válida
 
 #### Scenario: Existe posição aberta no símbolo
-- **WHEN** há posição aberta no símbolo configurado, independentemente de origem
-- **THEN** o EA suspende polling e não envia nova ordem até a posição ser encerrada
+- **WHEN** há posição ou ordem ativa no símbolo configurado, independentemente de origem
+- **THEN** o EA suspende polling e não envia nova ordem até cessar a exposição
 
 #### Scenario: Posição encerra com automação ativa
-- **WHEN** não há mais posição aberta no símbolo e a automação continua ativa
-- **THEN** o EA retoma o polling no próximo intervalo configurado
+- **WHEN** não há mais posição ou ordem ativa, o fechamento foi identificado e apurado com segurança e a automação continua ativa
+- **THEN** o EA retoma o polling no próximo intervalo configurado, desde que não haja outra trava ativa
+
+#### Scenario: Execução parcial confirmada
+- **WHEN** uma ordem da interface é parcialmente executada e a posição e suas proteções são confirmadas
+- **THEN** o EA acompanha o volume efetivamente aberto, não tenta completar o volume automaticamente e mantém o polling pausado enquanto houver exposição
+
+#### Scenario: Execução ou intervenção incerta
+- **WHEN** a execução é ambígua, SL/TP não são confirmados ou uma intervenção externa não pode ser apurada com segurança
+- **THEN** o EA bloqueia novas operações e solicita conferência, sem fechar a posição nem remover suas proteções
 
 #### Scenario: Cliente desliga a automação
 - **WHEN** o cliente desliga a automação pelo painel
-- **THEN** o EA cancela polling futuro e não envia novas ordens, preservando stops/targets de posições já abertas
+- **THEN** o EA cancela polling futuro e não envia novas ordens automáticas, preservando stops e alvos existentes
 
 #### Scenario: Conta do terminal não permite a operação
-- **WHEN** negociação algorítmica ou negociação para o símbolo/conta está desabilitada
+- **WHEN** negociação algorítmica ou negociação para o símbolo ou conta está desabilitada
 - **THEN** o EA não tenta enviar a ordem e informa a condição impeditiva
 
 #### Scenario: Servidor rejeita ou não conclui a ordem
 - **WHEN** `OrderSend` falha, o servidor rejeita a solicitação ou a transação não é concluída
-- **THEN** o EA apresenta o retcode/estado real, não registra a ordem como executada e não repete uma solicitação de resultado ambíguo automaticamente
+- **THEN** o EA apresenta o resultado real e não repete automaticamente uma solicitação ambígua
 
 ### Requirement: Registro contém decisão automática e resultado real
 O sistema SHALL registrar snapshot enviado, resposta recebida, parâmetros usados, decisão automática e resultado efetivo da ordem, sem credenciais.
@@ -91,19 +111,39 @@ O sistema SHALL registrar snapshot enviado, resposta recebida, parâmetros usado
 - **THEN** o EA informa a falha e não a apresenta como registro concluído
 
 ### Requirement: Limite diário protege as operações deste EA
-O EA SHALL apurar o resultado líquido diário das operações identificadas como suas em moeda da conta, incluindo resultado realizado e P&L aberto, e SHALL comparar esse valor com o limite diário configurado.
+O EA SHALL apurar localmente o resultado líquido em pontos-contrato de mercado de operações fechadas gerenciadas no símbolo e dia do servidor e comparar com o limite diário positivo configurado. Um ponto SHALL equivaler a 1,0 unidade de preço; frações SHALL seguir incrementos negociáveis do símbolo (0,5 ponto para o instrumento configurado). Para cada fechamento identificável, SHALL usar o preço médio ponderado pelo volume efetivamente executado da ordem de entrada e multiplicar a diferença direcional em pontos pelo volume fechado. Saídas parciais preservam a média da posição restante. O EA não SHALL reconciliar automaticamente aumentos externos ou reversões; se o resultado não puder ser apurado com segurança, SHALL bloquear novas operações. Ganhos compensam perdas; posições abertas e custos monetários não integram este cálculo.
+
+#### Scenario: Fechamento parcial após execução em parcelas
+- **WHEN** uma compra é executada em parcelas de um contrato a 100 e um contrato a 110 e depois fecha um contrato a 105, com ponto de mercado igual a 1
+- **THEN** o resultado realizado é zero pontos-contrato e o contrato restante mantém preço médio 105
+
+#### Scenario: Fechamento de meio ponto
+- **WHEN** um contrato fecha com diferença direcional de 0,5 ponto de mercado
+- **THEN** o resultado realizado é 0,5 ponto-contrato
+
+#### Scenario: Fechamento identificável
+- **WHEN** uma posição gerenciada fecha por stop, alvo ou ação manual e seu resultado pode ser apurado com segurança
+- **THEN** o EA registra o resultado realizado e avalia o limite diário antes de retomar o polling
 
 #### Scenario: Limite diário atingido
-- **WHEN** o resultado líquido diário realizado e aberto alcança ou ultrapassa a perda máxima permitida
-- **THEN** o EA fecha posições abertas gerenciadas por este EA, interrompe consultas e novas ordens até o próximo dia de operação e informa o bloqueio
+- **WHEN** o resultado acumulado alcança ou ultrapassa a perda diária em pontos-contrato
+- **THEN** o EA desliga a automação e informa o motivo sem fechar posições existentes
 
 #### Scenario: Operações de outros sistemas
-- **WHEN** a conta possui posições ou resultados que não pertencem a este EA
-- **THEN** eles não alteram o cálculo do limite diário nem são fechados pelo bloqueio deste EA
+- **WHEN** existem operações que não pertencem a este EA ou símbolo
+- **THEN** elas não alteram o cálculo nem são fechadas por essa trava
 
 #### Scenario: Início de novo dia de operação
-- **WHEN** começa o próximo dia de operação segundo a referência temporal definida para a conta
-- **THEN** o limite é recalculado para o novo dia e o cliente pode reativar a automação
+- **WHEN** começa um novo dia do servidor
+- **THEN** a apuração recomeça em zero e a automação não é religada automaticamente pela virada do dia
+
+#### Scenario: Reativação manual após bloqueio
+- **WHEN** o usuário reativa a automação após a trava e as demais validações são atendidas
+- **THEN** a boleta passa a contar a partir do resultado acumulado no momento da reativação, sem disparar novamente pelo mesmo prejuízo
+
+#### Scenario: Histórico necessário indisponível
+- **WHEN** o EA não consegue apurar o resultado das operações fechadas necessárias
+- **THEN** mantém a automação desligada e informa a indisponibilidade
 
 ### Requirement: Cliente aplica manualmente uma recomendação vigente
 Com a automação desligada, o EA SHALL permitir que o cliente aplique explicitamente uma recomendação acionável, válida e correspondente ao símbolo atual, usando a quantidade e os limites de risco configurados no terminal.

@@ -22,7 +22,7 @@ O EA SHALL apresentar símbolo negociável, timeframe M5, duração configurada 
 
 #### Scenario: Análise disponível
 - **WHEN** uma resposta válida é recebida para o símbolo configurado
-- **THEN** o painel apresenta a decisão e os preços de entrada a mercado, stop loss e take profit com os campos de evidência e horário retornados, em uma área de recomendação claramente identificada
+- **THEN** o painel apresenta a decisão e o plano executável (entrada pela cotação atual, stop loss e take profit derivados do stop e do RR configurados) com os campos de evidência e horário retornados, em uma área de recomendação claramente identificada
 
 #### Scenario: Nenhuma análise válida
 - **WHEN** ainda não existe análise válida para a configuração atual
@@ -55,26 +55,71 @@ O EA SHALL comunicar indisponibilidade de dados, serviço, resposta vencida e bl
 - **THEN** painel informa os dados ausentes e não envia uma captura declarada como completa
 
 ### Requirement: Automação e polling são controláveis pelo cliente
-O painel SHALL iniciar com automação desligada, permitir ativá-la/desativá-la manualmente e expor intervalo de polling de 1 a 5 minutos. O estado de posição aberta e a pausa de polling SHALL ficar visíveis.
+O painel SHALL refletir o estado inicial configurado no código-fonte, ligado por padrão, permitir ativar e desativar a automação e expor intervalo de polling de 1 a 5 minutos. O estado de exposição e pausa SHALL ficar visível.
 
 #### Scenario: Automação ativada
-- **WHEN** o cliente liga a automação com configurações válidas
+- **WHEN** a automação é iniciada com configurações válidas
 - **THEN** o painel identifica automação ativa e mostra o intervalo selecionado
 
 #### Scenario: Posição aberta
-- **WHEN** existe posição no símbolo configurado
-- **THEN** o painel informa que o polling está pausado até a posição encerrar
+- **WHEN** existe posição ou ordem ativa no símbolo configurado
+- **THEN** o painel informa que o polling está pausado até cessar a exposição
 
 ### Requirement: Painel configura preferências de risco e custo
-O painel SHALL permitir configurar relação risco-retorno 1:2 ou 1:3, máximo de stop em pontos, perda máxima por operação em moeda da conta, custo estimado de ida e volta por contrato e perda máxima diária em moeda da conta.
+O painel SHALL permitir configurar relação risco-retorno 1:2 ou 1:3, distância do stop loss em pontos, custo estimado de ida e volta por contrato, contratos e limite de perda diária local em pontos. Não SHALL exigir limites financeiros diários ou por operação.
 
 #### Scenario: Preferências válidas
-- **WHEN** o operador define valores válidos para os limites e custos
-- **THEN** o painel apresenta as configurações e o EA as envia ao backend na solicitação de análise
+- **WHEN** o operador define valores válidos para os parâmetros
+- **THEN** o painel apresenta as configurações e o EA envia apenas as preferências de análise ao backend
 
 #### Scenario: Preferência ausente ou inválida
 - **WHEN** um valor obrigatório está ausente, fora do intervalo permitido ou não representa configuração válida
 - **THEN** o painel identifica o campo e impede a ativação da automação
+
+### Requirement: Boleta inicia com os valores operacionais definidos
+Na ausência de edição pelo operador, o EA SHALL iniciar com timeout HTTP de 30.000 ms, stop loss de 10 pontos de mercado, custo de ida e volta de 6 por contrato, limite diário de 15 pontos-contrato, 1 contrato e polling de 2 minutos.
+
+#### Scenario: Configuração padrão carregada
+- **WHEN** o EA inicia sem alterações dos campos pelo operador
+- **THEN** o painel apresenta timeout 30 s, stop 10 pontos, custo 6, limite diário 15 pontos-contrato, 1 contrato e polling 2 min
+
+#### Scenario: Operador altera configuração
+- **WHEN** o operador define valores válidos nas propriedades ou no painel
+- **THEN** os valores efetivos substituem os padrões e são usados na captura, validação de risco e polling correspondentes
+
+### Requirement: Consulta HTTP distingue resposta e falha de transporte
+O EA SHALL aguardar até o timeout configurado pela resposta, SHALL manter um único pedido de análise em andamento e SHALL distinguir status HTTP de falhas reportadas pela plataforma. O registro de erro SHALL incluir `request_id` e evidência diagnóstica disponível sem credenciais.
+
+#### Scenario: Análise demora mas termina dentro do timeout
+- **WHEN** o backend conclui a análise antes do limite de 30 segundos
+- **THEN** a boleta aguarda e apresenta a resposta correlacionada, inclusive `no_signal` HTTP 200
+
+#### Scenario: Timeout ou falha de transporte
+- **WHEN** a resposta não chega antes do timeout ou o transporte falha
+- **THEN** a boleta mostra falha de comunicação, registra o `request_id` e dados diagnósticos disponíveis, sem classificar erro da plataforma como status HTTP
+
+#### Scenario: Consulta já está em andamento
+- **WHEN** o operador tenta iniciar outra análise antes de terminar a consulta atual
+- **THEN** o painel desabilita ou rejeita a ação e não envia uma segunda requisição
+
+#### Scenario: Backend termina após timeout do cliente
+- **WHEN** o cliente deixa de aguardar e o backend continua a análise
+- **THEN** o EA não repete automaticamente a requisição e mantém identificadores que permitam correlacionar o resultado tardio
+
+### Requirement: Ações do painel explicam seus efeitos
+O painel SHALL agrupar suas ações na seção AÇÕES, usar rótulos legíveis sem corte e oferecer explicação acessível para a confirmação inicial do histórico. Abrir ou fechar a ajuda SHALL não executar ações operacionais.
+
+#### Scenario: Confirmação inicial do histórico
+- **WHEN** a confirmação é mostrada ao operador
+- **THEN** o botão tem rótulo de uma palavra “CONFIRMAR” na área AÇÕES e uma ajuda explica o marco diário e que a automação pode ser liberada após as travas
+
+#### Scenario: Abrir ou fechar a ajuda
+- **WHEN** o operador abre ou fecha o popover explicativo
+- **THEN** apenas o conteúdo de ajuda muda, sem confirmar histórico, consultar backend, habilitar automação ou enviar ordem
+
+#### Scenario: Confirmação aceita ou bloqueada
+- **WHEN** o operador confirma o histórico
+- **THEN** o painel informa sucesso ou apresenta o motivo explícito de bloqueio, sem deixar o clique parecer inerte
 
 ### Requirement: Painel apresenta motivo de não operar
 Quando o backend retorna `no_signal`, o painel SHALL apresentar o código e a explicação operacional retornados sem tratar a resposta como boleta executável.
@@ -84,14 +129,14 @@ Quando o backend retorna `no_signal`, o painel SHALL apresentar o código e a ex
 - **THEN** o painel exibe esse motivo e não prepara uma ordem
 
 ### Requirement: Painel apresenta bloqueio de perda diária
-O painel SHALL mostrar o resultado diário calculado, o limite configurado e o estado bloqueado quando a perda diária é atingida.
+O painel SHALL mostrar o resultado realizado diário em pontos, o limite configurado e o estado de automação após o limite ser atingido.
 
 #### Scenario: EA alcança o limite diário
-- **WHEN** o cálculo de resultado líquido das operações deste EA atinge o limite diário
-- **THEN** o painel informa o encerramento das posições gerenciadas e que consultas/ordens estão suspensas até o próximo dia de operação
+- **WHEN** o resultado das operações fechadas gerenciadas atinge o limite diário
+- **THEN** o painel informa que a automação foi desligada, sem afirmar que posições foram fechadas
 
 #### Scenario: Novo dia de operação
-- **WHEN** inicia um novo dia de operação e a apuração diária reinicia
+- **WHEN** inicia um novo dia do servidor
 - **THEN** o painel atualiza o resultado e permite ao cliente reativar a automação manualmente
 
 ### Requirement: Painel permite solicitar análise manual

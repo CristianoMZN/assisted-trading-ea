@@ -38,7 +38,7 @@ class HopscotchSnapshotTests(unittest.TestCase):
         result = subprocess.run(["node", "-e", wrapper], check=True, capture_output=True, text=True)
         body = json.loads(result.stdout)
         validate_request(body)
-        self.assertEqual(body["schema_version"], "1.4")
+        self.assertEqual(body["schema_version"], "1.5")
         self.assertEqual(body["terminal_indicators"]["source"], "synthetic")
         self.assertEqual(len(body["terminal_indicators"]["values"]), 288)
         self.assertNotIn("max_loss_per_trade", body["preferences"])
@@ -70,8 +70,7 @@ class HopscotchSnapshotTests(unittest.TestCase):
                         "status": "no_relevant_news", "summary": "Nada relevante.", "items": [], "model_id": "test/macro",
                     }, rss_evidence=[], as_of=now, completed_at=now, prompt_version="macroeconomic-news-v6")
                     body = make_snapshot(instrument, symbol, bid, ask)
-                    provider = FakeProvider({"action": "NO_SIGNAL", "reference_price": None, "stop_loss": None,
-                                             "take_profit": None, "risk_reward": None, "confidence": "low",
+                    provider = FakeProvider({"action": "NO_SIGNAL", "confidence": "low",
                                              "scenario": "Sem sinal.", "model_id": "test/decision"})
                     with patch("backend.main.get_session_factory", return_value=factory), patch("backend.main.OpenRouterClient", return_value=provider):
                         response = asyncio.run(analyze(body))

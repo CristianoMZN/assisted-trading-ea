@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -21,14 +20,10 @@ DECISION_SCHEMA = {
     "additionalProperties": False,
     "properties": {
         "action": {"type": "string", "enum": ["BUY", "SELL", "NO_SIGNAL"]},
-        "reference_price": {"type": ["number", "null"]},
-        "stop_loss": {"type": ["number", "null"]},
-        "take_profit": {"type": ["number", "null"]},
-        "risk_reward": {"type": ["string", "null"], "enum": ["1:2", "1:3", None]},
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
         "scenario": {"type": "string", "maxLength": 240},
     },
-    "required": ["action", "reference_price", "stop_loss", "take_profit", "risk_reward", "confidence", "scenario"],
+    "required": ["action", "confidence", "scenario"],
 }
 TECHNICAL_INTERPRETATION_SCHEMA = {
     "type": "object",
@@ -128,18 +123,6 @@ def validate_candidate(value: Any) -> dict:
         raise OpenRouterError("invalid_model_output", "Decision scenario must be non-empty.", retryable=False)
     if len(scenario) > 240:
         raise OpenRouterError("invalid_model_output", "Decision scenario exceeds 240 characters.", retryable=False)
-    if action == "NO_SIGNAL":
-        if any(value.get(field) is not None for field in ("reference_price", "stop_loss", "take_profit", "risk_reward")):
-            raise OpenRouterError("invalid_model_output", "No-signal model output must not contain actionable prices.", retryable=False)
-        return value
-    if value.get("risk_reward") not in ("1:2", "1:3"):
-        raise OpenRouterError("invalid_model_output", "Model output contains an unsupported risk-reward value.", retryable=False)
-    prices = [value.get(field) for field in ("reference_price", "stop_loss")]
-    if any(isinstance(price, bool) or not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0 for price in prices):
-        raise OpenRouterError("invalid_model_output", "Model output prices must be finite positive numbers.", retryable=False)
-    target = value.get("take_profit")
-    if target is not None and (isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target)):
-        raise OpenRouterError("invalid_model_output", "Model target must be a finite number or null.", retryable=False)
     return value
 
 

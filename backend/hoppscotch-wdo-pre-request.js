@@ -14,7 +14,7 @@ const input = {
   digits: 1,
   riskReward: "1:2",
   entryStrictness: null, // null usa o padrão do backend; informe um inteiro de 0 a 100
-  maxStopPoints: 5.0, // pontos de mercado: 1 ponto = 1.0 unidade de preço
+  stopDistancePoints: 10.0, // pontos de mercado: 1 ponto = 1.0 unidade de preço
   roundTripCostPerContract: 1.5,
   contracts: 1.0,
 };
@@ -31,10 +31,10 @@ if (input.entryStrictness !== null &&
 
 if (!(typeof input.brokerSymbol === "string" && input.brokerSymbol.length > 0 &&
       [input.bid, input.ask, input.tickSize, input.point, input.tickValueLoss,
-       input.tickValueProfit, input.maxStopPoints,
+       input.tickValueProfit, input.stopDistancePoints,
        input.roundTripCostPerContract, input.contracts].every(Number.isFinite) &&
       input.bid > 0 && input.ask >= input.bid && input.tickSize > 0 && input.point > 0 &&
-      input.tickValueLoss > 0 && input.tickValueProfit > 0 && input.maxStopPoints > 0 &&
+      input.tickValueLoss > 0 && input.tickValueProfit > 0 && input.stopDistancePoints > 0 &&
        input.roundTripCostPerContract >= 0 && input.contracts > 0 &&
       Number.isInteger(input.stopsLevelPoints) && input.stopsLevelPoints >= 0 &&
       Number.isInteger(input.digits) && input.digits >= 0 && input.digits <= 12 &&
@@ -71,7 +71,7 @@ const candles = Array.from({ length: candleCount }, (_, index) => {
 });
 
 const snapshot = {
-  schema_version: "1.4",
+  schema_version: "1.5",
   message_type: "market_snapshot",
   request_id: requestId,
   sent_at: now.toISOString(),
@@ -138,7 +138,7 @@ const snapshot = {
   preferences: {
     ...(input.entryStrictness === null ? {} : { entry_strictness: input.entryStrictness }),
     risk_reward: input.riskReward,
-    max_stop_points: input.maxStopPoints,
+    stop_distance_points: input.stopDistancePoints,
     round_trip_cost_per_contract: input.roundTripCostPerContract,
     contracts: input.contracts,
   },

@@ -29,7 +29,7 @@ double g_execution_lock_token = 0.0;
 double g_contracts = 0.0;
 int g_poll_interval_minutes = 1;
 string g_risk_reward_preference = "1:2";
-double g_max_stop_points = 0.0;
+double g_stop_distance_points = 0.0;
 double g_round_trip_cost_per_contract = 0.0;
 double g_daily_loss_limit = 0.0;
 double g_daily_realized_pnl = 0.0;
@@ -53,7 +53,7 @@ void ExportTesterSnapshot()
    g_tester_last_attempt = now;
    string request_id, body, error;
    if(!BuildMarketSnapshot(g_symbol, InpPollingIntervalMinutes, InpSnapshotWindowHours,
-                           InpInitialContracts, InpRiskRewardPreference, InpMaxStopPoints,
+                            InpInitialContracts, InpRiskRewardPreference, InpStopDistancePoints,
                            InpRoundTripCostPerContract, request_id, body, error))
      {
       Print("Snapshot de teste indisponível: ", error);
@@ -227,9 +227,9 @@ bool ValidateRiskPreferences(string &error)
       error = "RR deve ser 1:2 ou 1:3";
       return false;
      }
-   if(!MathIsValidNumber(g_max_stop_points) || g_max_stop_points <= 0)
+   if(!MathIsValidNumber(g_stop_distance_points) || g_stop_distance_points <= 0)
      {
-      error = "Configure stop máximo positivo em pontos";
+      error = "Configure stop positivo em pontos";
       return false;
      }
    if(!MathIsValidNumber(g_round_trip_cost_per_contract) || g_round_trip_cost_per_contract < 0)
@@ -431,14 +431,15 @@ void UpdatePanel()
                g_daily_realized_pnl, g_daily_floating_pnl, g_daily_total_pnl,
                g_daily_loss_limit, g_daily_limit_reached, g_daily_close_failure,
                g_analysis_in_progress, g_execution_pending,
-               (!InpUseFixture && StringLen(InpBackendUrl) > 0 && !g_daily_limit_reached));
+               (!InpUseFixture && StringLen(InpBackendUrl) > 0 && !g_daily_limit_reached),
+               g_stop_distance_points, g_risk_reward_preference);
   }
 
 void InvalidateAnalysisForChangedSettings()
   {
    if(g_execution_pending)
      {
-      // Preserve request_id and expected SL/TP for OnTradeTransaction.
+      // Preserve request_id and effective SL/TP for OnTradeTransaction.
       g_analysis.valid = false;
       g_analysis.actionable = false;
      }
@@ -483,8 +484,6 @@ void BuildFixtureAnalysis()
    g_analysis.actionable = true;
    g_analysis.direction = "BUY";
    g_analysis.reference_price = NormalizeDouble(tick.ask, digits);
-   g_analysis.stop_loss = NormalizeDouble(g_analysis.reference_price - 10 * tick_size, digits);
-   g_analysis.take_profit = NormalizeDouble(g_analysis.reference_price + 20 * tick_size, digits);
    g_analysis.risk_reward = "1:2";
    g_analysis.scenario = "Exemplo local para validar interface; não representa análise ao vivo";
    g_analysis.confidence = "low";
@@ -537,10 +536,10 @@ bool ApplyCurrentAnalysis(const bool manual)
       return false;
      }
    if(manual && !RecordEvent("manual_apply_requested", g_analysis.request_id,
-                             StringFormat("direction=%s; volume=%s; SL=%s; TP=%s; rr=%s",
-                                          g_analysis.direction, DoubleToString(g_contracts, 4),
-                                          DoubleToString(g_analysis.stop_loss, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
-                                          DoubleToString(g_analysis.take_profit, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
+                              StringFormat("direction=%s; volume=%s; stop_distance=%s pts; rr=%s",
+                                           g_analysis.direction, DoubleToString(g_contracts, 4),
+                                           DoubleToString(g_stop_distance_points, 2),
+                                           g_analysis.risk_reward)))
                                           g_analysis.risk_reward)))
      {
       UpdatePanel();
@@ -577,10 +576,12 @@ bool ApplyCurrentAnalysis(const bool manual)
       UpdatePanel();
       return false;
      }
-   bool sent = ValidateAndSendMarketOrder(g_analysis, g_symbol, g_contracts, g_max_stop_points,
-                                          g_round_trip_cost_per_contract,
+   int rr_multiple = (g_risk_reward_preference == "1:3" ? 3 : 2);
+   bool sent = ValidateAndSendMarketOrder(g_analysis, g_symbol, g_contracts, g_stop_distance_points,
+                                          rr_multiple, g_round_trip_cost_per_contract,
                                           InpMagicNumber, InpDeviationPoints, g_poll_interval_minutes * 60,
-                                          result, ambiguous, execution_error);
+                                          result, ambiguous, execution_error,
+                                          g_analysis.execution_entry, g_analysis.execution_sl, g_analysis.execution_tp);
    if(!sent)
      {
       if(ambiguous)
@@ -601,11 +602,13 @@ bool ApplyCurrentAnalysis(const bool manual)
      }
    g_status = StringFormat("Ordem enviada · retcode %u · deal %I64u", result.retcode, result.deal);
    bool logged_order = RecordEvent(manual ? "manual_order_accepted" : "order_executed", g_analysis.request_id,
-                                   StringFormat("source=%s; direction=%s; volume=%s; SL=%s; TP=%s; retcode=%u; order=%I64u; deal=%I64u; %s",
-                                                source, g_analysis.direction, DoubleToString(g_contracts, 4),
-                                                DoubleToString(g_analysis.stop_loss, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
-                                                DoubleToString(g_analysis.take_profit, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
-                                                result.retcode, result.order, result.deal, result.comment));
+                                    StringFormat("source=%s; direction=%s; volume=%s; entry=%s; SL=%s; TP=%s; drift=%+.2f; retcode=%u; order=%I64u; deal=%I64u; %s",
+                                                 source, g_analysis.direction, DoubleToString(g_contracts, 4),
+                                                 DoubleToString(g_analysis.execution_entry, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
+                                                 DoubleToString(g_analysis.execution_sl, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
+                                                 DoubleToString(g_analysis.execution_tp, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
+                                                 g_analysis.execution_entry - g_analysis.reference_price,
+                                                 result.retcode, result.order, result.deal, result.comment));
    g_execution_pending = true;
    g_manual_execution_pending = manual;
    g_execution_lock_name = lock_name;
@@ -702,7 +705,7 @@ void RunAnalysis(const bool manual)
    string body;
    string build_error;
    if(!BuildMarketSnapshot(g_symbol, g_poll_interval_minutes, InpSnapshotWindowHours, g_contracts,
-                           g_risk_reward_preference, g_max_stop_points, g_round_trip_cost_per_contract,
+                           g_risk_reward_preference, g_stop_distance_points, g_round_trip_cost_per_contract,
                            g_last_request_id, body, build_error))
      {
       ZeroMemory(g_analysis);
@@ -826,7 +829,7 @@ int OnInit()
    g_contracts = InpInitialContracts;
    g_poll_interval_minutes = InpPollingIntervalMinutes;
    g_risk_reward_preference = InpRiskRewardPreference;
-   g_max_stop_points = InpMaxStopPoints;
+   g_stop_distance_points = InpStopDistancePoints;
    g_round_trip_cost_per_contract = InpRoundTripCostPerContract;
    g_daily_loss_limit = InpDailyLossLimit;
    string symbol_error;
@@ -842,7 +845,7 @@ int OnInit()
    if(InpPollingIntervalMinutes < 1 || InpPollingIntervalMinutes > 5)
       g_status = "Intervalo inválido: configure entre 1 e 5 minutos";
    PanelCreate(g_contracts, g_poll_interval_minutes, g_automation_enabled,
-                g_risk_reward_preference, g_max_stop_points,
+                g_risk_reward_preference, g_stop_distance_points,
                 g_round_trip_cost_per_contract, g_daily_loss_limit);
     string daily_name = DailyBlockGlobalName();
     bool state_exists = GlobalVariableCheck(daily_name);
@@ -993,14 +996,14 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    double requested_volume = g_contracts;
    int requested_interval = g_poll_interval_minutes;
    string requested_risk_reward = g_risk_reward_preference;
-   double requested_max_stop = g_max_stop_points;
+   double requested_stop_distance = g_stop_distance_points;
    double requested_cost = g_round_trip_cost_per_contract;
    double requested_daily_loss = g_daily_loss_limit;
    bool was_enabled = g_automation_enabled;
    bool manual_analysis_requested = false;
    bool manual_apply_requested = false;
     if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
-                              requested_risk_reward, requested_max_stop,
+                              requested_risk_reward, requested_stop_distance,
                               requested_cost, requested_daily_loss,
                               manual_analysis_requested, manual_apply_requested))
        return;
@@ -1030,19 +1033,19 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       return;
      }
    bool risk_setting_changed = (id == CHARTEVENT_OBJECT_ENDEDIT &&
-                                (sparam == "ATEA_RR" || sparam == "ATEA_MAX_STOP" ||
+                                (sparam == "ATEA_RR" || sparam == "ATEA_STOP_LOSS" ||
                                   sparam == "ATEA_ROUND_TRIP_COST" ||
                                  sparam == "ATEA_DAILY_LOSS"));
    if(risk_setting_changed)
      {
       bool risk_values_changed = (requested_risk_reward != g_risk_reward_preference ||
-                                  requested_max_stop != g_max_stop_points ||
+                                  requested_stop_distance != g_stop_distance_points ||
                                   requested_cost != g_round_trip_cost_per_contract ||
                                   requested_daily_loss != g_daily_loss_limit);
       if(risk_values_changed)
          InvalidateAnalysisForChangedSettings();
       g_risk_reward_preference = requested_risk_reward;
-      g_max_stop_points = requested_max_stop;
+      g_stop_distance_points = requested_stop_distance;
       g_round_trip_cost_per_contract = requested_cost;
       g_daily_loss_limit = requested_daily_loss;
       string risk_error;
@@ -1057,7 +1060,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          g_status = (risk_values_changed ? "Risco atualizado · solicite nova análise" :
                      "Preferências de risco conferidas");
          RecordEvent("risk_preferences_changed", g_last_request_id,
-                     "rr=" + g_risk_reward_preference + "; max_stop_points=" + DoubleToString(g_max_stop_points, 2) +
+                     "rr=" + g_risk_reward_preference + "; stop_distance_points=" + DoubleToString(g_stop_distance_points, 2) +
                      "; round_trip_cost=" + DoubleToString(g_round_trip_cost_per_contract, 2) +
                      "; daily_loss=" + DoubleToString(g_daily_loss_limit, 2));
         }
@@ -1189,8 +1192,8 @@ void OnTradeTransaction(const MqlTradeTransaction &transaction, const MqlTradeRe
       double actual_tp = PositionGetDouble(POSITION_TP);
       double tolerance = SymbolInfoDouble(g_symbol, SYMBOL_TRADE_TICK_SIZE);
       bool protected_position = (actual_sl > 0 && actual_tp > 0 && tolerance > 0 &&
-                                 MathAbs(actual_sl - g_analysis.stop_loss) <= tolerance &&
-                                 MathAbs(actual_tp - g_analysis.take_profit) <= tolerance);
+                                 MathAbs(actual_sl - g_analysis.execution_sl) <= tolerance &&
+                                 MathAbs(actual_tp - g_analysis.execution_tp) <= tolerance);
       g_execution_pending = false;
       g_pending_order_ticket = 0;
       g_pending_deal_ticket = 0;
@@ -1202,8 +1205,8 @@ void OnTradeTransaction(const MqlTradeTransaction &transaction, const MqlTradeRe
                      StringFormat("position_sl=%s; position_tp=%s; expected_sl=%s; expected_tp=%s",
                                   DoubleToString(actual_sl, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
                                   DoubleToString(actual_tp, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
-                                  DoubleToString(g_analysis.stop_loss, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
-                                  DoubleToString(g_analysis.take_profit, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS))));
+                                  DoubleToString(g_analysis.execution_sl, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
+                                  DoubleToString(g_analysis.execution_tp, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS))));
          if(g_manual_execution_pending)
             RecordEvent("manual_order_ambiguous", g_last_request_id, "ordem sem proteção SL/TP confirmada na posição");
         }

@@ -7,7 +7,7 @@ import math
 from uuid import UUID
 
 
-VERSION = "1.4"
+VERSION = "1.5"
 MIN_WINDOW_MINUTES = 24 * 60
 MAX_WINDOW_MINUTES = 7 * 24 * 60
 TERMINAL_INDICATOR_DEFINITIONS = {
@@ -59,13 +59,13 @@ def _instrument(value: object, context: str) -> dict:
 
 def _preferences(value: object) -> dict:
     preferences = _object(value, "preferences")
-    _required(preferences, ("risk_reward", "max_stop_points", "round_trip_cost_per_contract", "contracts"), "preferences")
+    _required(preferences, ("risk_reward", "stop_distance_points", "round_trip_cost_per_contract", "contracts"), "preferences")
     _require(preferences["risk_reward"] in ("1:2", "1:3"), "preferences.risk_reward must be 1:2 or 1:3")
-    for name in ("max_stop_points", "round_trip_cost_per_contract", "contracts"):
+    for name in ("stop_distance_points", "round_trip_cost_per_contract", "contracts"):
         number = preferences[name]
         _require(isinstance(number, (int, float)) and not isinstance(number, bool) and math.isfinite(number), f"preferences.{name} must be a finite number")
         _require(number >= 0, f"preferences.{name} must be non-negative")
-    _require(preferences["max_stop_points"] > 0, "preferences.max_stop_points must be positive")
+    _require(preferences["stop_distance_points"] > 0, "preferences.stop_distance_points must be positive")
     _require(preferences["contracts"] > 0, "preferences.contracts must be positive")
     if "entry_strictness" in preferences:
         strictness = preferences["entry_strictness"]
@@ -231,19 +231,19 @@ def validate_response(
     _require(response["status"] == "actionable", "status must be actionable or no_signal")
     _require(response["reason_code"] is None and response["reason"] is None, "actionable response must not include a no_signal reason")
     decision = _object(response["decision"], "decision")
-    _required(decision, ("direction", "entry_type", "reference_price", "stop_loss", "take_profit", "risk_reward", "scenario", "confidence"), "decision")
+    _required(decision, ("direction", "entry_type", "reference_price", "risk_reward", "scenario", "confidence", "estimated_loss", "net_expected_reward"), "decision")
     _require(decision["direction"] in ("BUY", "SELL"), "direction must be BUY or SELL")
     _require(decision["entry_type"] == "MARKET", "entry_type must be MARKET")
     _require(decision["risk_reward"] in ("1:2", "1:3"), "risk_reward must be 1:2 or 1:3")
     _require(decision["confidence"] in ("low", "medium", "high"), "confidence is unsupported")
-    entry, stop, target = (decision[name] for name in ("reference_price", "stop_loss", "take_profit"))
-    _require(all(isinstance(value, (int, float)) and math.isfinite(value) for value in (entry, stop, target)), "decision prices must be finite numbers")
-    if decision["direction"] == "BUY":
-        _require(stop < entry < target, "BUY prices must satisfy stop_loss < entry < take_profit")
-        risk, reward = entry - stop, target - entry
-    else:
-        _require(target < entry < stop, "SELL prices must satisfy take_profit < entry < stop_loss")
-        risk, reward = stop - entry, entry - target
-    expected_ratio = 2 if decision["risk_reward"] == "1:2" else 3
+    entry = decision["reference_price"]
+    _require(isinstance(entry, (int, float)) and math.isfinite(entry) and entry > 0, "decision.reference_price must be a finite positive number")
     _require(isinstance(tick_size, (int, float)) and tick_size > 0, "tick_size must be positive")
-    _require(abs(reward - risk * expected_ratio) <= tick_size, "prices do not match declared risk_reward within one tick")
+    entry_steps = entry / tick_size
+    _require(abs(entry_steps - round(entry_steps)) <= 1e-6, "reference_price must respect the tick size")
+    scenario = decision["scenario"]
+    _require(isinstance(scenario, str) and scenario.strip() and len(scenario) <= 240, "scenario must be non-empty text up to 240 characters")
+    for name in ("estimated_loss", "net_expected_reward"):
+        value = decision[name]
+        _require(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value), f"decision.{name} must be a finite number")
+    _require(decision["net_expected_reward"] > 0, "net_expected_reward must be positive")

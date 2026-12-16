@@ -14,7 +14,7 @@ Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os
 {
   "status": "ok",
   "service_version": "0.1.0",
-  "contract_version": "1.4",
+  "contract_version": "1.5",
   "agents": {
     "decision": true,
     "news_analysis": false,
@@ -35,9 +35,11 @@ O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada d
 
 **Migração 1.3 → 1.4:** atualize backend e EA como um conjunto. A versão 1.3 é rejeitada com HTTP 400. A versão 1.4 preserva as unidades de risco introduzidas na 1.3 e passa a exigir a série de indicadores M5 capturada pelo terminal.
 
+**Migração 1.4 → 1.5:** o backend deixa de devolver preços de execução. A resposta `actionable` traz apenas a direção; entrada, stop loss e take profit são derivados no EA a partir da cotação viva, de `preferences.stop_distance_points` e de `preferences.risk_reward` no momento do envio. `preferences.max_stop_points` é substituído por `preferences.stop_distance_points`. Clientes 1.4 e anteriores são rejeitados com HTTP 400.
+
 | Campo | Tipo | Obrigatório | Validação e significado |
 | --- | --- | --- | --- |
-| `schema_version` | string | sim | Exatamente `1.4`. A versão 1.3 e outras versões são rejeitadas com HTTP 400 `unsupported_schema_version`; atualize backend e EA em conjunto. |
+| `schema_version` | string | sim | Exatamente `1.5`. A versão 1.4 e anteriores são rejeitadas com HTTP 400 `unsupported_schema_version`; atualize backend e EA em conjunto. |
 | `message_type` | string | sim | Exatamente `market_snapshot`. |
 | `request_id` | string UUID | sim | UUID válido. É devolvido na resposta para correlação. |
 | `sent_at` | timestamp ISO 8601 | sim | Deve conter fuso horário. Representa o instante da captura; timestamps são normalizados para UTC para comparação. |
@@ -60,7 +62,7 @@ O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada d
 | --- | --- |
 | `instrument.logical_symbol` | string `WIN` ou `WDO`. |
 | `instrument.broker_symbol` | string não vazia, por exemplo `WDOZ26`; deve corresponder ao símbolo usado pelo terminal. |
-| `symbol_properties.point` | número finito positivo: unidade de ponto técnico `SYMBOL_POINT` do broker/terminal; usado para converter `stops_level_points` em distância de preço. Não define a unidade de `preferences.max_stop_points`. |
+| `symbol_properties.point` | número finito positivo: unidade de ponto técnico `SYMBOL_POINT` do broker/terminal; usado para converter `stops_level_points` em distância de preço. Não define a unidade de `preferences.stop_distance_points`. |
 | `symbol_properties.tick_size` | número finito positivo: variação mínima negociável de preço. Preços de entrada, stop e alvo devem respeitá-la. |
 | `symbol_properties.tick_value_loss` | número finito positivo: valor monetário de um tick por contrato em caso de perda. |
 | `symbol_properties.tick_value_profit` | número finito positivo: valor monetário de um tick por contrato em caso de ganho. |
@@ -85,7 +87,7 @@ O corpo HTTP é um objeto JSON UTF-8. O endpoint também decodifica uma camada d
 | `terminal_indicators.values[].timestamp` | timestamp ISO 8601 igual ao de um candle de `candles`, em ordem estrita. O registro final deve corresponder ao candle mais recente e a barra deve estar fechada até `sent_at`. |
 | `terminal_indicators.values[].ema_9`, `ema_20`, `ema_50`, `rsi_14`, `atr_14`, `daily_vwap` | número finito ou `null` quando indisponível. RSI fica entre 0 e 100; EMA, ATR e VWAP não podem ser negativos. |
 | `preferences.risk_reward` | enum string `1:2` ou `1:3`. |
-| `preferences.max_stop_points` | número finito maior que zero, em pontos de mercado: 1 ponto equivale a 1,0 unidade de preço. O backend compara diretamente com a distância de preço entrada-stop. Para WIN/WDO, preços/distâncias negociáveis continuam sujeitos ao `tick_size` do símbolo (incremento configurado de 0,5 ponto). |
+| `preferences.stop_distance_points` | número finito maior que zero, em pontos de mercado: 1 ponto equivale a 1,0 unidade de preço. É a distância da entrada até o stop loss que o EA aplicará em cada operação; o take profit é derivado dela por `preferences.risk_reward`. O backend valida o plano derivado contra `tick_size`, `stops_level_points` e os custos, e arredonda a distância efetiva para baixo ao tick (mínimo 1 tick) antes de estimar perda e retorno. |
 | `preferences.round_trip_cost_per_contract` | número finito não negativo, na moeda da conta por contrato, ida e volta. |
 | `preferences.contracts` | número finito maior que zero. Quantidade para estimativas; não autoriza o backend a enviar ordens. |
 | `preferences.entry_strictness` | inteiro opcional de 0 a 100, inclusive. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` do backend, cujo padrão é 50. Valores presentes inválidos, inclusive `null`, retornam HTTP 422 `invalid_request`. |
@@ -104,7 +106,7 @@ O arquivo examples/request-valid.json ilustra o formato estrutural, mas contém 
 
 ## Resposta `analysis_response`
 
-- `schema_version`: string exatamente `1.4`; `message_type`: string exatamente `analysis_response`; `request_id`: o UUID recebido.
+- `schema_version`: string exatamente `1.5`; `message_type`: string exatamente `analysis_response`; `request_id`: o UUID recebido.
 - `created_at`, `expires_at`: timestamps ISO 8601 UTC. A resposta expira no máximo um minuto após a conclusão e uma decisão acionável também não ultrapassa a validade do snapshot/cotação. O cliente deve ignorar decisões quando `now >= expires_at`.
 - `instrument`: objeto ecoado da requisição (`logical_symbol`, `broker_symbol`).
 - `status`: `actionable` ou `no_signal` em conclusão HTTP 200. Falhas operacionais usam o envelope `error` e status HTTP não-200.
@@ -116,17 +118,16 @@ O arquivo examples/request-valid.json ilustra o formato estrutural, mas contém 
 
 | Campo | Tipo | Regra |
 | --- | --- | --- |
-| `direction` | string | `BUY` ou `SELL`. |
+| `direction` | string | `BUY` ou `SELL`. É a única informação operacional da decisão; o EA deriva todos os preços de execução. |
 | `entry_type` | string | Atualmente sempre `MARKET`. |
-| `reference_price` | número | Preço de entrada: BUY deve coincidir com `current_quote.ask` e SELL com `current_quote.bid`, dentro de um tick. |
-| `stop_loss`, `take_profit` | número | Preços positivos alinhados ao tick. BUY: `stop_loss < reference_price < take_profit`. SELL: `take_profit < reference_price < stop_loss`. |
-| `risk_reward` | string | `1:2` ou `1:3`; deve corresponder a `preferences.risk_reward` e à razão entre as distâncias dentro de um tick. |
+| `reference_price` | número | Preço de referência da análise: BUY coincide com `current_quote.ask` e SELL com `current_quote.bid`, alinhado ao tick. É informativo (telemetria de deslocamento); **não** é o preço de execução. |
+| `risk_reward` | string | `1:2` ou `1:3`; eco de `preferences.risk_reward`. O EA aplica a razão ao derivar o alvo. |
 | `scenario` | string | Explicação curta, não vazia, em português brasileiro, até 240 caracteres. Chaves e enumerações fixas permanecem conforme os valores definidos no contrato. |
 | `confidence` | string | `low`, `medium` ou `high`. |
-| `estimated_loss` | número | Perda bruta estimada mais custo de ida e volta para `preferences.contracts`, na moeda da conta. Incluído pelo backend após validação de risco. |
+| `estimated_loss` | número | Perda bruta estimada mais custo de ida e volta para `preferences.contracts`, na moeda da conta, usando a distância de stop configurada (arredondada ao tick) na cotação de referência. Incluído pelo backend após validação de risco. |
 | `net_expected_reward` | número | Retorno bruto estimado menos custo de ida e volta para a quantidade configurada, na moeda da conta; precisa ser positivo. Incluído pelo backend após validação de risco. |
 
-O modelo propõe direção, entrada e stop. O backend calcula o alvo pela distância entrada-stop e RR selecionado, ignora eventual alvo do modelo e valida símbolo/tick, distância mínima do broker, preço de referência, stop máximo em pontos de mercado (distância de preço direta), RR e retorno líquido positivo. `stops_level_points` continua convertido por `symbol_properties.point`; `tick_size` continua governando alinhamento/arredondamento de preços. Calcula perda estimada incluindo custos, sem aplicar limite financeiro por operação. Nenhuma ordem é enviada pelo endpoint.
+O modelo propõe apenas a direção. O backend deriva o plano de execução a partir de `preferences.stop_distance_points` e `preferences.risk_reward` na cotação de referência do snapshot, e o valida contra tick size, distância mínima do broker (`stops_level_points`), custos e retorno líquido positivo; a distância efetiva é o maior múltiplo do `tick_size` menor ou igual à configurada (mínimo 1 tick). `stops_level_points` continua convertido por `symbol_properties.point`; `tick_size` continua governando alinhamento/arredondamento de preços. Calcula perda estimada incluindo custos, sem aplicar limite financeiro por operação. Nenhuma ordem é enviada pelo endpoint. Os preços exatos da execução (entrada, stop e alvo) são determinados pelo EA no momento do envio, a partir da cotação viva.
 
 ### `reason_code` de respostas HTTP 200 `no_signal`
 
@@ -137,15 +138,11 @@ O modelo propõe direção, entrada e stop. O backend calcula o alvo pela distâ
 | `decision_agent_disabled` | Agente DECISION desligado na configuração. |
 | `model_no_signal` | Agente DECISION concluiu que não há operação proposta. |
 | `invalid_direction` | A direção candidata não é `BUY` ou `SELL`. |
-| `symbol_properties_unavailable` | Dados de tick ou distância mínima não permitem validar risco. |
-| `invalid_prices` | Entrada, stop ou alvo não é preço positivo válido. |
-| `entry_price_mismatch` | Entrada diverge da cotação enviada por mais de um tick. |
-| `invalid_price_order` | Ordem geométrica dos preços não é válida para BUY/SELL. |
-| `off_tick` | Algum preço não respeita o tick size do símbolo. |
-| `stop_level_violation` | Stop ou alvo viola a distância mínima do broker. |
-| `risk_limit_unconfigured` | Limite, quantidade ou custo necessário está inválido/ausente para validar a operação. |
-| `max_stop_exceeded` | Distância do stop excede `max_stop_points`. |
-| `risk_reward_mismatch` | RR da proposta não corresponde à preferência. |
+| `symbol_properties_unavailable` | Dados de tick ou distância mínima não permitem validar o plano derivado. |
+| `invalid_prices` | Cotação de referência ou preços derivados do plano não são preços positivos válidos. |
+| `off_tick` | Entrada, stop ou alvo derivados não respeitam o tick size do símbolo. |
+| `stop_level_violation` | Stop ou alvo derivados violam a distância mínima do broker. |
+| `risk_limit_unconfigured` | Distância de stop, relação risco-retorno, quantidade ou custo necessário está inválido/ausente para validar a operação. |
 | `net_return_non_positive` | Custos eliminam o retorno líquido esperado. |
 
 ### Envelope de erro
@@ -154,7 +151,7 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 
 ```json
 {
-  "schema_version": "1.4",
+  "schema_version": "1.5",
   "message_type": "error",
   "request_id": "123e4567-e89b-42d3-a456-426614174000",
   "error": {
@@ -167,7 +164,7 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 
 | HTTP | `error.code` | Condição e tratamento |
 | --- | --- | --- |
-| 400 | `unsupported_schema_version` | `schema_version` não é `1.4`; corrigir/atualizar cliente, não repetir sem mudança. A versão 1.3 não envia a série de indicadores M5 requerida. |
+| 400 | `unsupported_schema_version` | `schema_version` não é `1.5`; corrigir/atualizar cliente, não repetir sem mudança. A versão 1.4 e anteriores não usam `preferences.stop_distance_points` nem a resposta sem preços de execução. |
 | 422 | `invalid_request` | JSON objeto foi decodificado, mas não cumpre o contrato; `message` descreve o campo/regra inválida. Corrigir a requisição. |
 | 503 | `provider_key_missing` | Credencial OpenRouter não configurada. |
 | 503 | `model_not_configured` | Modelo requerido pelo agente ativo não configurado. |
@@ -184,9 +181,9 @@ Dados técnicos insuficientes retornam HTTP 200 `no_signal` com `reason_code: in
 
 O backend persiste as evidências e versões dos agentes executados junto ao resultado. Registra durações de indicadores, subagentes, decisão e persistência em milissegundos no log local, sem credenciais ou respostas brutas do provedor. `GET /health` informa os flags ativos.
 
-O EA verifica envelope, validade, símbolo, direção, preços e relação risco-retorno dentro de um tick do símbolo. Relação 1:2 significa distância entrada-stop : entrada-alvo = 1:2; 1:3 significa 1:3, com orientação compatível com compra/venda. O EA não recalcula a decisão. Correlação da resposta é feita por `request_id`.
+O EA verifica envelope, validade, símbolo, direção e alinhamento ao tick do preço de referência. Relação 1:2 significa distância entrada-stop : entrada-alvo = 1:2; 1:3 significa 1:3. O EA não recalcula a decisão: usa a direção recebida e deriva entrada, stop e alvo da cotação viva, de `stop_distance_points` e do RR configurados. Correlação da resposta é feita por `request_id`.
 
-O backend interpreta essa relação como razão geométrica entre distâncias de preço. Custos são aplicados separadamente ao cálculo em moeda da conta: compõem a perda estimada e o retorno líquido esperado precisa permanecer positivo após custos. O backend não recebe nem aplica limites financeiros por operação ou por dia. Campos extras são ignorados, não reinterpretados.
+O backend interpreta essa relação como razão geométrica entre distâncias de preço e a aplica ao derivar o plano avaliado. Custos são aplicados separadamente ao cálculo em moeda da conta: compõem a perda estimada e o retorno líquido esperado precisa permanecer positivo após custos. O backend não recebe nem aplica limites financeiros por operação ou por dia. Campos extras são ignorados, não reinterpretados.
 
 ## Resposta de erro `error`
 
@@ -195,6 +192,8 @@ Em falha HTTP ou de aplicação, o servidor pode devolver `schema_version`, `mes
 ## Execução
 
 O contrato não envia ordem ao backend. `preferences.contracts` é informativo para estimativa e auditoria; depois de receber decisão válida, o EA usa a quantidade configurada no painel. A automação inicia desligada e deve ser ligada manualmente no painel; enquanto ativa, uma decisão válida gera ordem a mercado sem confirmação por operação, desde que limites de risco, símbolo e demais validações estejam configurados e válidos. O polling pausa enquanto houver posição no símbolo e retoma após encerramento.
+
+A entrada é sempre a mercado com a cotação disponível no instante do envio. No momento de enviar, o EA lê a cotação viva, define a entrada como o ask (compra) ou bid (venda), posiciona o stop loss a `stop_distance_points` (arredondado para baixo ao tick, mínimo 1 tick) e o take profit a `risk_reward` vezes essa distância. Todos os níveis são revalidados contra tick size, distância mínima do broker (medida do lado de fechamento: bid na compra, ask na venda), custos e retorno líquido, e enviados com SL/TP anexados. A resposta expira em até um minuto e nunca depois do snapshot/cotação; o deslocamento entre o preço da análise e o de execução é registrado na auditoria do EA.
 
 ### Tipos e dados de sources
 

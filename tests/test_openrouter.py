@@ -11,19 +11,11 @@ def candidate(action="BUY"):
     if action == "NO_SIGNAL":
         return {
             "action": action,
-            "reference_price": None,
-            "stop_loss": None,
-            "take_profit": None,
-            "risk_reward": None,
             "confidence": "low",
             "scenario": "Evidence is insufficient.",
         }
     return {
         "action": action,
-        "reference_price": 100.0,
-        "stop_loss": 99.0,
-        "take_profit": 102.0,
-        "risk_reward": "1:2",
         "confidence": "medium",
         "scenario": "Candidate for deterministic validation.",
     }
@@ -118,7 +110,7 @@ class OpenRouterClientTests(unittest.TestCase):
             self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(caught.exception.code, "invalid_model_output")
 
-    def test_no_signal_has_no_prices(self):
+    def test_no_signal_uses_the_same_priceless_shape(self):
         client = OpenRouterClient(
             lambda: "secret-test-key",
             model="test/model",
@@ -126,10 +118,12 @@ class OpenRouterClientTests(unittest.TestCase):
         )
         result = self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(result["action"], "NO_SIGNAL")
-        self.assertIsNone(result["reference_price"])
+        self.assertEqual(set(result), {"action", "confidence", "scenario", "model_id"})
 
-    def test_actionable_candidate_may_omit_model_target(self):
-        self.assertIsNone(validate_candidate({**candidate(), "take_profit": None})["take_profit"])
+    def test_decision_schema_requires_only_direction_confidence_and_scenario(self):
+        from backend.openrouter import DECISION_SCHEMA
+        self.assertEqual(set(DECISION_SCHEMA["properties"]), {"action", "confidence", "scenario"})
+        self.assertEqual(set(DECISION_SCHEMA["required"]), {"action", "confidence", "scenario"})
 
     def test_decision_scenario_reports_safe_validation_reason(self):
         for scenario, diagnostic in (
@@ -145,15 +139,16 @@ class OpenRouterClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v8")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v9")
         prompt = load_prompt("decision")
         self.assertIn("at most 240 characters", prompt)
         self.assertIn("`entry_strictness`", prompt)
-        self.assertIn("market-decision-v8", prompt)
+        self.assertIn("market-decision-v9", prompt)
         self.assertIn("Brazilian Portuguese", prompt)
         self.assertIn("do not return NO_SIGNAL merely because", prompt)
-        self.assertIn("not calibrated probabilities", prompt)
         self.assertIn("indicators actually supplied", prompt)
+        self.assertIn("Do not propose or return prices", prompt)
+        self.assertIn("configured stop distance", prompt)
 
     def test_technical_summary_diagnostic_does_not_expose_model_text(self):
         base = {"trend": "sideways", "momentum": "mixed", "summary": "Resumo curto."}

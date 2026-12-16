@@ -71,8 +71,7 @@ class FakeProvider:
 
     def __init__(self, outcome=None):
         self.outcome = outcome or {
-            "action": "BUY", "reference_price": 5422.5, "stop_loss": 5421.5,
-            "take_profit": 5424.5, "risk_reward": "1:2", "confidence": "medium",
+            "action": "BUY", "confidence": "medium",
             "scenario": "Candidate.", "model_id": "test/decision",
         }
         self.calls = []
@@ -99,12 +98,12 @@ class HealthNewsConfigurationTests(unittest.TestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.post("/v1/analyze", json=request)
 
-        for version in ("1.3", "1.2", "1.1", "1.0", "2.0"):
+        for version in ("1.4", "1.3", "1.2", "1.1", "1.0", "2.0"):
             with self.subTest(version=version):
                 response = asyncio.run(post_version(version))
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(response.json()["error"]["code"], "unsupported_schema_version")
-                self.assertEqual(response.json()["schema_version"], "1.4")
+                self.assertEqual(response.json()["schema_version"], "1.5")
 
     def test_news_is_disabled_for_legacy_settings(self):
         async def get_health():
@@ -262,8 +261,7 @@ class AnalysisApiTests(unittest.TestCase):
     def test_sparse_window_reaches_models_with_partial_indicators(self):
         self.seed()
         request = market_request(candles=12, window_minutes=24 * 60)
-        provider = FakeProvider({"action": "NO_SIGNAL", "reference_price": None,
-                                 "stop_loss": None, "take_profit": None, "risk_reward": None,
+        provider = FakeProvider({"action": "NO_SIGNAL",
                                  "confidence": "low", "scenario": "Sinais incompletos.", "model_id": "test/decision"})
         response, body, provider = self.run_async(request, provider)
         self.assertEqual(response.status_code, 200)

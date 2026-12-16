@@ -125,7 +125,7 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
       error = "JSON inválido na resposta do backend";
       return false;
      }
-    if(JsonString(tokens, 0, "schema_version") != "1.4" ||
+    if(JsonString(tokens, 0, "schema_version") != "1.5" ||
       JsonString(tokens, 0, "message_type") != "analysis_response")
      {
       error = "Versão ou tipo de mensagem incompatível";
@@ -201,51 +201,24 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
       return false;
      }
    analysis.reference_price = JsonNumber(tokens, decision, "reference_price", -1.0);
-   analysis.stop_loss = JsonNumber(tokens, decision, "stop_loss", -1.0);
-   analysis.take_profit = JsonNumber(tokens, decision, "take_profit", -1.0);
    analysis.risk_reward = JsonString(tokens, decision, "risk_reward");
    analysis.scenario = JsonString(tokens, decision, "scenario");
    analysis.confidence = JsonString(tokens, decision, "confidence");
-   if(analysis.reference_price <= 0 || analysis.stop_loss <= 0 || analysis.take_profit <= 0 ||
-      tick_size <= 0 || (analysis.risk_reward != "1:2" && analysis.risk_reward != "1:3") ||
+   // Contract 1.5: the decision carries only the direction; entry, stop loss
+   // and take profit are derived by this EA from the live quote and the
+   // configured risk at execution time.
+   if(analysis.reference_price <= 0 ||
+      (analysis.risk_reward != "1:2" && analysis.risk_reward != "1:3") ||
       (analysis.confidence != "low" && analysis.confidence != "medium" && analysis.confidence != "high") ||
       StringLen(analysis.scenario) == 0)
      {
-      error = "Preços ou relação risco-retorno inválidos";
+      error = "Preço de referência, RR ou confiança inválidos na resposta";
       return false;
      }
-   double risk = 0.0;
-   double reward = 0.0;
-   if(analysis.direction == "BUY")
-     {
-      if(analysis.stop_loss >= analysis.reference_price || analysis.take_profit <= analysis.reference_price)
-        {
-         error = "Preços da compra não estão na ordem esperada";
-         return false;
-        }
-      risk = analysis.reference_price - analysis.stop_loss;
-      reward = analysis.take_profit - analysis.reference_price;
-     }
-   else
-     {
-      if(analysis.take_profit >= analysis.reference_price || analysis.stop_loss <= analysis.reference_price)
-        {
-         error = "Preços da venda não estão na ordem esperada";
-         return false;
-        }
-      risk = analysis.stop_loss - analysis.reference_price;
-      reward = analysis.reference_price - analysis.take_profit;
-     }
-   double ratio = (analysis.risk_reward == "1:2" ? 2.0 : 3.0);
    double reference_steps = analysis.reference_price / tick_size;
-   double stop_steps = analysis.stop_loss / tick_size;
-   double target_steps = analysis.take_profit / tick_size;
-   if(MathAbs(reference_steps - MathRound(reference_steps)) > 0.000001 ||
-      MathAbs(stop_steps - MathRound(stop_steps)) > 0.000001 ||
-      MathAbs(target_steps - MathRound(target_steps)) > 0.000001 ||
-      MathAbs(reward - risk * ratio) > tick_size)
+   if(tick_size <= 0 || MathAbs(reference_steps - MathRound(reference_steps)) > 0.000001)
      {
-      error = "Preços não respeitam tick size ou relação risco-retorno declarada";
+      error = "Preço de referência não respeita o tick size do símbolo";
       return false;
      }
    analysis.valid = true;

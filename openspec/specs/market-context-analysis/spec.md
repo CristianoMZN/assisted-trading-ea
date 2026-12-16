@@ -22,7 +22,7 @@ O EA SHALL enviar dados locais ao endpoint configurado e SHALL apresentar a aná
 
 #### Scenario: Backend devolve uma decisão válida
 - **WHEN** o EA recebe uma resposta atual e compatível com o contrato
-- **THEN** apresenta separadamente a evidência técnica e a direção, stop loss, take profit e relação risco-retorno decididos pelo backend
+- **THEN** apresenta separadamente a evidência técnica e a direção decidida pelo backend, junto do plano executável (entrada, stop loss e take profit) derivado pelo EA da cotação viva, do stop configurado e do RR
 
 #### Scenario: Backend não encontra mercado de previsão pertinente
 - **WHEN** o backend não dispõe de mercado de previsão pertinente, que está fora do fluxo desta mudança

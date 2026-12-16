@@ -20,6 +20,18 @@ def _fail(code: str, message: str) -> None:
     raise RiskValidationError(code, message)
 
 
+def _effective_stop_distance(stop_distance: float, tick_size: float) -> float:
+    """Largest whole-tick distance <= the configured stop distance (min 1 tick).
+
+    Mirrors the EA rule so the backend estimates match the levels the terminal
+    will actually send; the configured risk is never exceeded.
+    """
+    ticks = math.floor(stop_distance / tick_size + 1e-9)
+    if ticks < 1:
+        ticks = 1
+    return ticks * tick_size
+
+
 def validate_operational_candidate(candidate: dict, request: dict) -> dict:
     action = candidate.get("action")
     if action not in ("BUY", "SELL"):
@@ -38,32 +50,32 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
     if isinstance(stops_level_points, bool) or not isinstance(stops_level_points, int) or stops_level_points < 0:
         _fail("symbol_properties_unavailable", "Distância mínima de stop do símbolo indisponível.")
 
-    entry, stop = (candidate.get(name) for name in ("reference_price", "stop_loss"))
-    if any(not _finite_positive(value) for value in (entry, stop)):
-        _fail("invalid_prices", "Entrada ou stop não contém preço positivo válido.")
-    entry, stop = float(entry), float(stop)
     quote = request.get("current_quote", {})
-    expected_entry = quote.get("ask") if action == "BUY" else quote.get("bid")
-    if not _finite_positive(expected_entry) or abs(entry - float(expected_entry)) > tick_size:
-        _fail("entry_price_mismatch", "Preço de referência diverge da cotação enviada pelo EA.")
-
-    if action == "BUY":
-        if not stop < entry:
-            _fail("invalid_price_order", "Preços da compra não estão na ordem esperada.")
-        risk_distance = entry - stop
-    else:
-        if not entry < stop:
-            _fail("invalid_price_order", "Preços da venda não estão na ordem esperada.")
-        risk_distance = stop - entry
+    entry = quote.get("ask") if action == "BUY" else quote.get("bid")
+    if not _finite_positive(entry):
+        _fail("invalid_prices", "Cotação de referência do snapshot não contém preço positivo válido.")
+    entry = float(entry)
 
     selected_rr = preferences.get("risk_reward")
-    if selected_rr not in ("1:2", "1:3") or candidate.get("risk_reward") != selected_rr:
-        _fail("risk_reward_mismatch", "Relação risco-retorno proposta diverge da preferência configurada.")
+    if selected_rr not in ("1:2", "1:3"):
+        _fail("risk_limit_unconfigured", "Relação risco-retorno configurada não é válida.")
     target_multiple = 2.0 if selected_rr == "1:2" else 3.0
-    target = entry + risk_distance * target_multiple * (1 if action == "BUY" else -1)
-    if not _finite_positive(target):
-        _fail("invalid_prices", "O alvo calculado não contém preço positivo válido.")
-    reward_distance = abs(target - entry)
+
+    stop_distance = preferences.get("stop_distance_points")
+    if not _finite_positive(stop_distance):
+        _fail("risk_limit_unconfigured", "Distância de stop configurada precisa ser positiva.")
+    # The EA floors the configured distance to whole ticks (never exceeding the
+    # configured risk); mirror that rule so the estimates match what executes.
+    effective_distance = _effective_stop_distance(float(stop_distance), tick_size)
+
+    if action == "BUY":
+        stop = entry - effective_distance
+        target = entry + effective_distance * target_multiple
+    else:
+        stop = entry + effective_distance
+        target = entry - effective_distance * target_multiple
+    if not _finite_positive(stop) or not _finite_positive(target):
+        _fail("invalid_prices", "Stop ou alvo derivado não contém preço positivo válido.")
 
     for price in (entry, stop, target):
         steps = price / tick_size
@@ -71,15 +83,9 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
             _fail("off_tick", "Entrada, stop ou alvo não respeita o tick size do símbolo.")
 
     minimum_distance = stops_level_points * point
-    if risk_distance + 1e-12 < minimum_distance or reward_distance + 1e-12 < minimum_distance:
+    reward_distance = abs(target - entry)
+    if effective_distance + 1e-12 < minimum_distance or reward_distance + 1e-12 < minimum_distance:
         _fail("stop_level_violation", "Stop ou alvo viola a distância mínima do broker.")
-
-    max_stop_points = preferences.get("max_stop_points")
-    if not _finite_positive(max_stop_points):
-        _fail("risk_limit_unconfigured", "Configure um máximo de stop positivo.")
-    stop_points = risk_distance
-    if stop_points > float(max_stop_points) + 1e-8:
-        _fail("max_stop_exceeded", "Stop excede o máximo configurado em pontos.")
 
     contracts = preferences.get("contracts")
     round_trip_cost = preferences.get("round_trip_cost_per_contract")
@@ -90,7 +96,7 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
 
     volume = float(contracts)
     cost = float(round_trip_cost) * volume
-    gross_loss = risk_distance / tick_size * tick_value_loss * volume
+    gross_loss = effective_distance / tick_size * tick_value_loss * volume
     estimated_loss = gross_loss + cost
     gross_reward = reward_distance / tick_size * tick_value_profit * volume
     net_reward = gross_reward - cost
@@ -101,8 +107,6 @@ def validate_operational_candidate(candidate: dict, request: dict) -> dict:
         "direction": action,
         "entry_type": "MARKET",
         "reference_price": entry,
-        "stop_loss": stop,
-        "take_profit": target,
         "risk_reward": selected_rr,
         "scenario": candidate["scenario"],
         "confidence": candidate["confidence"],

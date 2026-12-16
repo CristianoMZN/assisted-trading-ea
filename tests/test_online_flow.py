@@ -46,11 +46,9 @@ class OnlineFlowTests(unittest.TestCase):
     def test_actionable_and_no_signal_responses_and_audit(self):
         outcomes = [
             FakeProvider().outcome,
-            {"action": "SELL", "reference_price": 5422.0, "stop_loss": 5423.0,
-             "take_profit": 5420.0, "risk_reward": "1:2", "confidence": "medium",
+            {"action": "SELL", "confidence": "medium",
              "scenario": "Candidate.", "model_id": "test/decision"},
-            {"action": "NO_SIGNAL", "reference_price": None, "stop_loss": None,
-             "take_profit": None, "risk_reward": None, "confidence": "low",
+            {"action": "NO_SIGNAL", "confidence": "low",
              "scenario": "Sem sinal.", "model_id": "test/decision"},
         ]
         for index, outcome in enumerate(outcomes):
@@ -76,8 +74,12 @@ class OnlineFlowTests(unittest.TestCase):
                     self.assertIsNone(body["decision"])
                 else:
                     self.assertEqual(body["decision"]["direction"], outcome["action"])
-                    self.assertEqual(body["decision"]["take_profit"],
-                                     5424.5 if outcome["action"] == "BUY" else 5420.0)
+                    # The reference price comes from the snapshot quote (ask for BUY, bid for SELL)
+                    self.assertEqual(body["decision"]["reference_price"],
+                                     5422.5 if outcome["action"] == "BUY" else 5422.0)
+                    self.assertEqual(body["decision"]["risk_reward"], "1:2")
+                    self.assertNotIn("stop_loss", body["decision"])
+                    self.assertNotIn("take_profit", body["decision"])
                     expiry = datetime.fromisoformat(body["expires_at"].replace("Z", "+00:00"))
                     sent = datetime.fromisoformat(request["sent_at"].replace("Z", "+00:00"))
                     self.assertLessEqual(expiry, sent + timedelta(seconds=30))
@@ -95,7 +97,7 @@ class OnlineFlowTests(unittest.TestCase):
                 provider = FakeProvider(OpenRouterError("provider_timeout", "Timed out.", retryable=True)) if case == "provider" else FakeProvider()
                 response = self.send(request, provider)
                 body = response.json()
-                self.assertEqual(body["schema_version"], "1.4")
+                self.assertEqual(body["schema_version"], "1.5")
                 self.assertEqual(body["request_id"], request["request_id"])
                 if case == "stale":
                     self.assertEqual(response.status_code, 200)

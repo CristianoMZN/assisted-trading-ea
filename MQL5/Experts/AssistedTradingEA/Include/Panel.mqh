@@ -3,6 +3,7 @@
 
 #include "Types.mqh"
 #include "Json.mqh"
+#include "ExecutionLevelMath.mqh"
 
 string PANEL_PREFIX = "ATEA_";
 bool g_history_help_open = false;
@@ -120,7 +121,7 @@ void PanelOpenHistoryHelp()
   }
 
 void PanelCreate(const double initial_volume, const int initial_interval, const bool automation_enabled,
-                 const string initial_risk_reward, const double max_stop_points,
+                 const string initial_risk_reward, const double stop_distance_points,
                   const double round_trip_cost,
                  const double daily_loss_limit)
   {
@@ -163,7 +164,7 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    PanelCreateLabel(PANEL_PREFIX + "SOURCES", 246);
    PanelCreateLabel(PANEL_PREFIX + "RISK_HEADER", 264);
    PanelCreateLabel(PANEL_PREFIX + "RR_LABEL", 288);
-   PanelCreateLabel(PANEL_PREFIX + "MAX_STOP_LABEL", 316);
+   PanelCreateLabel(PANEL_PREFIX + "STOP_LOSS_LABEL", 316);
    PanelCreateLabel(PANEL_PREFIX + "COST_LABEL", 372);
    PanelCreateLabel(PANEL_PREFIX + "DAILY_LABEL", 400);
    PanelCreateLabel(PANEL_PREFIX + "VOLUME_LABEL", 428);
@@ -177,7 +178,7 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
     PanelCreateLabel(PANEL_PREFIX + "DAILY_CLOSE", 718);
 
    PanelCreateEdit(PANEL_PREFIX + "RR", 300, 284, 100, initial_risk_reward);
-   PanelCreateEdit(PANEL_PREFIX + "MAX_STOP", 300, 312, 100, DoubleToString(max_stop_points, 2));
+   PanelCreateEdit(PANEL_PREFIX + "STOP_LOSS", 300, 312, 100, DoubleToString(stop_distance_points, 2));
    string history_name = PANEL_PREFIX + "CONFIRM_HISTORY";
    if(ObjectFind(0, history_name) < 0)
       ObjectCreate(0, history_name, OBJ_BUTTON, 0, 0, 0);
@@ -249,7 +250,7 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
     ObjectSetString(0, PANEL_PREFIX + "ACTIONS_HELP_LEGEND", OBJPROP_TEXT,
                     "Confira o histórico e o marco diário antes de confirmar.");
    ObjectSetString(0, PANEL_PREFIX + "RR_LABEL", OBJPROP_TEXT, "RR (1:2 ou 1:3):");
-   ObjectSetString(0, PANEL_PREFIX + "MAX_STOP_LABEL", OBJPROP_TEXT, "Stop máximo (pontos):");
+   ObjectSetString(0, PANEL_PREFIX + "STOP_LOSS_LABEL", OBJPROP_TEXT, "Stop Loss (pontos):");
    ObjectSetString(0, PANEL_PREFIX + "COST_LABEL", OBJPROP_TEXT, "Custo/contrato (moeda conta):");
    ObjectSetString(0, PANEL_PREFIX + "DAILY_LABEL", OBJPROP_TEXT, "Perda diária (pontos-contrato):");
    ObjectSetString(0, PANEL_PREFIX + "VOLUME_LABEL", OBJPROP_TEXT, "Contratos:");
@@ -300,9 +301,9 @@ string PanelReadRiskReward()
    return ObjectGetString(0, PANEL_PREFIX + "RR", OBJPROP_TEXT);
   }
 
-double PanelReadMaxStop()
+double PanelReadStopDistance()
   {
-   string value = ObjectGetString(0, PANEL_PREFIX + "MAX_STOP", OBJPROP_TEXT);
+   string value = ObjectGetString(0, PANEL_PREFIX + "STOP_LOSS", OBJPROP_TEXT);
    return (JsonIsNumberLiteral(value) ? StringToDouble(value) : -1.0);
   }
 
@@ -331,7 +332,7 @@ int PanelReadInterval()
 
 bool PanelHandleChartEvent(const int id, const string &object_name, bool &automation_enabled,
                            double &volume, int &interval_minutes, string &risk_reward,
-                            double &max_stop_points,
+                            double &stop_distance_points,
                            double &round_trip_cost, double &daily_loss_limit,
                            bool &manual_analysis_requested, bool &manual_apply_requested)
   {
@@ -385,9 +386,9 @@ bool PanelHandleChartEvent(const int id, const string &object_name, bool &automa
       risk_reward = PanelReadRiskReward();
       return true;
      }
-   if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PANEL_PREFIX + "MAX_STOP")
+   if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PANEL_PREFIX + "STOP_LOSS")
      {
-      max_stop_points = PanelReadMaxStop();
+      stop_distance_points = PanelReadStopDistance();
       return true;
      }
    if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PANEL_PREFIX + "ROUND_TRIP_COST")
@@ -403,6 +404,33 @@ bool PanelHandleChartEvent(const int id, const string &object_name, bool &automa
    return false;
   }
 
+// Preview of the executable plan: entry is the live quote, SL/TP are derived
+// from the configured stop distance and RR exactly as the order will be sent.
+string PanelLevelsPreview(const string symbol, const AnalysisData &analysis,
+                          const double stop_distance_points, const string risk_reward_preference)
+  {
+   int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   double tick_size = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   MqlTick tick;
+   if(tick_size <= 0 || !SymbolInfoTick(symbol, tick) || tick.bid <= 0 || tick.ask < tick.bid)
+      return "Entrada a mercado: cotação indisponível  |  SL: —  |  TP: —";
+   bool buy = (analysis.direction == "BUY");
+   double entry = (buy ? tick.ask : tick.bid);
+   int rr_multiple = (risk_reward_preference == "1:3" ? 3 : 2);
+   double sl = 0.0, tp = 0.0, effective = 0.0;
+   ExecutionLevels(buy, entry, stop_distance_points, tick_size, rr_multiple, sl, tp, effective);
+   if(sl <= 0 || tp <= 0)
+      return "Entrada a mercado: —  |  SL: —  |  TP: —";
+   string preview = StringFormat("Entrada a mercado: %s  |  SL: %s  |  TP: %s  · stop %s pts · RR %s",
+                                 DoubleToString(entry, digits), DoubleToString(sl, digits),
+                                 DoubleToString(tp, digits),
+                                 DoubleToString(effective, 2), risk_reward_preference);
+   if(analysis.reference_price > 0)
+      preview += StringFormat("  |  drift %+.2f desde a análise",
+                              entry - analysis.reference_price);
+   return preview;
+  }
+
 void PanelUpdate(const string symbol, const string status, const AnalysisData &analysis,
                  const bool automation_enabled, const int interval_minutes, const double volume,
                  const bool position_open, const bool execution_blocked,
@@ -410,7 +438,8 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
                  const double daily_total, const double daily_limit,
                  const bool daily_blocked, const string daily_close_failure,
                  const bool analysis_in_progress, const bool execution_pending,
-                 const bool manual_actions_allowed)
+                 const bool manual_actions_allowed,
+                 const double stop_distance_points, const string risk_reward_preference)
   {
    string display_status = status;
    ObjectSetString(0, PANEL_PREFIX + "SYMBOL", OBJPROP_TEXT,
@@ -428,9 +457,7 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
       if(analysis.actionable)
         {
          decision = "Decisão: " + analysis.direction + " · mercado · RR " + analysis.risk_reward;
-         levels = "Referência: " + DoubleToString(analysis.reference_price, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS)) +
-                  "  |  SL: " + DoubleToString(analysis.stop_loss, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS)) +
-                  "  |  TP: " + DoubleToString(analysis.take_profit, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS));
+         levels = PanelLevelsPreview(symbol, analysis, stop_distance_points, risk_reward_preference);
          scenario = "Cenário: " + analysis.scenario;
          confidence = "Confiança: " + analysis.confidence + " · expira " + TimeToString(analysis.expires_at, TIME_MINUTES | TIME_SECONDS);
          sources = "Fontes: " + analysis.sources_summary;

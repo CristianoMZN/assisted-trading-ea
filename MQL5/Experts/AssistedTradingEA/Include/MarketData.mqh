@@ -118,14 +118,14 @@ string MarketIndicatorJson(const double value, const bool copied, const int inde
 
 bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const int window_hours,
                          const double contracts,
-                         const string risk_reward_preference, const double max_stop_points,
+                         const string risk_reward_preference, const double stop_distance_points,
                          const double round_trip_cost,
                          string &request_id, string &body, string &error)
   {
    error = "";
-   if(!MathIsValidNumber(max_stop_points) || max_stop_points <= 0)
+   if(!MathIsValidNumber(stop_distance_points) || stop_distance_points <= 0)
      {
-      error = "Configure um stop máximo positivo antes de consultar o backend";
+      error = "Configure um stop positivo antes de consultar o backend";
       return false;
      }
    if(!MathIsValidNumber(round_trip_cost) || round_trip_cost < 0 ||
@@ -258,7 +258,7 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
    string logical = LogicalSymbolName();
    string sent_at = UtcIso8601(to_time);
    string quote_real_volume = (current_quote.volume_real > 0 ? DoubleToString(current_quote.volume_real, 8) : "null");
-    body = "{\"schema_version\":\"1.4\",\"message_type\":\"market_snapshot\",\"request_id\":\"" +
+    body = "{\"schema_version\":\"1.5\",\"message_type\":\"market_snapshot\",\"request_id\":\"" +
           request_id + "\",\"sent_at\":\"" + sent_at + "\",\"instrument\":{\"logical_symbol\":\"" +
           logical + "\",\"broker_symbol\":\"" + JsonEscape(symbol) + "\"},\"symbol_properties\":{" +
           "\"point\":" + DoubleToString(point, 10) + ",\"tick_size\":" + DoubleToString(tick_size, 10) +
@@ -402,7 +402,7 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
        !MarketIndicatorValueAvailable(daily_vwap_values[safe_last_buffer_index], "daily_vwap"))
        body += ",\"terminal_indicators.daily_vwap\"";
    body += "],\"preferences\":{\"risk_reward\":\"" + JsonEscape(risk_reward_preference) +
-           "\",\"max_stop_points\":" + DoubleToString(max_stop_points, 8) +
+           "\",\"stop_distance_points\":" + DoubleToString(stop_distance_points, 8) +
            ",\"round_trip_cost_per_contract\":" + DoubleToString(round_trip_cost, 8) +
            ",\"contracts\":" + DoubleToString(contracts, 8) + "}}";
    return true;

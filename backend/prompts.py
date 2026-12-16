@@ -8,7 +8,7 @@ from pathlib import Path
 PROMPT_VERSIONS = {
     "news_analysis": "macroeconomic-news-v7",
     "technical_interpretation": "technical-interpretation-v4",
-    "decision": "market-decision-v8",
+    "decision": "market-decision-v9",
 }
 ANALYSIS_VERSIONS = {"technical_indicators": "technical-indicators-v2", **PROMPT_VERSIONS}
 PROMPT_DIR = Path(__file__).with_name("prompts")
@@ -22,7 +22,7 @@ def load_prompt(component: str, *, instrument: str | None = None) -> str:
             raise ValueError("news_analysis requires instrument WIN or WDO")
         filename = f"news_analysis_{instrument.lower()}_v7.txt"
     elif component == "decision":
-        filename = "decision_v8.txt"
+        filename = "decision_v9.txt"
     elif component == "technical_interpretation":
         filename = "technical_interpretation_v4.txt"
     else:
