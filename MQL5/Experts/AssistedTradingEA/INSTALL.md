@@ -11,14 +11,14 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 cp .env.example .env
 chmod 600 .env
-# Edite .env e configure os modelos dos agentes e OPENROUTER_API_KEY
+# Edite .env e configure os modelos dos agentes e OPENAI_API_KEY
 .venv/bin/alembic upgrade head
 .venv/bin/python -m backend
 ```
 
 O serviço usa `127.0.0.1:9000` por padrão, e `InpBackendUrl` já vem preenchido como `http://127.0.0.1:9000/v1/analyze`. Se o backend estiver em outro endereço, altere esse campo nas propriedades do EA. Libere `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors** do terminal. `GET /health` informa as versões do serviço e do contrato. A requisição usa schema 1.5; atualize backend e EA em conjunto. O fluxo online produz evidência técnica, sem NEWS ou macro.
 
-Copie `.env.example` para `.env` e informe os modelos dos agentes online e `OPENROUTER_API_KEY` conforme [backend/README.md](../../../backend/README.md). Esse arquivo permanece local e está excluído do Git. NEWS não participa do fluxo online.
+Copie `.env.example` para `.env` e informe os modelos dos agentes online e `OPENAI_API_KEY` conforme [backend/README.md](../../../backend/README.md). O backend é agnóstico de provedor: qualquer serviço compatível com a API OpenAI funciona via `OPENAI_API_BASE_URL` (padrão OpenRouter). Esse arquivo permanece local e está excluído do Git. NEWS não participa do fluxo online.
 
 ## Instalar na instância correta
 

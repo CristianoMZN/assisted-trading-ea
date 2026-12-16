@@ -9,6 +9,9 @@ SERVICE_VERSION = "0.1.0"
 CONTRACT_VERSION = "1.5"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 9000
+# Any OpenAI-compatible provider can be selected with OPENAI_API_BASE_URL;
+# OpenRouter is only the out-of-the-box default.
+DEFAULT_OPENAI_API_BASE_URL = "https://openrouter.ai/api/v1"
 
 _AGENT_SETTINGS = {
     "decision": "AGENT_DECISION_ENABLED",
@@ -16,11 +19,10 @@ _AGENT_SETTINGS = {
     "technical_interpretation": "AGENT_TECHNICAL_INTERPRETATION_ENABLED",
 }
 _LEGACY_AGENT_SWITCHES = {
-    "decision": ("OPENROUTER_MODEL_DECISION",),
-    "news_analysis": ("OPENROUTER_MODEL_NEWS_ANALYSIS",),
+    "decision": (),
+    "news_analysis": (),
     "technical_interpretation": (
         "TECHNICAL_INTERPRETATION",
-        "OPENROUTER_MODEL_TECHNICAL_INTERPRETATION",
     ),
 }
 _BOOLEAN_VALUES = {
@@ -119,37 +121,51 @@ def decision_entry_strictness() -> int:
     return value
 
 
-def openrouter_model(agent: str = "decision") -> str:
-    """Return the configured OpenRouter model for an analysis agent.
+def openai_api_base_url() -> str:
+    """Return the base URL of an OpenAI-compatible chat-completions endpoint.
 
-    OPENROUTER_MODEL remains a compatibility fallback for existing installs.
+    Any provider implementing `POST {base}/chat/completions` can be used.
+    """
+    base_url = os.getenv("OPENAI_API_BASE_URL", DEFAULT_OPENAI_API_BASE_URL).strip()
+    if not base_url:
+        raise ValueError("OPENAI_API_BASE_URL must not be empty")
+    if not base_url.lower().startswith(("http://", "https://")):
+        raise ValueError("OPENAI_API_BASE_URL must start with http:// or https://")
+    return base_url.rstrip("/")
+
+
+def openai_api_model(agent: str = "decision") -> str:
+    """Return the configured model for an analysis agent.
+
+    OPENAI_MODEL remains a compatibility fallback for installs that configure a
+    single model for every agent.
     """
     setting_by_agent = {
-        "news_analysis": "OPENROUTER_MODEL_NEWS_ANALYSIS",
-        "technical_interpretation": "OPENROUTER_MODEL_TECHNICAL_INTERPRETATION",
-        "decision": "OPENROUTER_MODEL_DECISION",
+        "news_analysis": "OPENAI_MODEL_NEWS_ANALYSIS",
+        "technical_interpretation": "OPENAI_MODEL_TECHNICAL_INTERPRETATION",
+        "decision": "OPENAI_MODEL_DECISION",
     }
     try:
         setting_name = setting_by_agent[agent]
     except KeyError as exc:
-        raise ValueError(f"Unknown OpenRouter agent: {agent}") from exc
+        raise ValueError(f"Unknown model agent: {agent}") from exc
     configured = os.getenv(setting_name, "").strip()
     if configured.lower() in _BOOLEAN_VALUES:
         configured = ""
     if agent == "news_analysis" and not configured:
-        configured = os.getenv("OPENROUTER_MODEL_TECHNICAL_INTERPRETATION", "").strip()
+        configured = os.getenv("OPENAI_MODEL_TECHNICAL_INTERPRETATION", "").strip()
         if configured.lower() in _BOOLEAN_VALUES:
             configured = ""
     if configured:
         return configured
-    return configured or os.getenv("OPENROUTER_MODEL", "").strip()
+    return configured or os.getenv("OPENAI_MODEL", "").strip()
 
 
-def openrouter_timeout_seconds() -> float:
+def openai_api_timeout_seconds() -> float:
     try:
-        timeout = float(os.getenv("OPENROUTER_TIMEOUT_SECONDS", "60"))
+        timeout = float(os.getenv("OPENAI_API_TIMEOUT_SECONDS", "60"))
     except ValueError as exc:
-        raise ValueError("OPENROUTER_TIMEOUT_SECONDS must be a number") from exc
+        raise ValueError("OPENAI_API_TIMEOUT_SECONDS must be a number") from exc
     if not 0.5 <= timeout <= 120:
-        raise ValueError("OPENROUTER_TIMEOUT_SECONDS must be between 0.5 and 120")
+        raise ValueError("OPENAI_API_TIMEOUT_SECONDS must be between 0.5 and 120")
     return timeout

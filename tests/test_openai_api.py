@@ -1,10 +1,12 @@
 import asyncio
 import json
+import os
 import unittest
+from unittest.mock import patch
 
 import httpx
 
-from backend.openrouter import OpenRouterClient, OpenRouterError, validate_candidate, validate_news_analysis, validate_technical_interpretation
+from backend.openai_api import OpenAIApiClient, OpenAIApiError, validate_candidate, validate_news_analysis, validate_technical_interpretation
 
 
 def candidate(action="BUY"):
@@ -28,20 +30,30 @@ def provider_response(value):
     })
 
 
-class OpenRouterClientTests(unittest.TestCase):
+class OpenAIApiClientTests(unittest.TestCase):
+    def setUp(self):
+        # The unit suite must not inherit the developer's provider settings from
+        # .env: these tests exercise the default (OpenRouter) base URL.
+        self._env_patcher = patch.dict(os.environ)
+        self._env_patcher.start()
+        os.environ.pop("OPENAI_API_BASE_URL", None)
+
+    def tearDown(self):
+        self._env_patcher.stop()
+
     def run_async(self, awaitable):
         return asyncio.run(awaitable)
 
     def test_missing_key_fails_before_http_request(self):
-        client = OpenRouterClient(lambda: None, model="test/model", transport=httpx.MockTransport(lambda _request: self.fail("request must not be sent")))
-        with self.assertRaises(OpenRouterError) as caught:
+        client = OpenAIApiClient(lambda: None, model="test/model", transport=httpx.MockTransport(lambda _request: self.fail("request must not be sent")))
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(caught.exception.code, "provider_key_missing")
 
     def test_structured_candidate_is_validated_and_model_id_returned(self):
         def respond(request):
-            from backend.openrouter import DECISION_SCHEMA, OPENROUTER_CHAT_COMPLETIONS_URL
-            self.assertEqual(str(request.url), OPENROUTER_CHAT_COMPLETIONS_URL)
+            from backend.openai_api import DECISION_SCHEMA, chat_completions_url
+            self.assertEqual(str(request.url), chat_completions_url(client.base_url))
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.headers["authorization"], "Bearer secret-test-key")
             self.assertEqual(request.headers["content-type"], "application/json")
@@ -54,7 +66,7 @@ class OpenRouterClientTests(unittest.TestCase):
             self.assertNotIn("tools", body)
             return provider_response(candidate())
 
-        client = OpenRouterClient(
+        client = OpenAIApiClient(
             lambda: "secret-test-key",
             model="test/model",
             transport=httpx.MockTransport(respond),
@@ -65,7 +77,7 @@ class OpenRouterClientTests(unittest.TestCase):
 
     def test_technical_request_uses_its_own_model_and_schema(self):
         def respond(request):
-            from backend.openrouter import TECHNICAL_INTERPRETATION_SCHEMA
+            from backend.openai_api import TECHNICAL_INTERPRETATION_SCHEMA
             body = json.loads(request.content)
             self.assertEqual(body["model"], "test/technical")
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
@@ -73,7 +85,7 @@ class OpenRouterClientTests(unittest.TestCase):
             self.assertNotIn("tools", body)
             return provider_response({"trend": "sideways", "momentum": "mixed", "summary": "Contexto misto."})
 
-        client = OpenRouterClient(lambda: "secret-test-key", model="test/decision", technical_model="test/technical", transport=httpx.MockTransport(respond))
+        client = OpenAIApiClient(lambda: "secret-test-key", model="test/decision", technical_model="test/technical", transport=httpx.MockTransport(respond))
         result = self.run_async(client.interpret_technical({"snapshot": {}}))
         self.assertEqual(result["model_id"], "test/provider-model")
 
@@ -81,9 +93,9 @@ class OpenRouterClientTests(unittest.TestCase):
         self.assertEqual(validate_candidate({**candidate(), "scenario": "x" * 240})["scenario"], "x" * 240)
         for status, retryable in ((400, False), (429, True), (500, True)):
             with self.subTest(status=status):
-                client = OpenRouterClient(lambda: "secret-test-key", model="test/model", transport=httpx.MockTransport(
+                client = OpenAIApiClient(lambda: "secret-test-key", model="test/model", transport=httpx.MockTransport(
                     lambda _request: httpx.Response(status, text="secret-test-key private body")))
-                with self.assertRaises(OpenRouterError) as caught:
+                with self.assertRaises(OpenAIApiError) as caught:
                     self.run_async(client.decide({"market": "snapshot"}))
                 self.assertEqual(caught.exception.code, "provider_unavailable")
                 self.assertEqual(caught.exception.retryable, retryable)
@@ -94,24 +106,24 @@ class OpenRouterClientTests(unittest.TestCase):
         def timeout(_request):
             raise httpx.ReadTimeout("provider timeout")
 
-        client = OpenRouterClient(lambda: "secret-test-key", model="test/model", transport=httpx.MockTransport(timeout))
-        with self.assertRaises(OpenRouterError) as caught:
+        client = OpenAIApiClient(lambda: "secret-test-key", model="test/model", transport=httpx.MockTransport(timeout))
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(caught.exception.code, "provider_timeout")
         self.assertNotIn("secret-test-key", str(caught.exception))
 
     def test_output_outside_schema_is_rejected(self):
-        client = OpenRouterClient(
+        client = OpenAIApiClient(
             lambda: "secret-test-key",
             model="test/model",
             transport=httpx.MockTransport(lambda _request: provider_response({"action": "BUY"})),
         )
-        with self.assertRaises(OpenRouterError) as caught:
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(caught.exception.code, "invalid_model_output")
 
     def test_no_signal_uses_the_same_priceless_shape(self):
-        client = OpenRouterClient(
+        client = OpenAIApiClient(
             lambda: "secret-test-key",
             model="test/model",
             transport=httpx.MockTransport(lambda _request: provider_response(candidate("NO_SIGNAL"))),
@@ -121,7 +133,7 @@ class OpenRouterClientTests(unittest.TestCase):
         self.assertEqual(set(result), {"action", "confidence", "scenario", "model_id"})
 
     def test_decision_schema_requires_only_direction_confidence_and_scenario(self):
-        from backend.openrouter import DECISION_SCHEMA
+        from backend.openai_api import DECISION_SCHEMA
         self.assertEqual(set(DECISION_SCHEMA["properties"]), {"action", "confidence", "scenario"})
         self.assertEqual(set(DECISION_SCHEMA["required"]), {"action", "confidence", "scenario"})
 
@@ -131,7 +143,7 @@ class OpenRouterClientTests(unittest.TestCase):
             ("   ", "must be non-empty"),
             ("private " + "x" * 241, "exceeds 240 characters"),
         ):
-            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenRouterError) as caught:
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenAIApiError) as caught:
                 validate_candidate({**candidate(), "scenario": scenario})
             self.assertEqual(caught.exception.code, "invalid_model_output")
             self.assertIn(diagnostic, caught.exception.message)
@@ -157,7 +169,7 @@ class OpenRouterClientTests(unittest.TestCase):
             ("   ", "must be non-empty"),
             ("private " + "x" * 241, "exceeds 240 characters"),
         ):
-            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenRouterError) as caught:
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenAIApiError) as caught:
                 validate_technical_interpretation({**base, "summary": summary})
             self.assertIn(diagnostic, caught.exception.message)
             self.assertNotIn("private", caught.exception.message)
@@ -177,7 +189,7 @@ class OpenRouterClientTests(unittest.TestCase):
             summary = "x" * 241 if len(prompts) == 1 else "Viés indefinido; sinais técnicos mistos."
             return provider_response({"trend": "unclear", "momentum": "mixed", "summary": summary})
 
-        client = OpenRouterClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
+        client = OpenAIApiClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
         result = self.run_async(client.interpret_technical({"snapshot": {"candles": []}}))
         self.assertEqual(result["summary"], "Viés indefinido; sinais técnicos mistos.")
         self.assertEqual(len(prompts), 2)
@@ -190,8 +202,8 @@ class OpenRouterClientTests(unittest.TestCase):
             calls.append(1)
             return provider_response({"trend": "unclear", "momentum": "mixed", "summary": "private " + "x" * 241})
 
-        client = OpenRouterClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
-        with self.assertRaises(OpenRouterError) as caught:
+        client = OpenAIApiClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.interpret_technical({"snapshot": {"candles": []}}))
         self.assertEqual(caught.exception.code, "invalid_model_output")
         self.assertEqual(len(calls), 2)
@@ -204,8 +216,8 @@ class OpenRouterClientTests(unittest.TestCase):
             calls.append(1)
             raise httpx.ReadTimeout("provider timeout")
 
-        client = OpenRouterClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(timeout))
-        with self.assertRaises(OpenRouterError) as caught:
+        client = OpenAIApiClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(timeout))
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.interpret_technical({"snapshot": {"candles": []}}))
         self.assertEqual(caught.exception.code, "provider_timeout")
         self.assertEqual(len(calls), 1)
@@ -223,7 +235,7 @@ class OpenRouterClientTests(unittest.TestCase):
                 "items": [],
             })
 
-        client = OpenRouterClient(
+        client = OpenAIApiClient(
             lambda: "secret-test-key",
             news_model="test/news-model",
             transport=httpx.MockTransport(respond),
@@ -238,7 +250,7 @@ class OpenRouterClientTests(unittest.TestCase):
             })}}],
             "usage": {"server_tool_use": {"web_search_requests": 2, "web_fetch_requests": 0, "raw": "private tool output"}},
         })
-        client = OpenRouterClient(lambda: "secret", news_model="test/news", transport=httpx.MockTransport(lambda _request: response))
+        client = OpenAIApiClient(lambda: "secret", news_model="test/news", transport=httpx.MockTransport(lambda _request: response))
         result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
         self.assertEqual(result["tool_use"], {"web_search_requests": 2, "web_fetch_requests": 0})
         self.assertNotIn("private", json.dumps(result))
@@ -253,7 +265,7 @@ class OpenRouterClientTests(unittest.TestCase):
                 "tool_calls_executed": 1, "raw": "private tool output",
             }},
         })
-        client = OpenRouterClient(lambda: "secret", news_model="test/news", transport=httpx.MockTransport(lambda _request: response))
+        client = OpenAIApiClient(lambda: "secret", news_model="test/news", transport=httpx.MockTransport(lambda _request: response))
         result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
         self.assertEqual(result["tool_use"], {"web_search_requests": 1})
         self.assertNotIn("private", json.dumps(result))
@@ -264,25 +276,101 @@ class OpenRouterClientTests(unittest.TestCase):
                 "error": {"message": "No endpoints found that can handle the requested parameters"},
             })
 
-        client = OpenRouterClient(
+        client = OpenAIApiClient(
             lambda: "secret-test-key",
             news_model="test/news-model",
             transport=httpx.MockTransport(unsupported),
         )
-        with self.assertRaises(OpenRouterError) as caught:
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
         self.assertEqual(caught.exception.code, "model_parameters_unsupported")
         self.assertFalse(caught.exception.retryable)
 
+    def test_any_openai_compatible_base_url_is_used_verbatim(self):
+        seen = {}
+
+        def respond(request):
+            seen["url"] = str(request.url)
+            body = json.loads(request.content)
+            # OpenRouter-only routing hints must not reach other providers.
+            self.assertNotIn("provider", body)
+            self.assertNotIn("tools", body)
+            self.assertEqual(body["response_format"]["type"], "json_schema")
+            return provider_response(candidate())
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            model="test/model",
+            base_url="https://llm.example.com/v1/",
+            transport=httpx.MockTransport(respond),
+        )
+        self.assertFalse(client.openrouter_dialect)
+        result = self.run_async(client.decide({"market": "snapshot"}))
+        self.assertEqual(seen["url"], "https://llm.example.com/v1/chat/completions")
+        self.assertEqual(result["action"], "BUY")
+
+    def test_news_agent_fails_closed_without_web_tools(self):
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            news_model="test/news-model",
+            base_url="https://llm.example.com/v1",
+            transport=httpx.MockTransport(lambda _request: self.fail("request must not be sent")),
+        )
+        with self.assertRaises(OpenAIApiError) as caught:
+            self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
+        self.assertEqual(caught.exception.code, "model_parameters_unsupported")
+        self.assertFalse(caught.exception.retryable)
+
+    def test_provider_rejection_of_response_format_is_classified(self):
+        def unsupported(_request):
+            return httpx.Response(400, json={"error": {
+                "message": "Invalid parameter: response_format.json_schema is not supported",
+                "private": "secret provider detail",
+            }})
+
+        client = OpenAIApiClient(lambda: "secret-test-key", model="test/model", transport=httpx.MockTransport(unsupported))
+        with self.assertRaises(OpenAIApiError) as caught:
+            self.run_async(client.decide({"market": "snapshot"}))
+        self.assertEqual(caught.exception.code, "model_parameters_unsupported")
+        self.assertFalse(caught.exception.retryable)
+        self.assertNotIn("secret provider detail", caught.exception.message)
+
+    def test_openai_api_base_url_setting_is_validated(self):
+        from backend.config import DEFAULT_OPENAI_API_BASE_URL, openai_api_base_url
+
+        with patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_BASE_URL", None)
+            self.assertEqual(openai_api_base_url(), DEFAULT_OPENAI_API_BASE_URL)
+            os.environ["OPENAI_API_BASE_URL"] = "https://llm.example.com/v1/"
+            self.assertEqual(openai_api_base_url(), "https://llm.example.com/v1")
+            os.environ["OPENAI_API_BASE_URL"] = "llm.example.com"
+            with self.assertRaises(ValueError):
+                openai_api_base_url()
+
+    def test_model_settings_use_openai_api_names_and_ignore_openrouter(self):
+        from backend.config import openai_api_model
+
+        with patch.dict(os.environ):
+            for name in ("OPENAI_MODEL", "OPENAI_MODEL_DECISION", "OPENAI_MODEL_TECHNICAL_INTERPRETATION"):
+                os.environ.pop(name, None)
+            os.environ["OPENAI_MODEL_DECISION"] = "vendor/decision"
+            os.environ["OPENAI_MODEL"] = "vendor/fallback"
+            self.assertEqual(openai_api_model("decision"), "vendor/decision")
+            self.assertEqual(openai_api_model("technical_interpretation"), "vendor/fallback")
+            os.environ.pop("OPENAI_MODEL", None)
+            os.environ.pop("OPENAI_MODEL_DECISION", None)
+            os.environ["OPENROUTER_MODEL_DECISION"] = "legacy/model"
+            self.assertEqual(openai_api_model("decision"), "")
+
     def test_provider_http_failure_reports_safe_status_only(self):
-        client = OpenRouterClient(
+        client = OpenAIApiClient(
             lambda: "secret-test-key", model="test/model",
             transport=httpx.MockTransport(lambda _request: httpx.Response(429, text="private provider body")),
         )
-        with self.assertRaises(OpenRouterError) as caught:
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(caught.exception.code, "provider_unavailable")
-        self.assertEqual(caught.exception.message, "OpenRouter returned HTTP 429.")
+        self.assertEqual(caught.exception.message, "LLM provider returned HTTP 429.")
         self.assertNotIn("private provider body", caught.exception.message)
 
     def test_rate_limit_reports_safe_origin_without_provider_body(self):
@@ -290,17 +378,17 @@ class OpenRouterClientTests(unittest.TestCase):
             "message": "private provider body",
             "metadata": {"limit_source": "upstream_provider_shared_pool", "raw": "private upstream response"},
         }})
-        client = OpenRouterClient(
+        client = OpenAIApiClient(
             lambda: "secret-test-key", model="test/model",
             transport=httpx.MockTransport(lambda _request: response),
         )
-        with self.assertRaises(OpenRouterError) as caught:
+        with self.assertRaises(OpenAIApiError) as caught:
             self.run_async(client.decide({"market": "snapshot"}))
         self.assertIn("limit_source=upstream_provider_shared_pool", caught.exception.message)
         self.assertNotIn("private", caught.exception.message)
 
     def test_news_schema_error_reports_shape_without_content(self):
-        with self.assertRaises(OpenRouterError) as caught:
+        with self.assertRaises(OpenAIApiError) as caught:
             validate_news_analysis({"status": "available", "private_value": "do not log"}, "WDO")
         self.assertEqual(caught.exception.code, "invalid_model_output")
         self.assertIn("missing fields: items, summary", caught.exception.message)
@@ -310,7 +398,7 @@ class OpenRouterClientTests(unittest.TestCase):
     def test_invalid_news_summary_is_rejected_without_fabrication(self):
         for summary in ("", None, "x" * 601):
             with self.subTest(summary_type=type(summary).__name__):
-                with self.assertRaises(OpenRouterError) as caught:
+                with self.assertRaises(OpenAIApiError) as caught:
                     validate_news_analysis({"status": "no_relevant_news", "summary": summary, "items": []}, "WDO")
                 self.assertEqual(caught.exception.code, "invalid_model_output")
                 self.assertIn("summary", caught.exception.message)
@@ -341,7 +429,7 @@ class OpenRouterClientTests(unittest.TestCase):
             ({**item, "transmission_channel": "  "}, "transmission_channel text (must be non-empty)"),
             ({**item, "transmission_channel": "x" * 301}, "transmission_channel text (exceeds 300 characters)"),
         ):
-            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenRouterError) as caught:
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenAIApiError) as caught:
                 validate_news_analysis({**value, "items": [changed]}, "WDO")
             self.assertIn(diagnostic, caught.exception.message)
             self.assertNotIn("private", caught.exception.message)

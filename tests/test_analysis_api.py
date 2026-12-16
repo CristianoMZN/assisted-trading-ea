@@ -14,7 +14,7 @@ from backend.main import analyze, app
 from backend.macro_repository import MacroRepository
 from backend.models import MacroExecution
 from backend.repository import AnalysisRepository
-from backend.openrouter import OpenRouterError
+from backend.openai_api import OpenAIApiError
 from scripts.backend_contract import validate_response
 
 
@@ -153,7 +153,7 @@ class AnalysisApiTests(unittest.TestCase):
 
     def run_async(self, request, provider=None):
         provider = provider or FakeProvider()
-        with patch("backend.main.OpenRouterClient", return_value=provider), patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS must not run during POST")):
+        with patch("backend.main.OpenAIApiClient", return_value=provider), patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS must not run during POST")):
             response = asyncio.run(analyze(request))
         return response, json.loads(response.body), provider
 
@@ -168,7 +168,7 @@ class AnalysisApiTests(unittest.TestCase):
         with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true",
                                        "AGENT_DECISION_ENABLED": "true",
                                        "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true"}), \
-             patch("backend.main.OpenRouterClient", return_value=provider), \
+             patch("backend.main.OpenAIApiClient", return_value=provider), \
              patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS called")), \
              patch("backend.macro_repository.MacroRepository.get_latest", side_effect=AssertionError("cache read"), create=True):
             response = asyncio.run(send())
@@ -232,7 +232,7 @@ class AnalysisApiTests(unittest.TestCase):
         async def send():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.post("/v1/analyze", json=json.dumps(request))
-        with patch("backend.main.OpenRouterClient", return_value=provider):
+        with patch("backend.main.OpenAIApiClient", return_value=provider):
             response = asyncio.run(send())
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "actionable")
@@ -309,7 +309,7 @@ class AnalysisApiTests(unittest.TestCase):
     def test_provider_error_is_audited_without_actionable_decision(self):
         self.seed()
         request = market_request()
-        provider = FakeProvider(OpenRouterError("provider_timeout", "OpenRouter request timed out.", retryable=True))
+        provider = FakeProvider(OpenAIApiError("provider_timeout", "LLM provider request timed out.", retryable=True))
         response, body, _ = self.run_async(request, provider)
         self.assertEqual(response.status_code, 503)
         self.assertEqual(body["error"]["code"], "provider_timeout")

@@ -10,7 +10,7 @@ from unittest.mock import patch
 from backend.__main__ import main
 from backend.database import Base, make_engine
 from backend.macro_repository import MacroRepository
-from backend.openrouter import OpenRouterError
+from backend.openai_api import OpenAIApiError
 from sqlalchemy.orm import sessionmaker
 import httpx
 
@@ -40,7 +40,7 @@ class MacroRefreshTests(unittest.TestCase):
 
     def test_cli_refresh_persists_and_returns_safe_output_without_uvicorn(self):
         output = io.StringIO()
-        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenRouterClient", FakeProvider), patch("backend.macro_refresh.RSSNewsAdapter") as rss, patch("backend.__main__.uvicorn.run", side_effect=AssertionError("server must not start")), redirect_stdout(output):
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", FakeProvider), patch("backend.macro_refresh.RSSNewsAdapter") as rss, patch("backend.__main__.uvicorn.run", side_effect=AssertionError("server must not start")), redirect_stdout(output):
             rss.return_value.collect.return_value = []
             code = main(["refresh-macro", "--instrument", "WDO"])
         self.assertEqual(code, 0)
@@ -53,11 +53,11 @@ class MacroRefreshTests(unittest.TestCase):
         class InvalidProvider(FakeProvider):
             async def analyze_news(self, context):
                 self.calls += 1
-                raise OpenRouterError("invalid_model_output", "missing fields: summary", retryable=False)
+                raise OpenAIApiError("invalid_model_output", "missing fields: summary", retryable=False)
 
         provider = InvalidProvider(None)
         output = io.StringIO()
-        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenRouterClient", return_value=provider), patch("backend.macro_refresh.RSSNewsAdapter") as rss, redirect_stdout(output):
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), patch("backend.macro_refresh.RSSNewsAdapter") as rss, redirect_stdout(output):
             rss.return_value.collect.return_value = []
             code = main(["refresh-macro", "--instrument", "WIN"])
         self.assertEqual(code, 1)
@@ -73,11 +73,11 @@ class MacroRefreshTests(unittest.TestCase):
                 self.calls += 1
                 self.contexts.append(context)
                 if self.calls == 1:
-                    raise OpenRouterError("invalid_model_output", "A macroeconomic news item has an unsupported confirmation level.", retryable=False)
+                    raise OpenAIApiError("invalid_model_output", "A macroeconomic news item has an unsupported confirmation level.", retryable=False)
                 return {"status": "no_relevant_news", "summary": "No relevant facts.", "items": [], "model_id": "test/news"}
 
         provider = RecoveringProvider(None)
-        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenRouterClient", return_value=provider), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
             rss.return_value.collect.return_value = []
             success, message = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WIN"))
         self.assertTrue(success)
@@ -92,7 +92,7 @@ class MacroRefreshTests(unittest.TestCase):
                 return {"status": "unavailable", "summary": "Research failed.", "items": [],
                         "model_id": "test/news", "tool_use": {"web_search_requests": 1}}
 
-        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenRouterClient", UnavailableProvider), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", UnavailableProvider), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
             rss.return_value.collect.return_value = []
             success, message = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WDO"))
         self.assertFalse(success)
@@ -102,7 +102,8 @@ class MacroRefreshTests(unittest.TestCase):
 
     def test_recorded_provider_response_persists_versions_and_rss_without_secret(self):
         from backend.macro_refresh import refresh_macro
-        from backend.openrouter import OpenRouterClient
+        from backend.config import DEFAULT_OPENAI_API_BASE_URL
+        from backend.openai_api import OpenAIApiClient
         from backend.news import NewsSourceResult
         def recorded(request):
             body = json.loads(request.content)
@@ -118,7 +119,7 @@ class MacroRefreshTests(unittest.TestCase):
             })}}]})
         transport = httpx.MockTransport(recorded)
         feed = NewsSourceResult("unavailable", "feed.example", "2026-11-26T15:00:00Z", "2026-11-26T15:15:00Z", (), "Feed indisponível.")
-        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenRouterClient", side_effect=lambda _key: OpenRouterClient(lambda: "secret-test-key", news_model="test/news", transport=transport)), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", side_effect=lambda _key: OpenAIApiClient(lambda: "secret-test-key", news_model="test/news", base_url=DEFAULT_OPENAI_API_BASE_URL, transport=transport)), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
             rss.return_value.collect.return_value = [feed]
             success, message = asyncio.run(refresh_macro("WIN"))
         self.assertTrue(success)

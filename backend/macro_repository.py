@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from backend.config import macro_validity_minutes
 from backend.models import MacroExecution
-from backend.openrouter import NEWS_ANALYSIS_SCHEMA, OpenRouterError, validate_news_analysis
+from backend.openai_api import NEWS_ANALYSIS_SCHEMA, OpenAIApiError, validate_news_analysis
 
 
 def _utc(value: datetime) -> datetime:
@@ -33,7 +33,7 @@ def _validated_content(instrument: str, state: str, summary: object, items: obje
     stripped = [{key: item[key] for key in fields if key in item} for item in items]
     try:
         return validate_news_analysis({"status": state, "summary": summary, "items": stripped}, instrument)
-    except OpenRouterError as exc:
+    except OpenAIApiError as exc:
         raise ValueError(exc.message) from exc
 
 

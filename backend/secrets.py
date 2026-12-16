@@ -15,7 +15,12 @@ from backend.models import ProviderCredential
 
 KEYRING_SERVICE = "assisted-trading-backend"
 KEYRING_ACCOUNT = "credential-encryption-key"
-OPENROUTER_ENV = "OPENROUTER_API_KEY"
+API_KEY_ENV = "OPENAI_API_KEY"
+# Credentials saved before the provider-agnostic rename keep their old label so
+# the stored key remains usable; new writes always use PROVIDER_LABEL.
+PROVIDER_LABEL = "openai_api"
+_LEGACY_PROVIDER_LABELS = ("openrouter",)
+PROVIDER_LABELS = (PROVIDER_LABEL, *_LEGACY_PROVIDER_LABELS)
 
 
 class CredentialStorageUnavailable(RuntimeError):
@@ -43,7 +48,7 @@ def system_keyring() -> KeyringBackend:
         raise CredentialStorageUnavailable("OS credential vault is unavailable") from exc
 
 
-class OpenRouterCredentialStore:
+class ProviderCredentialStore:
     def __init__(self, session: Session, keyring_backend: KeyringBackend | None = None):
         self.session = session
         self.keyring_backend = keyring_backend
@@ -70,16 +75,25 @@ class OpenRouterCredentialStore:
         except Exception as exc:
             raise CredentialStorageUnavailable("OS credential vault returned an invalid encryption key") from exc
 
+    def _record(self) -> ProviderCredential | None:
+        statement = select(ProviderCredential).where(ProviderCredential.provider == PROVIDER_LABEL).limit(1)
+        record = self.session.scalars(statement).first()
+        if record is not None:
+            return record
+        statement = select(ProviderCredential).where(ProviderCredential.provider.in_(_LEGACY_PROVIDER_LABELS)).limit(1)
+        return self.session.scalars(statement).first()
+
     def store(self, api_key: str) -> None:
         if not isinstance(api_key, str) or not api_key.strip():
-            raise ValueError("OpenRouter API key must be non-empty")
+            raise ValueError("Provider API key must be non-empty")
         cipher = self._fernet(create=True)
         encrypted = cipher.encrypt(api_key.encode("utf-8"))
-        record = self.session.scalar(select(ProviderCredential).where(ProviderCredential.provider == "openrouter"))
+        record = self._record()
         if record is None:
-            record = ProviderCredential(provider="openrouter", encrypted_secret=encrypted, updated_at=datetime.now(timezone.utc))
+            record = ProviderCredential(provider=PROVIDER_LABEL, encrypted_secret=encrypted, updated_at=datetime.now(timezone.utc))
             self.session.add(record)
         else:
+            record.provider = PROVIDER_LABEL
             record.encrypted_secret = encrypted
             record.updated_at = datetime.now(timezone.utc)
         self.session.commit()
@@ -87,10 +101,10 @@ class OpenRouterCredentialStore:
     def get(self) -> str | None:
         # Runtime configuration (including the project .env) takes precedence,
         # while preserving compatibility with previously saved credentials.
-        configured_key = os.getenv(OPENROUTER_ENV)
+        configured_key = os.getenv(API_KEY_ENV)
         if configured_key:
             return configured_key
-        record = self.session.scalar(select(ProviderCredential).where(ProviderCredential.provider == "openrouter"))
+        record = self._record()
         if record is not None:
             try:
                 return self._fernet(create=False).decrypt(record.encrypted_secret).decode("utf-8")
@@ -99,9 +113,9 @@ class OpenRouterCredentialStore:
         return None
 
     def source(self) -> str:
-        if os.getenv(OPENROUTER_ENV):
+        if os.getenv(API_KEY_ENV):
             return "environment"
-        record = self.session.scalar(select(ProviderCredential).where(ProviderCredential.provider == "openrouter"))
+        record = self._record()
         if record is not None:
             try:
                 self._fernet(create=False).decrypt(record.encrypted_secret)

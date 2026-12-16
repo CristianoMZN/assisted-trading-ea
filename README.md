@@ -2,7 +2,7 @@
 
 > **Migração em andamento:** os fontes do frontend estão incompletos e não foram validados no MT5. Não implante nem opere esta revisão parcial.
 
-Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão OpenRouter e valida deterministicamente o plano de risco configurado antes de retornar a direção; entrada, stop loss e take profit são derivados pelo EA no momento da execução, a partir da cotação viva, do stop configurado e do RR. A análise online não coleta notícias nem consulta contexto macro.
+Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão no provedor LLM configurado (compatível com a API OpenAI) e valida deterministicamente o plano de risco configurado antes de retornar a direção; entrada, stop loss e take profit são derivados pelo EA no momento da execução, a partir da cotação viva, do stop configurado e do RR. A análise online não coleta notícias nem consulta contexto macro.
 
 ## Objetivo do MVP
 
@@ -23,7 +23,7 @@ MetaTrader 5 (EA/painel)
   ├─ exibição da decisão e boleta editável (quantidade)
   └─ decisão válida com automação ligada e gráfico sem posição → ordem a mercado com SL/TP
                               ├─ indicadores técnicos determinísticos
-                              └─ OpenRouter com chave BYOK local
+                              └─ provedor LLM compatível com a API OpenAI (padrão OpenRouter) com chave BYOK local
 ```
 
 O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indicadores do perfil atual: EMA9/20/50, RSI14, ATR14 e Daily VWAP. Esse é o perfil adotado como referência para testes do gráfico; a disponibilidade dos valores depende do histórico, do terminal e do broker. Nesta versão, o conjunto de indicadores recebido pela API é fixo; incluir outros indicadores exigirá ampliar o contrato e a coleta no EA. O backend também calcula SMA5/SMA20/RSI14/ATR14 quando há candles suficientes e registra evidências e versões. Os agentes interpretam os indicadores disponíveis pelas definições e valores recebidos, sem exigir que todos estejam presentes nem usar um indicador isolado como veto automático. O decisor propõe a direção, sujeita à validação determinística do plano derivado no backend. Se dados essenciais, provedor, armazenamento ou evidência não estiverem disponíveis, pode retornar sem sinal. O EA envia snapshots enquanto a automação estiver ligada e não houver posição aberta no símbolo. A disponibilidade de negócios/ticks e volume agressor depende do broker; campos indisponíveis são identificados como ausentes, nunca inventados.
@@ -60,7 +60,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 cp .env.example .env
 chmod 600 .env
-# Edite .env, configure AGENT_*_ENABLED, os modelos dos agentes e OPENROUTER_API_KEY
+# Edite .env, configure AGENT_*_ENABLED, os modelos dos agentes e OPENAI_API_KEY
 ```
 
 Depois, na raiz do repositório, aplique as migrações e inicie o servidor:
@@ -70,7 +70,7 @@ make migrate
 make backend  # primeiro plano; Ctrl+C encerra
 ```
 
-Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, os modelos dos agentes e a chave OpenRouter; esse arquivo é ignorado pelo Git. NEWS permanece inativo online. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
+Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, os modelos dos agentes e a chave do provedor (`OPENAI_API_KEY`); para usar outro provedor compatível com a API OpenAI, aponte `OPENAI_API_BASE_URL` para a base dele. Esse arquivo é ignorado pelo Git. NEWS permanece inativo online. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
 
 ## Comandos úteis
 

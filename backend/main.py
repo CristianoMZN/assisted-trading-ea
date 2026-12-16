@@ -18,11 +18,11 @@ from sqlalchemy.orm import Session
 
 from backend.config import CONTRACT_VERSION, SERVICE_VERSION, online_agent_enabled as agent_enabled, decision_entry_strictness
 from backend.database import get_session_factory
-from backend.openrouter import OpenRouterClient, OpenRouterError
+from backend.openai_api import OpenAIApiClient, OpenAIApiError
 from backend.prompts import ANALYSIS_VERSIONS, PROMPT_VERSIONS
 from backend.repository import AnalysisRepository
 from backend.risk import RiskValidationError, validate_operational_candidate
-from backend.secrets import OpenRouterCredentialStore
+from backend.secrets import ProviderCredentialStore
 from scripts.backend_contract import ContractError, validate_request
 from backend.technical import calculate_indicators
 
@@ -349,12 +349,12 @@ async def _analyze(payload: Any) -> JSONResponse:
     def provider_key() -> str | None:
         try:
             with get_session_factory()() as session:
-                return OpenRouterCredentialStore(session).get()
+                return ProviderCredentialStore(session).get()
         except SQLAlchemyError as exc:
-            log_storage_failure("load_openrouter_credential", request_id, exc)
-            raise OpenRouterError("credential_storage_unavailable", "Local credential storage is unavailable.", retryable=True) from exc
+            log_storage_failure("load_provider_credential", request_id, exc)
+            raise OpenAIApiError("credential_storage_unavailable", "Local credential storage is unavailable.", retryable=True) from exc
 
-    client = OpenRouterClient(provider_key)
+    client = OpenAIApiClient(provider_key)
     logger.info(
         "ANALYSIS MODELS request_id=%s configured=%s",
         request_id,
@@ -413,7 +413,7 @@ async def _analyze(payload: Any) -> JSONResponse:
             versions.append({"component": "decision_model", "version": candidate["model_id"], "model_id": candidate["model_id"]})
         elif agents["decision"]:
             log_analysis_stage(request_id, "decision", "skipped_stale")
-    except OpenRouterError as exc:
+    except OpenAIApiError as exc:
         logger.warning(
             "Analysis stage=%s state=failed request_id=%s error_code=%s message=%s duration_ms=%d",
             provider_stage,

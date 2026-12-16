@@ -18,8 +18,8 @@ Com cinco a 19 candles M5 válidos, SHALL calcular somente os indicadores possí
 - **WHEN** os candles ou campos não permitem calcular a análise configurada
 - **THEN** o resultado identifica os dados ausentes e não inventa indicadores
 
-### Requirement: Decisão de modelo usa OpenRouter configurado pelo operador
-A etapa de decisão SHALL usar a chave OpenRouter fornecida pelo próprio operador e um modelo configurado, produzindo apenas uma decisão estruturada, confiança calibrada e justificativa curta a partir do snapshot, dos indicadores determinísticos e das evidências técnicas disponíveis. Os agentes de interpretação técnica e decisão SHALL aceitar configurações de modelo independentes. Quando a interpretação técnica estiver habilitada, ela SHALL ser executada antes da decisão e fornecida como evidência contextual, sem substituir os indicadores ou as validações determinísticas.
+### Requirement: Decisão de modelo usa provedor compatível com a API OpenAI
+A etapa de decisão SHALL usar a chave do provedor compatível com a API OpenAI fornecida pelo próprio operador, apontada pela base configurada em `OPENAI_API_BASE_URL`, e um modelo configurado, produzindo apenas uma decisão estruturada, confiança calibrada e justificativa curta a partir do snapshot, dos indicadores determinísticos e das evidências técnicas disponíveis. Os agentes de interpretação técnica e decisão SHALL aceitar configurações de modelo independentes. Quando a interpretação técnica estiver habilitada, ela SHALL ser executada antes da decisão e fornecida como evidência contextual, sem substituir os indicadores ou as validações determinísticas.
 
 NEWS SHALL permanecer desativado no fluxo online, independentemente do valor de configurações legadas. O backend SHALL ignorar `AGENT_NEWS_ANALYSIS_ENABLED` para orquestração, não SHALL chamar RSS nem pesquisa web, e SHALL reportar `news_analysis: false` em `/health`. Uma configuração legada não SHALL ser representada como análise executada.
 
@@ -48,6 +48,14 @@ DECISION SHALL ser o agente principal e receber a lista e saídas dos agentes at
 #### Scenario: Chave ausente ou provedor indisponível
 - **WHEN** não há chave configurada ou a chamada de um agente ativo não pode ser concluída
 - **THEN** o backend retorna indisponibilidade sem criar recomendação de compra ou venda
+
+#### Scenario: Provedor alternativo compatível com a API OpenAI
+- **WHEN** o operador aponta `OPENAI_API_BASE_URL` para a base de um provedor diferente do padrão
+- **THEN** o backend envia a mesma chamada de chat completions para a base configurada, sem campos exclusivos de outro provedor, e mantém a validação fail-closed da saída
+
+#### Scenario: Provedor recusa a saída estruturada
+- **WHEN** o provedor recusa `response_format` ou as ferramentas exigidas
+- **THEN** o backend classifica a falha como `model_parameters_unsupported` e não reaproveita uma saída não validada
 
 ### Requirement: Decisão final é validada deterministicamente
 Antes de responder ao EA, o backend SHALL derivar o plano de execução a partir de `preferences.stop_distance_points` e `preferences.risk_reward` na cotação de referência, e validar direção, tick size, distância mínima do broker, custo e retorno líquido esperado. Um ponto de mercado equivale a 1,0 unidade de preço; a distância de stop é comparada em pontos de mercado, enquanto `stops_level_points` é convertido usando `symbol_properties.point`. SHALL arredondar a distância efetiva para baixo ao tick (mínimo 1 tick), calcular o alvo como múltiplo inteiro da relação 1:2 ou 1:3 e validar os limites do instrumento. Custos SHALL compor a perda estimada e o retorno líquido esperado SHALL permanecer positivo.

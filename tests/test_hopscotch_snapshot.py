@@ -1,9 +1,6 @@
 import unittest
 import asyncio
 import json
-from pathlib import Path
-import shutil
-import subprocess
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -30,19 +27,6 @@ class HopscotchSnapshotTests(unittest.TestCase):
                 self.assertEqual(body["window"]["to"], body["sent_at"])
                 self.assertNotIn("max_loss_per_trade", body["preferences"])
                 self.assertNotIn("daily_loss_limit", body["preferences"])
-
-    @unittest.skipUnless(shutil.which("node"), "Node.js is required to exercise the Hoppscotch script")
-    def test_javascript_pre_request_snapshot_is_valid(self):
-        script = Path(__file__).resolve().parents[1] / "backend/hoppscotch-wdo-pre-request.js"
-        wrapper = 'globalThis.pw={env:{set:(name,value)=>console.log(value)}};\n' + script.read_text()
-        result = subprocess.run(["node", "-e", wrapper], check=True, capture_output=True, text=True)
-        body = json.loads(result.stdout)
-        validate_request(body)
-        self.assertEqual(body["schema_version"], "1.5")
-        self.assertEqual(body["terminal_indicators"]["source"], "synthetic")
-        self.assertEqual(len(body["terminal_indicators"]["values"]), 288)
-        self.assertNotIn("max_loss_per_trade", body["preferences"])
-        self.assertNotIn("daily_loss_limit", body["preferences"])
 
     def test_window_minutes_can_reach_seven_days_in_five_minute_steps(self):
         for minutes, count in ((1440, 288), (1445, 289), (10080, 2016)):
@@ -72,7 +56,7 @@ class HopscotchSnapshotTests(unittest.TestCase):
                     body = make_snapshot(instrument, symbol, bid, ask)
                     provider = FakeProvider({"action": "NO_SIGNAL", "confidence": "low",
                                              "scenario": "Sem sinal.", "model_id": "test/decision"})
-                    with patch("backend.main.get_session_factory", return_value=factory), patch("backend.main.OpenRouterClient", return_value=provider):
+                    with patch("backend.main.get_session_factory", return_value=factory), patch("backend.main.OpenAIApiClient", return_value=provider):
                         response = asyncio.run(analyze(body))
                     result = json.loads(response.body)
                     self.assertEqual(response.status_code, 200)

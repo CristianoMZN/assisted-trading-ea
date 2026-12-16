@@ -17,4 +17,4 @@ Verificação registrada em 2026-11-26 para o contrato 1.1.
 
 ## Limites da verificação
 
-Os testes do EA são estáticos sobre o código-fonte. MetaEditor/terminal MetaTrader 5 não está disponível neste ambiente, então a compilação MQL5 e uma execução real de ordens/fechamento diário ainda precisam ser verificadas em uma instalação MT5 compatível. Não foram feitas chamadas a feeds reais nem ao OpenRouter; esses caminhos usam respostas controladas nos testes.
+Os testes do EA são estáticos sobre o código-fonte. MetaEditor/terminal MetaTrader 5 não está disponível neste ambiente, então a compilação MQL5 e uma execução real de ordens/fechamento diário ainda precisam ser verificadas em uma instalação MT5 compatível. Não foram feitas chamadas a feeds reais nem ao provedor LLM configurado; esses caminhos usam respostas controladas nos testes.

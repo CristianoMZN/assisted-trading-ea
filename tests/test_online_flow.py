@@ -9,7 +9,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.database import Base
 from backend.main import app
-from backend.openrouter import OpenRouterError
+from backend.openai_api import OpenAIApiError
 from backend.repository import AnalysisRepository
 from scripts.backend_contract import validate_response
 from tests.test_analysis_api import FakeProvider, market_request
@@ -40,7 +40,7 @@ class OnlineFlowTests(unittest.TestCase):
         async def run():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.post("/v1/analyze", json=request)
-        with patch("backend.main.OpenRouterClient", return_value=provider):
+        with patch("backend.main.OpenAIApiClient", return_value=provider):
             return asyncio.run(run())
 
     def test_actionable_and_no_signal_responses_and_audit(self):
@@ -94,7 +94,7 @@ class OnlineFlowTests(unittest.TestCase):
                 request = market_request(age_seconds=35 if case == "stale" else 0)
                 if case == "invalid":
                     request.pop("preferences")
-                provider = FakeProvider(OpenRouterError("provider_timeout", "Timed out.", retryable=True)) if case == "provider" else FakeProvider()
+                provider = FakeProvider(OpenAIApiError("provider_timeout", "Timed out.", retryable=True)) if case == "provider" else FakeProvider()
                 response = self.send(request, provider)
                 body = response.json()
                 self.assertEqual(body["schema_version"], "1.5")

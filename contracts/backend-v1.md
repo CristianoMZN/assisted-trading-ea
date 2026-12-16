@@ -166,7 +166,7 @@ Erros produzidos pelo endpoint usam este formato JSON. `request_id` é repetido 
 | --- | --- | --- |
 | 400 | `unsupported_schema_version` | `schema_version` não é `1.5`; corrigir/atualizar cliente, não repetir sem mudança. A versão 1.4 e anteriores não usam `preferences.stop_distance_points` nem a resposta sem preços de execução. |
 | 422 | `invalid_request` | JSON objeto foi decodificado, mas não cumpre o contrato; `message` descreve o campo/regra inválida. Corrigir a requisição. |
-| 503 | `provider_key_missing` | Credencial OpenRouter não configurada. |
+| 503 | `provider_key_missing` | Credencial da API do provedor LLM não configurada. |
 | 503 | `model_not_configured` | Modelo requerido pelo agente ativo não configurado. |
 | 503 | `credential_storage_unavailable` | O armazenamento local da credencial não pôde ser consultado. |
 | 503 | `provider_timeout` | Timeout do provedor; `retryable=true`. |

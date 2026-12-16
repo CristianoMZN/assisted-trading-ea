@@ -2,14 +2,14 @@
 
 ## Start
 
-From the repository root, create an isolated Python environment and install the service dependencies. Copy `.env.example` to `.env` and fill in the model and OpenRouter key once; the service and Alembic load this file automatically:
+From the repository root, create an isolated Python environment and install the service dependencies. Copy `.env.example` to `.env` and fill in the model and provider API key once; the service and Alembic load this file automatically:
 
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 cp .env.example .env
 chmod 600 .env
-# Edit .env, set agent switches/models and OPENROUTER_API_KEY
+# Edit .env, set agent switches/models and OPENAI_API_KEY
 make migrate
 make backend
 ```
@@ -18,7 +18,7 @@ make backend
 
 The POST route runs technical interpretation when enabled, then sends its output to DECISION. NEWS is disabled online regardless of legacy settings: the route never collects RSS, performs web research, or reads macro cache. `refresh-macro` remains a separate optional manual research/cache command.
 
-Keep `.env` local; it is excluded from Git. Environment variables exported by the shell take precedence over values in `.env`. For the OpenRouter key, `OPENROUTER_API_KEY` from the environment or `.env` takes precedence over a credential previously saved in the OS vault/database. The key is sent only by the backend to OpenRouter; never put it in EA inputs or request payloads.
+Keep `.env` local; it is excluded from Git. Environment variables exported by the shell take precedence over values in `.env`. For the provider key, `OPENAI_API_KEY` from the environment or `.env` takes precedence over a credential previously saved in the OS vault/database. The key is sent only by the backend to the configured LLM provider; never put it in EA inputs or request payloads.
 
 The service version is `0.1.0` and the contract version is `1.5`. It binds to `127.0.0.1:9000` by default. Override the bind address with `BACKEND_HOST`, the port with `BACKEND_PORT`, and the Uvicorn log level with `BACKEND_LOG_LEVEL` (`critical`, `error`, `warning`, `info`, `debug`, or `trace`). `BACKEND_PORT` must be an integer from 1 through 65535.
 
@@ -40,7 +40,7 @@ O teste usa o endpoint real `POST http://127.0.0.1:9000/v1/analyze`. Gere um sna
 .venv/bin/python -m backend generate-test-request --instrument WDO --broker-symbol WDOZ26 --bid 5422.0 --ask 5422.5 --window-minutes 1440
 ```
 
-`--window-minutes` aceita de `1440` (24 horas, padrão quando a opção é omitida) a `10080` (7 dias), em múltiplos de 5. O comando valida o corpo antes de imprimir o JSON com um novo `request_id`, timestamps atuais e candles M5 sintéticos. Gere um corpo novo antes de cada envio. Veja o [guia do Hoppscotch](HOPSCOTCH.md#enviar-um-snapshot-novo-pelo-endpoint-real) para copiar direto para a área de transferência.
+`--window-minutes` aceita de `1440` (24 horas, padrão quando a opção é omitida) a `10080` (7 dias), em múltiplos de 5. O comando valida o corpo antes de imprimir o JSON com um novo `request_id`, timestamps atuais e candles M5 sintéticos. Gere um corpo novo antes de cada envio.
 
 Comece com 24 horas nos testes. O backend envia o snapshot completo no contexto dos agentes de interpretação técnica e decisão quando eles estão habilitados. O gerador produz 288 candles em 24 horas e 2.016 em 7 dias. Uma janela maior aumenta o consumo de tokens e pode atingir o limite de contexto do modelo.
 
@@ -60,7 +60,7 @@ MACRO_VALIDITY_MINUTES=120 .venv/bin/python -m backend refresh-macro --instrumen
 
 O prazo começa quando a pesquisa termina e aparece como `valid_until` na saída do comando. A variável aplicada ao comando afeta apenas o **novo registro**; não revalida resultados já vencidos. A rota de análise não consulta esses registros.
 
-O comando gera preços e candles sintéticos para testar o fluxo, sem representar cotação real ou recomendação de negociação. O passo a passo detalhado e o diagnóstico de respostas estão em [`HOPSCOTCH.md`](HOPSCOTCH.md).
+O comando gera preços e candles sintéticos para testar o fluxo, sem representar cotação real ou recomendação de negociação. Cole a saída no corpo de uma requisição `POST /v1/analyze` de qualquer cliente HTTP (Hoppscotch, Postman, curl).
 
 ## Current analysis status
 
@@ -72,9 +72,9 @@ The technical prompt is versioned as `technical-interpretation-v3`. It uses the 
 
 The decision prompt is versioned as `market-decision-v9`. It reviews enabled subagent outputs against the snapshot, separate terminal/backend indicator sources, and attributed evidence using the effective entry strictness. At 0, one concrete M5 trigger can suffice. At 50, the agent looks for supporting context. At 100, it requires strong, converging evidence. All levels allow `NO_SIGNAL` and use the same deterministic risk checks. The backend logs the effective value with the request ID when calling DECISION. Human-readable `scenario` text is generated in Brazilian Portuguese; schema keys and fixed enum values remain unchanged.
 
-The `scenario` explanation must be a non-empty string of at most 240 characters and written in Brazilian Portuguese for display in the MetaTrader panel. If OpenRouter returns a malformed decision, the backend responds with `invalid_model_output` and a safe validation reason. Raw model responses are not persisted.
+The `scenario` explanation must be a non-empty string of at most 240 characters and written in Brazilian Portuguese for display in the MetaTrader panel. If the provider returns a malformed decision, the backend responds with `invalid_model_output` and a safe validation reason. Raw model responses are not persisted.
 
-An OpenRouter key can alternatively be saved encrypted in the local database, with its encryption key held in the operating system credential vault. The environment or `.env` value takes precedence. Do not put provider credentials in EA inputs or request payloads.
+A provider API key can alternatively be saved encrypted in the local database, with its encryption key held in the operating system credential vault. The environment or `.env` value takes precedence. Do not put provider credentials in EA inputs or request payloads.
 
 To save a key in the OS vault, run this from the repository root after migrations. `getpass` prompts without echoing the key:
 
@@ -82,19 +82,32 @@ To save a key in the OS vault, run this from the repository root after migration
 .venv/bin/python - <<'PY'
 from getpass import getpass
 from backend.database import get_session_factory
-from backend.secrets import OpenRouterCredentialStore
+from backend.secrets import ProviderCredentialStore
 
 with get_session_factory()() as session:
-    OpenRouterCredentialStore(session).store(getpass("OpenRouter API key: "))
+    ProviderCredentialStore(session).store(getpass("Provider API key: "))
 print("Credential saved encrypted in the local database; encryption key stored in the OS vault.")
 PY
 ```
 
-Run this under the same OS account and with the same `DATABASE_URL` as the service. If the OS vault is unavailable, configure the key in `.env` instead.
+Run this under the same OS account and with the same `DATABASE_URL` as the service. If the OS vault is unavailable, configure the key in `.env` instead. Credentials saved before the provider-agnostic rename keep their old database label and remain readable; the next save rewrites them under the current label.
 
-The optional legacy refresh command uses the comma-separated `NEWS_RSS_URLS` list of up to five HTTPS RSS or Atom URLs with a four-second timeout and a two-megabyte response limit. It stores `available`, `empty`, `unavailable`, or `not_configured` per source with collection timestamps. A failed feed remains distinct from a completed macro search with `no_relevant_news`. The online route does not use these feeds.
+The optional legacy refresh command runs web research through the configured provider and stores the immutable outcome with its validity window. A completed search with `no_relevant_news` remains distinct from a failed or unavailable research. The online route does not perform web research or read the macro cache.
 
-Set `OPENROUTER_MODEL_TECHNICAL_INTERPRETATION` and `OPENROUTER_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The separate legacy refresh command uses `OPENROUTER_MODEL_NEWS_ANALYSIS`, which also needs web search and fetch tools; it falls back to the technical model and then `OPENROUTER_MODEL`. Its web research may incur charges. `OPENROUTER_TIMEOUT_SECONDS` sets the shared request timeout (0.5–120 seconds; default 60). The old `OPENROUTER_MODEL` remains a fallback for existing installations when an agent-specific model is blank.
+## Provedor LLM compatível com a API OpenAI
+
+O backend é agnóstico de provedor: qualquer serviço que exponha `POST {base}/chat/completions` no formato da API OpenAI pode ser usado.
+
+| Aspecto | Comportamento |
+| --- | --- |
+| `OPENAI_API_BASE_URL` | Base do endpoint. Padrão `https://openrouter.ai/api/v1`; aceita `http://` ou `https://` e remove a barra final. Precisa de um caminho que exponha `/chat/completions`. |
+| `OPENAI_API_KEY` | Chave enviada como `Authorization: Bearer`. Pode vir do ambiente, do `.env` ou do cofre local. |
+| `OPENAI_MODEL_*` | Um modelo por agente; `OPENAI_MODEL` é o fallback quando o modelo do agente está vazio. |
+| `OPENAI_API_TIMEOUT_SECONDS` | Timeout compartilhado das chamadas (0,5–120 s; padrão 60). |
+| `response_format` | O corpo sempre pede `json_schema` estrito; a validação final é local e fail-closed. Se o provedor recusar o parâmetro (400/404/422), a resposta é classificada como `model_parameters_unsupported` em vez de retry silencioso. |
+| Dialeto OpenRouter | Campos exclusivos do OpenRouter (`provider.require_parameters` e as ferramentas `openrouter:web_search`/`web_fetch`) só são enviados quando a base configurada é `openrouter.ai`. |
+
+Set `OPENAI_MODEL_TECHNICAL_INTERPRETATION` and `OPENAI_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The separate legacy refresh command uses `OPENAI_MODEL_NEWS_ANALYSIS`, which also needs the OpenRouter web search and fetch tools: the news agent fails with `model_parameters_unsupported` when the configured base URL is not an OpenRouter endpoint, instead of asking a model to invent sources. Its web research may incur charges.
 
 ## Contrato de entrada e saída
 
@@ -146,7 +159,7 @@ Falhas internas não tratadas podem resultar em HTTP 500 no formato padrão do F
 | --- | --- | --- |
 | 400 | unsupported_schema_version | Campo schema_version ausente ou diferente de 1.5. |
 | 422 | invalid_request | Objeto JSON com campos/tipos/valores que não cumprem o contrato. JSON sintaticamente inválido pode receber o 422 padrão do FastAPI. |
-| 503 | provider_key_missing | Credencial OpenRouter não configurada. |
+| 503 | provider_key_missing | Credencial da API do provedor LLM não configurada. |
 | 503 | model_not_configured | Modelo necessário para agente ativo não configurado. |
 | 503 | credential_storage_unavailable | Armazenamento local da credencial indisponível. |
 | 503 | provider_timeout | Timeout do provedor; retryable=true. |
@@ -186,14 +199,14 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `AGENT_DECISION_ENTRY_STRICTNESS` | `50` | Default DECISION entry strictness from 0 to 100 when the request omits the setting. Invalid values prevent startup. |
 | `AGENT_NEWS_ANALYSIS_ENABLED` | ignored | Legacy setting ignored by the API; NEWS is always inactive online. |
 | `AGENT_TECHNICAL_INTERPRETATION_ENABLED` | `true` | Run the technical interpretation subagent. |
-| `NEWS_RSS_URLS` | unset | Feeds for the separate macro refresh command, up to five HTTPS RSS/Atom URLs. |
-| `OPENROUTER_MODEL_NEWS_ANALYSIS` | unset | Model for the separate macro refresh command using OpenRouter web search/fetch. |
-| `OPENROUTER_MODEL_TECHNICAL_INTERPRETATION` | unset | Model for the technical interpretation agent. |
-| `OPENROUTER_MODEL_DECISION` | unset | Model for the decision agent. |
-| `OPENROUTER_MODEL` | unset | Deprecated compatibility fallback for all three agents. |
-| `OPENROUTER_TIMEOUT_SECONDS` | `60` | Provider timeout (0.5–120 seconds). |
-| `OPENROUTER_API_KEY` | unset | OpenRouter credential; environment/`.env` value takes precedence over a saved vault credential. |
+| `OPENAI_API_BASE_URL` | `https://openrouter.ai/api/v1` | Base URL of any OpenAI-compatible chat-completions provider. |
+| `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the separate macro refresh command; needs the OpenRouter web tools. |
+| `OPENAI_MODEL_TECHNICAL_INTERPRETATION` | unset | Model for the technical interpretation agent. |
+| `OPENAI_MODEL_DECISION` | unset | Model for the decision agent. |
+| `OPENAI_MODEL` | unset | Fallback for all three agents when the agent-specific model is blank. |
+| `OPENAI_API_TIMEOUT_SECONDS` | `60` | Provider timeout (0.5–120 seconds). |
+| `OPENAI_API_KEY` | unset | Provider credential; environment/`.env` value takes precedence over a saved vault credential. |
 
-Use the DECISION and technical `AGENT_*_ENABLED` flags as the online switches. Boolean values in legacy `TECHNICAL_INTERPRETATION` or the corresponding `OPENROUTER_MODEL_*` variables are accepted as switches for compatibility, but those model settings should otherwise contain only model IDs. NEWS remains disabled online.
+Use the DECISION and technical `AGENT_*_ENABLED` flags as the online switches. A boolean value in the legacy `TECHNICAL_INTERPRETATION` variable is still accepted as a switch for compatibility; every other `OPENROUTER_*` variable is ignored, so existing `.env` files must be renamed to the `OPENAI_API_*`/`OPENAI_MODEL_*` names. Model settings should contain only model IDs. NEWS remains disabled online.
 
 The default database URL is `sqlite:///./data/assisted_trading.db`. Relative SQLite paths resolve from the repository root, independent of the service's working directory. Override it with `DATABASE_URL`, then apply schema updates with `.venv/bin/alembic upgrade head`. For SQLite the parent directory is created automatically. Database migrations are versioned under `backend/migrations/`. `ANALYSIS_RETENTION_DAYS` sets record retention (1–3650 days; default 30).

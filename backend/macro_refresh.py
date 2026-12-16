@@ -12,9 +12,9 @@ from backend.config import agent_enabled
 from backend.database import get_session_factory
 from backend.macro_repository import MacroRepository
 from backend.news import RSSNewsAdapter
-from backend.openrouter import OpenRouterClient, OpenRouterError
+from backend.openai_api import OpenAIApiClient, OpenAIApiError
 from backend.prompts import PROMPT_VERSIONS
-from backend.secrets import OpenRouterCredentialStore
+from backend.secrets import ProviderCredentialStore
 
 
 logger = logging.getLogger(__name__)
@@ -26,7 +26,7 @@ def _stamp(value: datetime) -> str:
 
 def _provider_key() -> str | None:
     with get_session_factory()() as session:
-        return OpenRouterCredentialStore(session).get()
+        return ProviderCredentialStore(session).get()
 
 
 async def refresh_macro(instrument: str) -> tuple[bool, str]:
@@ -38,7 +38,7 @@ async def refresh_macro(instrument: str) -> tuple[bool, str]:
     rss_evidence: list[dict] = []
     try:
         rss_evidence = [source.as_evidence() for source in RSSNewsAdapter().collect(instrument)]
-        client = OpenRouterClient(_provider_key)
+        client = OpenAIApiClient(_provider_key)
         context = {
             "instrument": {"logical_symbol": instrument},
             "as_of": _stamp(as_of),
@@ -49,7 +49,7 @@ async def refresh_macro(instrument: str) -> tuple[bool, str]:
             try:
                 result = await client.analyze_news(context)
                 break
-            except OpenRouterError as exc:
+            except OpenAIApiError as exc:
                 if exc.code != "invalid_model_output" or attempt:
                     raise
                 logger.warning("Macro research invalid output; retrying once instrument=%s diagnostic=%s", instrument, exc.message)
@@ -60,7 +60,7 @@ async def refresh_macro(instrument: str) -> tuple[bool, str]:
             detail = "Web research could not be completed."
             if counts:
                 detail += f" {counts}"
-            raise OpenRouterError("research_unavailable", detail, retryable=True)
+            raise OpenAIApiError("research_unavailable", detail, retryable=True)
         completed = datetime.now(timezone.utc)
         repository = MacroRepository(get_session_factory())
         record_id = repository.save_success(
@@ -69,7 +69,7 @@ async def refresh_macro(instrument: str) -> tuple[bool, str]:
         )
         valid_until = _stamp(completed + timedelta(minutes=repository.validity_minutes))
         return True, f"instrument={instrument} state={result['status']} cache_id={record_id} valid_until={valid_until}"
-    except OpenRouterError as exc:
+    except OpenAIApiError as exc:
         try:
             MacroRepository(get_session_factory()).save_failure(
                 instrument, as_of=as_of, completed_at=datetime.now(timezone.utc),

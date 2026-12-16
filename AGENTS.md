@@ -22,11 +22,11 @@ Este arquivo é o ponto de entrada para qualquer trabalho no projeto. Consulte o
 | Assunto | Referência principal |
 | --- | --- |
 | Visão geral, instalação e configuração do produto | [`README.md`](README.md) |
-| Backend, variáveis de ambiente, persistência, execução e Hoppscotch | [`backend/README.md`](backend/README.md), [`backend/HOPSCOTCH.md`](backend/HOPSCOTCH.md) |
+| Backend, variáveis de ambiente, persistência e execução | [`backend/README.md`](backend/README.md) |
 | Contrato HTTP EA ↔ backend, campos, limites, respostas e erros | [`contracts/backend-v1.md`](contracts/backend-v1.md) |
 | Exemplos de `/health`, request, resposta acionável, `no_signal` e erro | [`contracts/examples/`](contracts/examples/) |
 | Validação implementada do request e da resposta | [`scripts/backend_contract.py`](scripts/backend_contract.py), [`backend/main.py`](backend/main.py), [`backend/risk.py`](backend/risk.py) |
-| Agentes e integração OpenRouter | [`backend/openrouter.py`](backend/openrouter.py), [`backend/prompts.py`](backend/prompts.py), [`backend/prompts/`](backend/prompts/) |
+| Agentes e integração de provedor LLM (compatível com a API OpenAI) | [`backend/openai_api.py`](backend/openai_api.py), [`backend/prompts.py`](backend/prompts.py), [`backend/prompts/`](backend/prompts/) |
 | Indicadores e notícias | [`backend/technical.py`](backend/technical.py), [`backend/news.py`](backend/news.py) |
 | Instalação, entradas e uso da boleta | [`MQL5/Experts/AssistedTradingEA/INSTALL.md`](MQL5/Experts/AssistedTradingEA/INSTALL.md) |
 | EA, painel, configuração, resposta HTTP e execução | [`MQL5/Experts/AssistedTradingEA/AssistedTradingEA.mq5`](MQL5/Experts/AssistedTradingEA/AssistedTradingEA.mq5), [`MQL5/Experts/AssistedTradingEA/Include/`](MQL5/Experts/AssistedTradingEA/Include/) |
@@ -86,7 +86,7 @@ Campos aninhados aceitos:
 | `candles[]` | `timestamp`, `open`, `high`, `low`, `close`, `tick_volume`, `real_volume`, `buy_volume`, `sell_volume`. Preços finitos e coerentes (`low ≤ open/close ≤ high`); cada volume é inteiro não negativo ou `null`. |
 | `preferences` | `risk_reward` (`1:2` ou `1:3`), `stop_distance_points` (> 0, pontos de mercado: distância da entrada até o SL que o EA aplicará), `round_trip_cost_per_contract` (≥ 0) e `contracts` (> 0). `entry_strictness` é opcional, inteiro de 0 a 100. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50). Números monetários usam a moeda da conta. |
 
-Limites temporais e de candles, semântica de todos os campos e detalhes de validação estão no contrato normativo. O body não deve conter segredos ou credenciais. Para Hoppscotch/Postman, gere um snapshot novo antes de cada envio; não reutilize uma cotação antiga. O comando e as instruções estão em [`backend/HOPSCOTCH.md`](backend/HOPSCOTCH.md) e `backend/README.md`. Use a rota real `POST /v1/analyze`; o EA e a ferramenta de teste compartilham o mesmo contrato.
+Limites temporais e de candles, semântica de todos os campos e detalhes de validação estão no contrato normativo. O body não deve conter segredos ou credenciais. Para Hoppscotch/Postman, gere um snapshot novo antes de cada envio; não reutilize uma cotação antiga. O comando e as instruções estão em `backend/README.md`. Use a rota real `POST /v1/analyze`; o EA e a ferramenta de teste compartilham o mesmo contrato.
 
 #### Respostas de `POST /v1/analyze`
 
@@ -171,7 +171,7 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 ## Regras para manter esta documentação atualizada
 
 - Se mudar rota, campo, validação, limite, agente, resposta, erro ou regra de risco, compare a implementação em `backend/main.py`, `scripts/backend_contract.py` e `backend/risk.py` com `contracts/backend-v1.md`; atualize este índice, `backend/README.md` e os exemplos afetados na mesma alteração.
-- Se mudar o request, confira também `scripts/hopscotch_snapshot.py`, o gerador CLI, `backend/HOPSCOTCH.md` e os passos Hoppscotch/Postman. Não adicione uma rota para facilitar testes.
+- Se mudar o request, confira também `scripts/hopscotch_snapshot.py`, o gerador CLI (`backend generate-test-request`) e os passos de teste em `backend/README.md`. Não adicione uma rota para facilitar testes.
 - Se mudar entradas, estados ou execução da boleta, atualize `MQL5/Experts/AssistedTradingEA/INSTALL.md` e as especificações vivas correspondentes em `openspec/specs/`.
 - Não descreva análise de mercado ou emissão de ordem como concluída se não está no código. Não tente compilar MQL5 via Wine/local; validação final é feita pelo usuário no MetaEditor e terminal MT5.
 
