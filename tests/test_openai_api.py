@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import httpx
@@ -28,6 +29,15 @@ def provider_response(value):
         "model": "test/provider-model",
         "choices": [{"message": {"content": json.dumps(value)}}],
     })
+
+
+def split_user_prompt(content: str):
+    """Return (execution header, decoded context) from a user message."""
+    from backend.prompts import USER_PROMPT_JSON_MARKER
+    header, separator, payload = content.partition(USER_PROMPT_JSON_MARKER + "\n")
+    if not separator:
+        raise AssertionError("user prompt is missing the JSON payload marker")
+    return header, json.loads(payload)
 
 
 class OpenAIApiClientTests(unittest.TestCase):
@@ -62,7 +72,9 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.assertEqual(body["provider"], {"require_parameters": True})
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
             self.assertEqual(body["response_format"]["json_schema"]["schema"], DECISION_SCHEMA)
-            self.assertEqual(json.loads(body["messages"][1]["content"]), {"market": "snapshot"})
+            header, user_context = split_user_prompt(body["messages"][1]["content"])
+            self.assertIn("Dados da execução desta análise:", header)
+            self.assertEqual(user_context, {"market": "snapshot"})
             self.assertNotIn("tools", body)
             return provider_response(candidate())
 
@@ -82,6 +94,8 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.assertEqual(body["model"], "test/technical")
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
             self.assertEqual(body["response_format"]["json_schema"]["schema"], TECHNICAL_INTERPRETATION_SCHEMA)
+            self.assertIn("Dados da execução desta análise:", body["messages"][1]["content"])
+            self.assertEqual(split_user_prompt(body["messages"][1]["content"])[1], {"snapshot": {}})
             self.assertNotIn("tools", body)
             return provider_response({"trend": "sideways", "momentum": "mixed", "summary": "Contexto misto."})
 
@@ -227,6 +241,7 @@ class OpenAIApiClientTests(unittest.TestCase):
             body = json.loads(request.content)
             self.assertEqual(body["provider"], {"require_parameters": True})
             self.assertEqual(body["response_format"]["type"], "json_schema")
+            self.assertIn("Dados da execução desta análise:", body["messages"][1]["content"])
             self.assertEqual(len(body["tools"]), 2)
             self.assertEqual(body["tool_choice"], "required")
             return provider_response({
@@ -443,6 +458,44 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertNotIn("pressão sobre USD/BRL", load_prompt("news_analysis", instrument="WDO"))
         self.assertIn("páginas de especificação do contrato", load_prompt("news_analysis", instrument="WDO"))
         self.assertEqual(validate_news_analysis({"status": "no_relevant_news", "summary": "Nada relevante.", "items": []}, "WIN")["items"], [])
+
+
+class UserPromptAssemblyTests(unittest.TestCase):
+    def test_user_prompt_has_execution_header_and_intact_json(self):
+        from backend.prompts import USER_PROMPT_JSON_MARKER, build_user_prompt
+
+        context = {
+            "snapshot": {"request_id": "123e4567-e89b-42d3-a456-426614174000", "candles": [{"close": 5422.5}]},
+            "indicators": {"rsi_14": 51.2},
+        }
+        moment = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+        prompt = build_user_prompt(context, now=moment)
+        header, payload = split_user_prompt(prompt)
+        self.assertIn("Dados da execução desta análise:", header)
+        self.assertIn("2026-12-16T12:00:00+00:00", header)
+        self.assertIn("2026-12-16T09:00:00-03:00", header)
+        self.assertIn("America/Sao_Paulo", header)
+        self.assertIn("123e4567-e89b-42d3-a456-426614174000", header)
+        self.assertEqual(payload, context)
+        self.assertEqual(
+            prompt.split(USER_PROMPT_JSON_MARKER + "\n", 1)[1],
+            json.dumps(context, ensure_ascii=False, allow_nan=False),
+        )
+
+    def test_user_prompt_without_request_id_keeps_only_the_execution_data(self):
+        from backend.prompts import build_user_prompt
+
+        prompt = build_user_prompt({"snapshot": {}}, now=datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc))
+        self.assertNotIn("- request_id:", prompt)
+        self.assertIn("- fuso: America/Sao_Paulo", prompt)
+        self.assertEqual(split_user_prompt(prompt)[1], {"snapshot": {}})
+
+    def test_system_prompt_still_comes_from_the_versioned_file(self):
+        from backend.prompts import PROMPT_VERSIONS, load_prompt
+
+        decision = load_prompt("decision")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v9")
+        self.assertTrue(decision.startswith("VERSION: market-decision-v9"))
 
 
 if __name__ == "__main__":

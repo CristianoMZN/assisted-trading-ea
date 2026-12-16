@@ -57,6 +57,17 @@ DECISION SHALL ser o agente principal e receber a lista e saídas dos agentes at
 - **WHEN** o provedor recusa `response_format` ou as ferramentas exigidas
 - **THEN** o backend classifica a falha como `model_parameters_unsupported` e não reaproveita uma saída não validada
 
+### Requirement: Mensagens do modelo separadas em system e user
+O backend SHALL enviar a cada agente um system prompt definido em arquivo versionado em `backend/prompts/` e um user prompt montado em código, contendo o cabeçalho de execução (data/hora UTC e de Brasília, fuso e `request_id` quando disponível) e o payload JSON íntegro do snapshot, dos indicadores e das evidências.
+
+#### Scenario: Montagem da requisição
+- **WHEN** o backend chama um agente habilitado
+- **THEN** a mensagem system vem do arquivo versionado correspondente e a mensagem user traz os dados de execução seguidos do JSON, sem perder campos do contexto
+
+#### Scenario: Alteração do texto de instruções
+- **WHEN** o texto de instruções de um agente é alterado
+- **THEN** o arquivo versionado e `PROMPT_VERSIONS` são atualizados juntos e a versão persistida na análise identifica o prompt usado
+
 ### Requirement: Decisão final é validada deterministicamente
 Antes de responder ao EA, o backend SHALL derivar o plano de execução a partir de `preferences.stop_distance_points` e `preferences.risk_reward` na cotação de referência, e validar direção, tick size, distância mínima do broker, custo e retorno líquido esperado. Um ponto de mercado equivale a 1,0 unidade de preço; a distância de stop é comparada em pontos de mercado, enquanto `stops_level_points` é convertido usando `symbol_properties.point`. SHALL arredondar a distância efetiva para baixo ao tick (mínimo 1 tick), calcular o alvo como múltiplo inteiro da relação 1:2 ou 1:3 e validar os limites do instrumento. Custos SHALL compor a perda estimada e o retorno líquido esperado SHALL permanecer positivo.
 

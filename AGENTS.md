@@ -174,6 +174,7 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 - Se mudar rota, campo, validação, limite, agente, resposta, erro ou regra de risco, compare a implementação em `backend/main.py`, `scripts/backend_contract.py` e `backend/risk.py` com `contracts/backend-v1.md`; atualize este índice, `backend/README.md` e os exemplos afetados na mesma alteração.
 - Se mudar o request, confira também `scripts/hopscotch_snapshot.py`, o gerador CLI (`backend generate-test-request`) e os passos de teste em `backend/README.md`. Não adicione uma rota para facilitar testes.
 - Se mudar entradas, estados ou execução da boleta, atualize `MQL5/Experts/AssistedTradingEA/INSTALL.md` e as especificações vivas correspondentes em `openspec/specs/`.
+- Se mudar um system prompt, o arquivo versionado em `backend/prompts/` e `PROMPT_VERSIONS` mudam juntos; se mudar a montagem do user prompt em `backend/prompts.py`, atualize `backend/README.md` e as especificações vivas correspondentes na mesma alteração.
 - Não descreva análise de mercado ou emissão de ordem como concluída se não está no código. Não tente compilar MQL5 via Wine/local; validação final é feita pelo usuário no MetaEditor e terminal MT5.
 
 ## Versionamento das alterações

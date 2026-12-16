@@ -21,7 +21,7 @@ from backend.config import (
     openai_api_model,
     openai_api_timeout_seconds,
 )
-from backend.prompts import load_prompt
+from backend.prompts import build_user_prompt, load_prompt
 
 
 # Server-side web research tools exist only in the OpenRouter dialect of the
@@ -237,7 +237,7 @@ class OpenAIApiClient:
             "stream": False,
             "messages": [
                 {"role": "system", "content": prompt},
-                {"role": "user", "content": json.dumps(context, ensure_ascii=False, allow_nan=False)},
+                {"role": "user", "content": build_user_prompt(context)},
             ],
             "response_format": {
                 "type": "json_schema",

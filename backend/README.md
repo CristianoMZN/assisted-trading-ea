@@ -94,6 +94,8 @@ Run this under the same OS account and with the same `DATABASE_URL` as the servi
 
 The optional legacy refresh command runs web research through the configured provider and stores the immutable outcome with its validity window. A completed search with `no_relevant_news` remains distinct from a failed or unavailable research. The online route does not perform web research or read the macro cache.
 
+As duas mensagens de cada chamada ao modelo são montadas em camadas distintas: a mensagem `system` é o arquivo versionado correspondente em `backend/prompts/`, carregado por `load_prompt`; a mensagem `user` é montada em código por `build_user_prompt`, em `backend/prompts.py`, e traz o cabeçalho de execução (data/hora UTC e de Brasília, fuso e `request_id` quando disponível), o marcador `--- CONTEXTO (JSON) ---` e o payload JSON íntegro do snapshot, dos indicadores e das evidências. Alterar o texto de instruções exige novo arquivo e nova versão em `PROMPT_VERSIONS`; alterar o user prompt é alteração de código.
+
 ## Provedor LLM compatível com a API OpenAI
 
 O backend é agnóstico de provedor: qualquer serviço que exponha `POST {base}/chat/completions` no formato da API OpenAI pode ser usado.
