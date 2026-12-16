@@ -164,6 +164,7 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 
 - Na primeira instalação, a automação depende de confirmação manual da conferência do histórico. O código prevê inicialização automática por padrão após as travas. Com automação desligada, **ANALISAR AGORA** consulta o backend e mostra a recomendação sem enviar ordem; **APLICAR RECOMENDAÇÃO** envia a mercado apenas uma recomendação atual, válida e acionável.
 - Com automação ligada, polling periódico pode enviar a mercado uma recomendação acionável sem confirmação por operação.
+- Com automação ligada, **POLLING AGORA**, ao lado do campo `Polling (min)`, dispara na hora esse mesmo ciclo e reposiciona o próximo polling automático para um intervalo completo depois da consulta. O botão fica desabilitado com automação desligada, backend não configurado, consulta em andamento, execução pendente ou bloqueada, limite diário atingido ou posição/ordem ativa.
 - O polling para com posição ou ordem ativa no símbolo. `no_signal`, erro, fixture, resposta vencida ou invalidação de risco não podem originar ordem.
 - Ao mudar volume ou limites após a análise, a recomendação atual é invalidada e deve ser analisada novamente.
 - A fixture é somente demonstração e nunca envia ordem. O EA valida o resultado da execução/transação; o aceite inicial de `OrderSend` sozinho não prova que houve execução.

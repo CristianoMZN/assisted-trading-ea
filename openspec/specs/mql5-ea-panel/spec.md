@@ -55,7 +55,7 @@ O EA SHALL comunicar indisponibilidade de dados, serviço, resposta vencida e bl
 - **THEN** painel informa os dados ausentes e não envia uma captura declarada como completa
 
 ### Requirement: Automação e polling são controláveis pelo cliente
-O painel SHALL refletir o estado inicial configurado no código-fonte, ligado por padrão, permitir ativar e desativar a automação e expor intervalo de polling de 1 a 5 minutos. O estado de exposição e pausa SHALL ficar visível.
+O painel SHALL refletir o estado inicial configurado no código-fonte, ligado por padrão, permitir ativar e desativar a automação, expor intervalo de polling de 1 a 5 minutos e oferecer polling manual imediato enquanto a automação estiver ativa. O estado de exposição e pausa SHALL ficar visível.
 
 #### Scenario: Automação ativada
 - **WHEN** a automação é iniciada com configurações válidas
@@ -64,6 +64,14 @@ O painel SHALL refletir o estado inicial configurado no código-fonte, ligado po
 #### Scenario: Posição aberta
 - **WHEN** existe posição ou ordem ativa no símbolo configurado
 - **THEN** o painel informa que o polling está pausado até cessar a exposição
+
+#### Scenario: Polling manual com automação ativa
+- **WHEN** a automação está ligada, o backend está configurado, não há consulta em andamento, execução pendente ou bloqueada, limite diário atingido nem posição/ordem ativa, e o operador aciona o botão de polling ao lado do intervalo
+- **THEN** o EA dispara imediatamente o mesmo ciclo do polling automático e reposiciona o próximo intervalo a partir dessa consulta
+
+#### Scenario: Polling manual indisponível
+- **WHEN** a automação está desligada ou o estado operacional impede nova consulta
+- **THEN** o painel mantém o botão de polling desabilitado e informa o estado que impede a ação, sem iniciar consulta nem enviar ordem
 
 ### Requirement: Painel configura preferências de risco e custo
 O painel SHALL permitir configurar relação risco-retorno 1:2 ou 1:3, distância do stop loss em pontos, custo estimado de ida e volta por contrato, contratos e limite de perda diária local em pontos. Não SHALL exigir limites financeiros diários ou por operação.

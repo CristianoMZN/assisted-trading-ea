@@ -203,6 +203,20 @@ void PanelCreate(const double initial_volume, const int initial_interval, const 
    PanelCreateEdit(PANEL_PREFIX + "VOLUME", 300, 424, 100, DoubleToString(initial_volume, 2));
    PanelCreateEdit(PANEL_PREFIX + "INTERVAL", 300, 452, 72, IntegerToString(initial_interval));
 
+   string poll_now_name = PANEL_PREFIX + "POLL_NOW";
+   if(ObjectFind(0, poll_now_name) < 0)
+      ObjectCreate(0, poll_now_name, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_XDISTANCE, 380);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_YDISTANCE, 452);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_XSIZE, 130);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_YSIZE, 22);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_FONTSIZE, 9);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_COLOR, clrWhite);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_BGCOLOR, C'65,70,76');
+   ObjectSetString(0, poll_now_name, OBJPROP_TEXT, "POLLING AGORA");
+   ObjectSetInteger(0, poll_now_name, OBJPROP_HIDDEN, true);
+
    string analyze_name = PANEL_PREFIX + "ANALYZE";
    if(ObjectFind(0, analyze_name) < 0)
       ObjectCreate(0, analyze_name, OBJ_BUTTON, 0, 0, 0);
@@ -290,6 +304,17 @@ void PanelSetActionAvailability(const bool analysis_enabled, const bool apply_en
      }
   }
 
+void PanelSetPollAvailability(const bool enabled, const string text)
+  {
+   string poll_now_name = PANEL_PREFIX + "POLL_NOW";
+   if(ObjectFind(0, poll_now_name) < 0)
+      return;
+   ObjectSetString(0, poll_now_name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_SELECTABLE, enabled);
+   ObjectSetInteger(0, poll_now_name, OBJPROP_BGCOLOR, (enabled ? C'150,100,30' : C'65,70,76'));
+   ObjectSetInteger(0, poll_now_name, OBJPROP_STATE, false);
+  }
+
 double PanelReadVolume()
   {
    string value = ObjectGetString(0, PANEL_PREFIX + "VOLUME", OBJPROP_TEXT);
@@ -334,10 +359,12 @@ bool PanelHandleChartEvent(const int id, const string &object_name, bool &automa
                            double &volume, int &interval_minutes, string &risk_reward,
                             double &stop_distance_points,
                            double &round_trip_cost, double &daily_loss_limit,
-                           bool &manual_analysis_requested, bool &manual_apply_requested)
+                           bool &manual_analysis_requested, bool &manual_apply_requested,
+                           bool &manual_poll_requested)
   {
    manual_analysis_requested = false;
    manual_apply_requested = false;
+   manual_poll_requested = false;
    if(id == CHARTEVENT_OBJECT_CLICK && object_name == PANEL_PREFIX + "ANALYZE")
      {
       manual_analysis_requested = true;
@@ -347,6 +374,12 @@ bool PanelHandleChartEvent(const int id, const string &object_name, bool &automa
    if(id == CHARTEVENT_OBJECT_CLICK && object_name == PANEL_PREFIX + "APPLY")
      {
       manual_apply_requested = true;
+      ObjectSetInteger(0, object_name, OBJPROP_STATE, false);
+      return true;
+     }
+   if(id == CHARTEVENT_OBJECT_CLICK && object_name == PANEL_PREFIX + "POLL_NOW")
+     {
+      manual_poll_requested = true;
       ObjectSetInteger(0, object_name, OBJPROP_STATE, false);
       return true;
      }
@@ -545,6 +578,24 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    else if(execution_blocked) { analyze_text = "EXECUÇÃO BLOQUEADA"; apply_text = "EXECUÇÃO BLOQUEADA"; }
    else if(!manual_actions_allowed) { analyze_text = "ANÁLISE INDISPONÍVEL"; apply_text = "APLICAÇÃO INDISPONÍVEL"; }
    PanelSetActionAvailability(analyze_enabled, apply_enabled, analyze_text, apply_text);
+   // The manual poll button only forces the automatic cycle while automation is
+   // on; with automation off ANALISAR AGORA is the manual path.
+   bool poll_enabled = automation_enabled && manual_actions_allowed && !analysis_in_progress &&
+                       !execution_pending && !execution_blocked && !position_open;
+   string poll_text = "POLLING AGORA";
+   if(!automation_enabled)
+      poll_text = "AUTOMAÇÃO DESLIGADA";
+   else if(analysis_in_progress)
+      poll_text = "ANÁLISE EM ANDAMENTO";
+   else if(execution_pending)
+      poll_text = "AGUARDANDO EXECUÇÃO";
+   else if(position_open)
+      poll_text = "EXPOSIÇÃO ATIVA";
+   else if(execution_blocked)
+      poll_text = "EXECUÇÃO BLOQUEADA";
+   else if(!manual_actions_allowed)
+      poll_text = "INDISPONÍVEL";
+   PanelSetPollAvailability(poll_enabled, poll_text);
    PanelSetAutomation(automation_enabled);
    ChartRedraw(0);
   }

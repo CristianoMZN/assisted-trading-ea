@@ -540,7 +540,6 @@ bool ApplyCurrentAnalysis(const bool manual)
                                            g_analysis.direction, DoubleToString(g_contracts, 4),
                                            DoubleToString(g_stop_distance_points, 2),
                                            g_analysis.risk_reward)))
-                                          g_analysis.risk_reward)))
      {
       UpdatePanel();
       return false;
@@ -1002,10 +1001,12 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    bool was_enabled = g_automation_enabled;
    bool manual_analysis_requested = false;
    bool manual_apply_requested = false;
+   bool manual_poll_requested = false;
     if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
                               requested_risk_reward, requested_stop_distance,
                               requested_cost, requested_daily_loss,
-                              manual_analysis_requested, manual_apply_requested))
+                              manual_analysis_requested, manual_apply_requested,
+                              manual_poll_requested))
        return;
     if(id == CHARTEVENT_OBJECT_CLICK &&
        (sparam == "ATEA_HISTORY_HELP" || sparam == "ATEA_HISTORY_HELP_CLOSE"))
@@ -1030,6 +1031,35 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(manual_apply_requested)
      {
       ApplyCurrentAnalysis(true);
+      return;
+     }
+   if(manual_poll_requested)
+     {
+      // Forces the automatic cycle now and restarts the interval countdown from
+      // this consultation instead of the previous timer phase.
+      string poll_block = "";
+      if(!g_automation_enabled)
+         poll_block = "automação desligada";
+      else if(InpUseFixture || StringLen(InpBackendUrl) == 0)
+         poll_block = "backend não configurado";
+      else if(g_analysis_in_progress)
+         poll_block = "consulta já em andamento";
+      else if(g_execution_pending)
+         poll_block = "execução pendente";
+      else if(g_execution_blocked || g_daily_limit_reached)
+         poll_block = "execução bloqueada ou limite diário atingido";
+      else if(HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
+         poll_block = "posição ou ordem ativa no símbolo";
+      if(StringLen(poll_block) > 0)
+        {
+         g_status = "Polling manual indisponível: " + poll_block;
+         UpdatePanel();
+         return;
+        }
+      RunAnalysis(false);
+      EventKillTimer();
+      if(!EventSetTimer(g_poll_interval_minutes * 60))
+         Print("Não foi possível reposicionar o timer de polling: ", GetLastError());
       return;
      }
    bool risk_setting_changed = (id == CHARTEVENT_OBJECT_ENDEDIT &&
