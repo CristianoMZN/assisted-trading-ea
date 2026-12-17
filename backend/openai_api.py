@@ -11,7 +11,7 @@ import json
 import re
 import secrets
 import string
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from typing import Any, Callable
 
@@ -129,6 +129,88 @@ MACRO_NEWS_DOMAINS = [
     "ecb.europa.eu", "imf.org", "bis.org", "oecd.org", "worldbank.org", "opec.org",
     "reuters.com", "bloomberg.com", "ft.com", "wsj.com", "valor.globo.com", "estadao.com.br", "apnews.com",
 ]
+# Structured macroeconomic report (v8). The report carries one aggregate
+# assessment for the decision agent, the macro factors behind it, the
+# economic calendar around it, and the verified sources it came from.
+MACRO_REPORT_VERSION = "macroeconomic-report-v8"
+MACRO_BIAS_VALUES = ("supports_upside", "supports_downside", "neutral", "unclear")
+MACRO_EFFECT_VALUES = ("supports_upside", "supports_downside", "mixed", "unclear")
+MACRO_FACTOR_VALUES = (
+    "fed_policy", "bcb_policy", "inflation", "labor_us",
+    "fiscal_br", "external_flows", "risk_sentiment", "other",
+)
+MACRO_HORIZON_VALUES = ("intraday", "session", "days")
+MACRO_CONFIRMATION_VALUES = ("official_confirmation", "independently_reported", "single_report", "unverified_rumor")
+MACRO_REPORT_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "status": {"type": "string", "enum": ["available", "no_relevant_news", "unavailable"], "description": "Use exactly one enum value: available with drivers and sources, no_relevant_news after a completed research without a material fact, unavailable if the research failed."},
+        "summary": {"type": "string", "maxLength": 600},
+        "assessment": {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "bias": {"type": "string", "enum": list(MACRO_BIAS_VALUES), "description": "Use exactly one enum value: supports_upside, supports_downside, neutral or unclear."},
+                "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                "horizon": {"type": "string", "enum": list(MACRO_HORIZON_VALUES), "description": "Use exactly one enum value: intraday, session or days."},
+                "attention": {"type": "string", "enum": ["low", "medium", "high"]},
+                "rationale": {"type": "string", "maxLength": 300},
+                "invalidators": {"type": "string", "maxLength": 200},
+            },
+            "required": ["bias", "confidence", "horizon", "attention", "rationale", "invalidators"],
+        },
+        "drivers": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "factor": {"type": "string", "enum": list(MACRO_FACTOR_VALUES)},
+                    "direction": {"type": "string", "enum": list(MACRO_EFFECT_VALUES)},
+                    "detail": {"type": "string", "maxLength": 300},
+                    "channel": {"type": "string", "maxLength": 300},
+                    "relevance": {"type": "string", "enum": ["high", "medium"]},
+                },
+                "required": ["factor", "direction", "detail", "channel", "relevance"],
+            },
+        },
+        "events": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "name": {"type": "string", "maxLength": 120},
+                    "time_brl": {"type": ["string", "null"]},
+                    "state": {"type": "string", "enum": ["released", "upcoming"]},
+                    "impact": {"type": "string", "enum": list(MACRO_EFFECT_VALUES)},
+                    "expectation_vs_result": {"type": "string", "maxLength": 200},
+                },
+                "required": ["name", "time_brl", "state", "impact", "expectation_vs_result"],
+            },
+        },
+        "sources": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "title": {"type": "string", "maxLength": 240},
+                    "url": {"type": "string", "maxLength": 1000},
+                    "published_at": {"type": ["string", "null"]},
+                    "confirmation": {"type": "string", "enum": list(MACRO_CONFIRMATION_VALUES)},
+                    "relevance": {"type": "string", "enum": ["high", "medium"]},
+                },
+                "required": ["title", "url", "published_at", "confirmation", "relevance"],
+            },
+        },
+    },
+    "required": ["status", "summary", "assessment", "drivers", "events", "sources"],
+}
 MACRO_PRIMARY_DOMAINS = {
     "bcb.gov.br", "ibge.gov.br", "gov.br", "tesourotransparente.gov.br", "b3.com.br",
     "federalreserve.gov", "fred.stlouisfed.org", "bls.gov", "bea.gov", "home.treasury.gov", "census.gov", "cftc.gov",
@@ -289,7 +371,8 @@ class OpenAIApiClient:
                 retryable=False,
             )
 
-    async def _complete(self, context: dict, *, agent: str, model: str, schema: dict, prompt: str, schema_name: str) -> dict:
+    async def _complete(self, context: dict, *, agent: str, model: str, schema: dict, prompt: str, schema_name: str,
+                        validator: Callable[[Any, str | None], dict] | None = None) -> dict:
         api_key = self.api_key_provider()
         if not api_key:
             raise OpenAIApiError("provider_key_missing", "The provider API key is not configured.", retryable=False)
@@ -351,7 +434,11 @@ class OpenAIApiClient:
         elif agent == "technical_interpretation":
             result = validate_technical_interpretation(candidate)
         else:
-            result = validate_news_analysis(candidate, instrument=context.get("instrument", {}).get("logical_symbol"))
+            instrument = context.get("instrument", {}).get("logical_symbol")
+            if validator is not None:
+                result = validator(candidate, instrument)
+            else:
+                result = validate_news_analysis(candidate, instrument=instrument)
             counts = _extract_tool_use_counts(payload.get("usage") if isinstance(payload, dict) else None)
             if counts:
                 result["tool_use"] = counts
@@ -418,13 +505,27 @@ class OpenAIApiClient:
         return stripped
 
     async def analyze_news(self, context: dict) -> dict:
+        instrument = context.get("instrument", {}).get("logical_symbol")
+        if instrument == "WDO":
+            # WDO already runs the structured macroeconomic report (v8).
+            return await self._complete(
+                context,
+                agent="news_analysis",
+                model=self.news_model,
+                schema=MACRO_REPORT_SCHEMA,
+                prompt=load_prompt("news_analysis", instrument="WDO"),
+                schema_name="macroeconomic_report",
+                validator=validate_macro_report,
+            )
+        # WIN keeps the legacy news research until its own prompt is rewritten.
         return await self._complete(
             context,
             agent="news_analysis",
             model=self.news_model,
             schema=NEWS_ANALYSIS_SCHEMA,
-            prompt=load_prompt("news_analysis", instrument=context.get("instrument", {}).get("logical_symbol")),
+            prompt=load_prompt("news_analysis", instrument="WIN"),
             schema_name="macroeconomic_news_analysis",
+            validator=validate_news_analysis,
         )
 
     async def interpret_technical(self, context: dict) -> dict:
@@ -478,6 +579,174 @@ def validate_technical_interpretation(value: Any) -> dict:
     if len(summary) > 240:
         raise OpenAIApiError("invalid_model_output", "Technical interpretation summary exceeds 240 characters.", retryable=False)
     return value
+
+
+def _macro_source_host(url: object) -> tuple[str, bool]:
+    """Return the verified host of a macro source and whether it is official."""
+    try:
+        parsed_url = urlsplit(url if isinstance(url, str) else "")
+    except ValueError:
+        parsed_url = urlsplit("")
+    host = (parsed_url.hostname or "").lower()
+    allowed = any(host == domain or host.endswith("." + domain) for domain in MACRO_NEWS_DOMAINS)
+    if parsed_url.scheme != "https" or parsed_url.username or parsed_url.password or not allowed:
+        raise OpenAIApiError(
+            "invalid_model_output",
+            "A macroeconomic source URL is outside the allowed source list.",
+            retryable=False,
+        )
+    primary = any(host == domain or host.endswith("." + domain) for domain in MACRO_PRIMARY_DOMAINS)
+    return host, primary
+
+
+def _macro_text(value: object, field: str, limit: int, *, allow_empty: bool = False) -> str:
+    """Validate a bounded text field of the macroeconomic report."""
+    if not isinstance(value, str):
+        raise OpenAIApiError("invalid_model_output", f"A macroeconomic report {field} must be a string.", retryable=False)
+    if not value.strip() and not allow_empty:
+        raise OpenAIApiError("invalid_model_output", f"A macroeconomic report {field} must be non-empty.", retryable=False)
+    if len(value) > limit:
+        raise OpenAIApiError("invalid_model_output", f"A macroeconomic report {field} exceeds {limit} characters.", retryable=False)
+    return value
+
+
+def _macro_timestamp(value: object) -> str | None:
+    """Return an ISO 8601 timestamp with timezone, or None when unverified."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def validate_macro_report(value: Any, instrument: str | None = None) -> dict:
+    """Validate the structured macroeconomic report (v8) fail-closed."""
+    if instrument not in ("WIN", "WDO"):
+        raise OpenAIApiError("invalid_model_output", "A WIN or WDO instrument is required for macro research.", retryable=False)
+    expected = set(MACRO_REPORT_SCHEMA["properties"])
+    if not isinstance(value, dict) or set(value) != expected:
+        if isinstance(value, dict):
+            missing = ", ".join(sorted(expected - set(value))) or "none"
+            extra_count = len(set(value) - expected)
+            detail = f"missing fields: {missing}; unexpected field count: {extra_count}"
+        else:
+            detail = f"output type: {type(value).__name__}"
+        raise OpenAIApiError("invalid_model_output", f"Macroeconomic report output does not match the required schema ({detail}).", retryable=False)
+    status = value["status"]
+    if status not in ("available", "no_relevant_news", "unavailable"):
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report contains an unsupported status.", retryable=False)
+    summary = _macro_text(value["summary"], "summary", 600)
+
+    assessment = value["assessment"]
+    assessment_keys = set(MACRO_REPORT_SCHEMA["properties"]["assessment"]["properties"])
+    if not isinstance(assessment, dict) or set(assessment) != assessment_keys:
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report assessment does not match the required schema.", retryable=False)
+    if assessment["bias"] not in MACRO_BIAS_VALUES:
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report assessment contains an unsupported bias.", retryable=False)
+    if assessment["confidence"] not in ("low", "medium", "high"):
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report assessment contains an unsupported confidence.", retryable=False)
+    if assessment["horizon"] not in MACRO_HORIZON_VALUES:
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report assessment contains an unsupported horizon.", retryable=False)
+    if assessment["attention"] not in ("low", "medium", "high"):
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report assessment contains an unsupported attention level.", retryable=False)
+    rationale = _macro_text(assessment["rationale"], "rationale", 300)
+    invalidators = _macro_text(assessment["invalidators"], "invalidators", 200)
+
+    drivers = value["drivers"]
+    driver_keys = set(MACRO_REPORT_SCHEMA["properties"]["drivers"]["items"]["properties"])
+    if not isinstance(drivers, list) or len(drivers) > 3:
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report drivers are invalid.", retryable=False)
+    normalized_drivers = []
+    for index, driver in enumerate(drivers):
+        if not isinstance(driver, dict) or set(driver) != driver_keys:
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report driver {index} does not match the required schema.", retryable=False)
+        if driver["factor"] not in MACRO_FACTOR_VALUES:
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report driver {index} has an unsupported factor.", retryable=False)
+        if driver["direction"] not in MACRO_EFFECT_VALUES:
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report driver {index} has an unsupported direction.", retryable=False)
+        if driver["relevance"] not in ("high", "medium"):
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report driver {index} has an unsupported relevance.", retryable=False)
+        detail = _macro_text(driver["detail"], "driver detail", 300)
+        channel = _macro_text(driver["channel"], "driver channel", 300)
+        normalized_drivers.append({**driver, "detail": detail, "channel": channel})
+
+    events = value["events"]
+    event_keys = set(MACRO_REPORT_SCHEMA["properties"]["events"]["items"]["properties"])
+    if not isinstance(events, list) or len(events) > 3:
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report events are invalid.", retryable=False)
+    normalized_events = []
+    for index, event in enumerate(events):
+        if not isinstance(event, dict) or set(event) != event_keys:
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report event {index} does not match the required schema.", retryable=False)
+        name = _macro_text(event["name"], "event name", 120)
+        if event["state"] not in ("released", "upcoming"):
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report event {index} has an unsupported state.", retryable=False)
+        if event["impact"] not in MACRO_EFFECT_VALUES:
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report event {index} has an unsupported impact.", retryable=False)
+        time_brl = event["time_brl"]
+        if time_brl is not None:
+            time_brl = _macro_text(time_brl, "event time_brl", 40)
+        expectation = _macro_text(event["expectation_vs_result"], "event expectation_vs_result", 200, allow_empty=True)
+        normalized_events.append({**event, "name": name, "time_brl": time_brl, "expectation_vs_result": expectation})
+
+    sources = value["sources"]
+    source_keys = set(MACRO_REPORT_SCHEMA["properties"]["sources"]["items"]["properties"])
+    if not isinstance(sources, list) or len(sources) > 4:
+        raise OpenAIApiError("invalid_model_output", "Macroeconomic report sources are invalid.", retryable=False)
+    normalized_sources = []
+    for index, source in enumerate(sources):
+        if not isinstance(source, dict) or set(source) != source_keys:
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} does not match the required schema.", retryable=False)
+        title = _macro_text(source["title"], "source title", 240)
+        if isinstance(source["url"], str) and len(source["url"]) > 1000:
+            raise OpenAIApiError("invalid_model_output", "A macroeconomic source URL exceeds 1000 characters.", retryable=False)
+        host, is_primary = _macro_source_host(source["url"])
+        if source["confirmation"] not in MACRO_CONFIRMATION_VALUES:
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} has an unsupported confirmation level.", retryable=False)
+        if source["relevance"] not in ("high", "medium"):
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} has an unsupported relevance.", retryable=False)
+        normalized_sources.append({
+            **source, "title": title, "published_at": _macro_timestamp(source["published_at"]),
+            "source_name": host, "source_type": "primary_official" if is_primary else "financial_news",
+            "instrument": instrument,
+        })
+
+    if status == "available":
+        if not normalized_drivers:
+            raise OpenAIApiError("invalid_model_output", "An available macroeconomic report must include at least one driver.", retryable=False)
+        if not normalized_sources:
+            raise OpenAIApiError("invalid_model_output", "An available macroeconomic report must include at least one source.", retryable=False)
+    elif normalized_drivers or normalized_events or normalized_sources:
+        raise OpenAIApiError("invalid_model_output", "A non-available macroeconomic report must not include drivers, events or sources.", retryable=False)
+
+    bias = assessment["bias"]
+    confidence = assessment["confidence"]
+    if status == "no_relevant_news" and (bias != "unclear" or confidence != "low"):
+        raise OpenAIApiError("invalid_model_output", "A macroeconomic report without a relevant fact must be unclear with low confidence.", retryable=False)
+    if bias == "unclear" and confidence != "low":
+        raise OpenAIApiError("invalid_model_output", "An unclear macroeconomic bias cannot carry confidence above low.", retryable=False)
+    if confidence == "high":
+        if bias not in ("supports_upside", "supports_downside"):
+            raise OpenAIApiError("invalid_model_output", "High macroeconomic confidence requires a directional bias.", retryable=False)
+        strong_drivers = [driver for driver in normalized_drivers if driver["relevance"] == "high"]
+        if len(strong_drivers) < 2:
+            raise OpenAIApiError("invalid_model_output", "High macroeconomic confidence requires at least two high-relevance drivers.", retryable=False)
+        conflicting = "supports_downside" if bias == "supports_upside" else "supports_upside"
+        if any(driver["direction"] == conflicting for driver in normalized_drivers):
+            raise OpenAIApiError("invalid_model_output", "High macroeconomic confidence cannot coexist with a conflicting driver.", retryable=False)
+
+    return {
+        **value,
+        "summary": summary,
+        "assessment": {**assessment, "rationale": rationale, "invalidators": invalidators},
+        "drivers": normalized_drivers,
+        "events": normalized_events,
+        "sources": normalized_sources,
+    }
 
 
 def validate_news_analysis(value: Any, instrument: str | None = None) -> dict:

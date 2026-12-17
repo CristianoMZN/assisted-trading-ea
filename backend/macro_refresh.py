@@ -8,12 +8,12 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.config import agent_enabled
+from backend.config import macro_context_enabled
 from backend.database import get_session_factory
 from backend.macro_repository import MacroRepository
 from backend.news import RSSNewsAdapter
 from backend.openai_api import OpenAIApiClient, OpenAIApiError
-from backend.prompts import PROMPT_VERSIONS
+from backend.prompts import prompt_version
 from backend.secrets import ProviderCredentialStore
 
 
@@ -41,8 +41,11 @@ def _provider_key() -> str | None:
 async def refresh_macro(instrument: str) -> tuple[bool, str]:
     if instrument not in ("WIN", "WDO"):
         raise ValueError("instrument must be WIN or WDO")
-    if not agent_enabled("news_analysis"):
-        return True, f"instrument={instrument} state=disabled agent=news_analysis"
+    if not macro_context_enabled():
+        return False, (
+            f"instrument={instrument} state=disabled reason=macro_context_disabled "
+            "hint=set AGENT_NEWS_ANALYSIS_ENABLED=TRUE in .env to run the macro research"
+        )
     as_of = datetime.now(timezone.utc)
     rss_evidence: list[dict] = []
     try:
@@ -79,12 +82,18 @@ async def refresh_macro(instrument: str) -> tuple[bool, str]:
             raise OpenAIApiError("research_unavailable", detail, retryable=True)
         completed = datetime.now(timezone.utc)
         repository = MacroRepository(get_session_factory())
+        used_prompt_version = prompt_version("news_analysis", instrument=instrument)
         record_id = repository.save_success(
             instrument, result, rss_evidence=rss_evidence, as_of=as_of,
-            completed_at=completed, prompt_version=PROMPT_VERSIONS["news_analysis"],
+            completed_at=completed, prompt_version=used_prompt_version,
         )
         valid_until = _stamp(completed + timedelta(minutes=repository.validity_minutes))
-        return True, f"instrument={instrument} state={result['status']} cache_id={record_id} valid_until={valid_until}"
+        age_minutes = max(0, int((datetime.now(timezone.utc) - completed).total_seconds() // 60))
+        report = "report" if isinstance(result.get("assessment"), dict) else "items"
+        return True, (
+            f"instrument={instrument} state={result['status']} cache_id={record_id} "
+            f"valid_until={valid_until} age_minutes={age_minutes} prompt_version={used_prompt_version} format={report}"
+        )
     except OpenAIApiError as exc:
         try:
             MacroRepository(get_session_factory()).save_failure(

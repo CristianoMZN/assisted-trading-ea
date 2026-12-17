@@ -23,6 +23,10 @@ O backend SHALL persistir análises, versões de configuração, respostas e est
 - **WHEN** uma requisição de análise chega ao estado concluído ou `no_signal`
 - **THEN** o registro local conserva correlação, decisão, motivo, evidências e versões relevantes sem credenciais
 
+#### Scenario: Análise com contexto macro
+- **WHEN** uma análise reutiliza um relatório macroeconômico armazenado
+- **THEN** o registro local referencia o relatório utilizado e guarda a versão do prompt e do modelo que o produziram
+
 ### Requirement: Credencial do provedor pertence ao operador
 O backend SHALL permitir que cada instalação use a própria chave de um provedor compatível com a API OpenAI, protegê-la no armazenamento local conforme os recursos disponíveis no sistema operacional e nunca incluí-la em registros, exportações ou respostas.
 

@@ -24,6 +24,22 @@ def candidate(action="BUY"):
     }
 
 
+def macro_report(status="no_relevant_news"):
+    """Return a valid structured macroeconomic report (v8) payload."""
+    return {
+        "status": status,
+        "summary": "No relevant macro fact.",
+        "assessment": {
+            "bias": "unclear", "confidence": "low", "horizon": "intraday", "attention": "low",
+            "rationale": "Sem fato macro material confirmado.",
+            "invalidators": "Divergência inesperada de juros ou dados.",
+        },
+        "drivers": [],
+        "events": [],
+        "sources": [],
+    }
+
+
 def provider_response(value):
     return httpx.Response(200, json={
         "model": "test/provider-model",
@@ -172,16 +188,20 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v9")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v10")
         prompt = load_prompt("decision")
         self.assertIn("at most 240 characters", prompt)
         self.assertIn("`entry_strictness`", prompt)
-        self.assertIn("market-decision-v9", prompt)
+        self.assertIn("market-decision-v10", prompt)
         self.assertIn("Brazilian Portuguese", prompt)
         self.assertIn("do not return NO_SIGNAL merely because", prompt)
         self.assertIn("indicators actually supplied", prompt)
         self.assertIn("Do not propose or return prices", prompt)
         self.assertIn("configured stop distance", prompt)
+        self.assertIn("MACROECONOMIC CONTEXT", prompt)
+        self.assertIn("`macro_context`", prompt)
+        self.assertIn("age_minutes", prompt)
+        self.assertIn("it never defines the operation", prompt)
 
     def test_technical_summary_diagnostic_does_not_expose_model_text(self):
         base = {"trend": "sideways", "momentum": "mixed", "summary": "Resumo curto."}
@@ -251,11 +271,7 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.assertIn("Dados da execução desta análise:", body["messages"][1]["content"])
             self.assertEqual(len(body["tools"]), 2)
             self.assertEqual(body["tool_choice"], "required")
-            return provider_response({
-                "status": "no_relevant_news",
-                "summary": "No relevant news found.",
-                "items": [],
-            })
+            return provider_response(macro_report())
 
         client = OpenAIApiClient(
             lambda: "secret-test-key",
@@ -267,9 +283,9 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_news_returns_only_safe_server_tool_counts(self):
         response = httpx.Response(200, json={
-            "model": "test/news", "choices": [{"message": {"content": json.dumps({
-                "status": "unavailable", "summary": "Search could not finish.", "items": [],
-            })}}],
+            "model": "test/news", "choices": [{"message": {"content": json.dumps(
+                macro_report("unavailable")
+            )}}],
             "usage": {"server_tool_use": {"web_search_requests": 2, "web_fetch_requests": 0, "raw": "private tool output"}},
         })
         client = OpenAIApiClient(lambda: "secret", news_model="test/news", transport=httpx.MockTransport(lambda _request: response))
@@ -279,9 +295,9 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_news_reads_current_openrouter_tool_usage_shape(self):
         response = httpx.Response(200, json={
-            "model": "test/news", "choices": [{"message": {"content": json.dumps({
-                "status": "unavailable", "summary": "Search could not finish.", "items": [],
-            })}}],
+            "model": "test/news", "choices": [{"message": {"content": json.dumps(
+                macro_report("unavailable")
+            )}}],
             "usage": {"server_tool_use_details": {
                 "web_search_requests": 1, "tool_calls_requested": 1,
                 "tool_calls_executed": 1, "raw": "private tool output",
@@ -361,7 +377,7 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.assertEqual(body["reasoning_effort"], "low")
             self.assertNotIn("max_tokens", body)
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
-            return provider_response({"status": "no_relevant_news", "summary": "Nada relevante.", "items": []})
+            return provider_response(macro_report())
 
         client = OpenAIApiClient(
             lambda: "secret-test-key",
@@ -433,7 +449,7 @@ class OpenAIApiClientTests(unittest.TestCase):
                 return httpx.Response(400, json={"error": {
                     "message": "web_search tool is not supported by this model",
                 }})
-            return provider_response({"status": "no_relevant_news", "summary": "Nada relevante.", "items": []})
+            return provider_response(macro_report())
 
         client = OpenAIApiClient(
             lambda: "secret-test-key",
@@ -451,9 +467,9 @@ class OpenAIApiClientTests(unittest.TestCase):
     def test_opencode_go_reads_hosted_web_search_usage_counts(self):
         response = httpx.Response(200, json={
             "model": "test/news",
-            "choices": [{"message": {"content": json.dumps({
-                "status": "unavailable", "summary": "Pesquisa falhou.", "items": [],
-            })}}],
+            "choices": [{"message": {"content": json.dumps(
+                macro_report("unavailable")
+            )}}],
             "usage": {"tool_usage": {"web_search": {"num_requests": 3, "raw": "private search payload"}}},
         })
         client = OpenAIApiClient(
@@ -686,10 +702,25 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertIn("PREÇO DO WIN", load_prompt("news_analysis", instrument="WIN"))
         self.assertIn("PREÇO DO WDO", load_prompt("news_analysis", instrument="WDO"))
         self.assertIn("`transmission_channel`, 1–300", load_prompt("news_analysis", instrument="WIN"))
-        self.assertIn("`transmission_channel`, 1–300", load_prompt("news_analysis", instrument="WDO"))
         self.assertNotIn("pressão sobre USD/BRL", load_prompt("news_analysis", instrument="WDO"))
         self.assertIn("páginas de especificação do contrato", load_prompt("news_analysis", instrument="WDO"))
         self.assertEqual(validate_news_analysis({"status": "no_relevant_news", "summary": "Nada relevante.", "items": []}, "WIN")["items"], [])
+
+    def test_wdo_prompt_describes_the_structured_macro_report(self):
+        from backend.prompts import load_prompt
+        prompt = load_prompt("news_analysis", instrument="WDO")
+        self.assertIn("macroeconomic-news-v8", prompt)
+        self.assertIn("`assessment`", prompt)
+        self.assertIn("`drivers`", prompt)
+        self.assertIn("`events`", prompt)
+        self.assertIn("`invalidators`", prompt)
+        self.assertIn("`supports_upside`", prompt)
+        self.assertIn("`fed_policy`", prompt)
+        self.assertIn("`bcb_policy`", prompt)
+        # The schedule belongs to the operator, not to the prompt.
+        self.assertNotIn("Horário de início", prompt)
+        # Social networks are not an allowed source for macro research.
+        self.assertNotIn("X (Twitter)", prompt)
 
 
 class UserPromptAssemblyTests(unittest.TestCase):
@@ -726,8 +757,8 @@ class UserPromptAssemblyTests(unittest.TestCase):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
 
         decision = load_prompt("decision")
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v9")
-        self.assertTrue(decision.startswith("VERSION: market-decision-v9"))
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v10")
+        self.assertTrue(decision.startswith("VERSION: market-decision-v10"))
 
 
 if __name__ == "__main__":

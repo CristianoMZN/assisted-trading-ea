@@ -5,7 +5,7 @@ override PROJECT_EA_DIR := $(PROJECT_ROOT)/MQL5/Experts
 override MT5_MQL5_DIR := /home/past/.mt5/drive_c/Program Files/MetaTrader 5/MQL5
 override MT5_EXPERTS_DIR := $(MT5_MQL5_DIR)/Experts
 
-.PHONY: help backend migrate test snapshot deploy-mt5
+.PHONY: help backend migrate test snapshot macro-analysis macro deploy-mt5
 
 help:
 	@printf '%s\n' \
@@ -14,6 +14,8 @@ help:
 	  '  make migrate      Apply pending local database migrations.' \
 	  '  make test         Run the complete Python unittest suite.' \
 	  '  make snapshot     Generate a synthetic request for Hoppscotch (set INSTRUMENT, BROKER_SYMBOL, BID, ASK).' \
+	  '  make macro-analysis  Run the macroeconomic report for an instrument (set INSTRUMENT=WIN or WDO).' \
+	  '                   The report is researched, validated and stored in the local SQLite database.' \
 	  '  make deploy-mt5  Back up the current MT5 Experts folder, then replace its contents with this project’s EA sources.' \
 	  '                   The copied .mq5/.mqh sources still need to be compiled in MetaEditor.'
 
@@ -40,6 +42,13 @@ snapshot:
 		--bid "$(BID)" --ask "$(ASK)" \
 		$(if $(WINDOW_MINUTES),--window-minutes "$(WINDOW_MINUTES)") \
 		$(if $(ENTRY_STRICTNESS),--entry-strictness "$(ENTRY_STRICTNESS)")
+
+macro-analysis:
+	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }
+	@test -n "$(INSTRUMENT)" || { echo 'Set INSTRUMENT=WIN or WDO.' >&2; exit 1; }
+	@cd "$(PROJECT_ROOT)" && .venv/bin/python -m backend refresh-macro --instrument "$(INSTRUMENT)"
+
+macro: macro-analysis
 
 deploy-mt5:
 	@set -eu; \

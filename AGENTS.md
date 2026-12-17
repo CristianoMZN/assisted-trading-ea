@@ -27,10 +27,10 @@ Este arquivo é o ponto de entrada para qualquer trabalho no projeto. Consulte o
 | Exemplos de `/health`, request, resposta acionável, `no_signal` e erro | [`contracts/examples/`](contracts/examples/) |
 | Validação implementada do request e da resposta | [`scripts/backend_contract.py`](scripts/backend_contract.py), [`backend/main.py`](backend/main.py), [`backend/risk.py`](backend/risk.py) |
 | Agentes e integração de provedor LLM (compatível com a API OpenAI) | [`backend/openai_api.py`](backend/openai_api.py), [`backend/prompts.py`](backend/prompts.py), [`backend/prompts/`](backend/prompts/) |
-| Indicadores e notícias | [`backend/technical.py`](backend/technical.py), [`backend/news.py`](backend/news.py) |
+| Indicadores, notícias e relatório macro | [`backend/technical.py`](backend/technical.py), [`backend/news.py`](backend/news.py), [`backend/macro_refresh.py`](backend/macro_refresh.py), [`backend/macro_repository.py`](backend/macro_repository.py) |
 | Instalação, entradas e uso da boleta | [`MQL5/Experts/AssistedTradingEA/INSTALL.md`](MQL5/Experts/AssistedTradingEA/INSTALL.md) |
 | EA, painel, configuração, resposta HTTP e execução | [`MQL5/Experts/AssistedTradingEA/AssistedTradingEA.mq5`](MQL5/Experts/AssistedTradingEA/AssistedTradingEA.mq5), [`MQL5/Experts/AssistedTradingEA/Include/`](MQL5/Experts/AssistedTradingEA/Include/) |
-| Requisitos vivos do produto | [`openspec/specs/`](openspec/specs/) |
+| Relatório macro persistido e seu uso na decisão | [`openspec/specs/macroeconomic-context-cache/`](openspec/specs/macroeconomic-context-cache/spec.md), [`openspec/specs/multi-agent-market-analysis/`](openspec/specs/multi-agent-market-analysis/spec.md) |
 | Verificação integrada documentada | [`docs/integrated-verification.md`](docs/integrated-verification.md) |
 
 Os diretórios `openspec/changes/archive/` e especificações arquivadas servem como histórico, não como descrição automática do comportamento atual. Confirme sempre a implementação antes de tratá-los como requisito vigente.
@@ -48,7 +48,7 @@ Não crie outras rotas, aliases de análise, rotas de administração ou endpoin
 
 ### `GET /health`
 
-Com configuração válida, retorna HTTP 200 com JSON contendo `status` (`ok`), `service_version`, `contract_version` e `agents`, objeto com os booleanos `decision`, `news_analysis` e `technical_interpretation`. NEWS é sempre `false` online; os outros valores refletem a configuração efetiva. Um flag de agente ativo que não seja booleano válido pode resultar em HTTP 500 não estruturado. Não enviar body nem parâmetros de query.
+Com configuração válida, retorna HTTP 200 com JSON contendo `status` (`ok`), `service_version`, `contract_version` e `agents`, objeto com os booleanos `decision`, `news_analysis`, `technical_interpretation` e `macro_context`. O agente NEWS é sempre `false` online; `macro_context` reflete `AGENT_NEWS_ANALYSIS_ENABLED` e informa se o contexto macro persistido é reutilizado pela rota. Os demais valores refletem a configuração efetiva. Um flag de agente ativo que não seja booleano válido pode resultar em HTTP 500 não estruturado. Não enviar body nem parâmetros de query.
 
 ### `POST /v1/analyze`
 
@@ -109,7 +109,13 @@ Erros de aplicação usam `{schema_version, message_type: "error", request_id, e
 2. O agente de **interpretação técnica** (`technical_interpretation`), quando habilitado, interpreta os indicadores e contexto; é um subagente, separado do cálculo determinístico.
 3. O agente **DECISION** é o agente principal: recebe as evidências e a saída técnica disponível e decide `BUY`, `SELL` ou `NO_SIGNAL`. O backend deriva o plano de execução (stop pela distância configurada, alvo pelo RR) na cotação de referência e o valida com regras determinísticas de tick, distância mínima do broker, perda, custo e retorno líquido. Só depois disso responde `actionable`; entrada, stop e alvo efetivos são derivados pelo EA da cotação viva no momento do envio.
 
-Flags online: `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`. DECISION desativado impede a interpretação e gera `decision_agent_disabled`. NEWS é sempre inativo na API, mesmo com `AGENT_NEWS_ANALYSIS_ENABLED` legado: não há RSS, pesquisa web nem consulta a cache macro. O comando macro legado permanece separado. Para defaults, modelos e configurações adicionais, consulte `.env.example` e `backend/README.md`.
+Flags online: `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`. DECISION desativado impede a interpretação e gera `decision_agent_disabled`. O agente NEWS é sempre inativo na API: não há RSS nem pesquisa web durante a requisição. `AGENT_NEWS_ANALYSIS_ENABLED` controla o **contexto macro persistido**: quando está `TRUE`, a rota reutiliza o último relatório macro armazenado do mesmo instrumento, sem nova pesquisa, e o entrega ao DECISION; ausente significa desligado. Para defaults, modelos e configurações adicionais, consulte `.env.example` e `backend/README.md`.
+
+### Relatório macroeconômico manual
+
+O relatório macro é produzido por comando manual (`make macro-analysis INSTRUMENT=WDO`, equivalente a `python -m backend refresh-macro --instrument WDO`), não por agendamento e não pela rota HTTP. O comando pesquisa fatos com o provedor LLM, valida o relatório de forma fechada e grava o resultado em `macro_executions` junto com modelo, versão do prompt e validade. O WDO usa o relatório estruturado `macroeconomic-report-v8` (`assessment`, `drivers`, `events`, `sources`); o WIN mantém a pesquisa legada até o seu prompt ser reescrito, e um relatório legado não alimenta o DECISION.
+
+A rota lê apenas o último relatório do **mesmo** instrumento e o expõe como bloco de evidência `macroeconomic_news` em `sources` e como `macro_context` no contexto do DECISION, gravando `macro_execution_id` e a versão `macro_context` na auditoria. Um relatório vencido continua sendo reutilizado, marcado com `stale` e a idade em minutos; o DECISION o pesa pela idade e nunca tira níveis de preço dele. O subagente técnico interpreta apenas o gráfico. Sem relatório do instrumento, nenhum bloco macro é emitido. O bloco usa `valid_until` do prazo do mercado porque o EA rejeita fonte vencida; a validade real do relatório fica em `data.report_valid_until`.
 
 ## Boleta MQL5 e tipos de operação
 
@@ -172,6 +178,7 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 ## Regras para manter esta documentação atualizada
 
 - Se mudar rota, campo, validação, limite, agente, resposta, erro ou regra de risco, compare a implementação em `backend/main.py`, `scripts/backend_contract.py` e `backend/risk.py` com `contracts/backend-v1.md`; atualize este índice, `backend/README.md` e os exemplos afetados na mesma alteração.
+- Se mudar o relatório macro (schema, prompt, campos, regras de consistência, validade, fonte ou uso no DECISION), atualize `backend/openai_api.py`, `backend/prompts/`, `backend/macro_repository.py`, `backend/main.py`, `contracts/backend-v1.md`, `backend/README.md`, `.env.example` e as especificações vivas de contexto macro na mesma alteração.
 - Se mudar o request, confira também `scripts/hopscotch_snapshot.py`, o gerador CLI (`backend generate-test-request`) e os passos de teste em `backend/README.md`. Não adicione uma rota para facilitar testes.
 - Se mudar entradas, estados ou execução da boleta, atualize `MQL5/Experts/AssistedTradingEA/INSTALL.md` e as especificações vivas correspondentes em `openspec/specs/`.
 - Se mudar um system prompt, o arquivo versionado em `backend/prompts/` e `PROMPT_VERSIONS` mudam juntos; se mudar a montagem do user prompt em `backend/prompts.py`, atualize `backend/README.md` e as especificações vivas correspondentes na mesma alteração.

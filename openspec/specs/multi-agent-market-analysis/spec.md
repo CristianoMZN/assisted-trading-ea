@@ -21,7 +21,7 @@ Com cinco a 19 candles M5 válidos, SHALL calcular somente os indicadores possí
 ### Requirement: Decisão de modelo usa provedor compatível com a API OpenAI
 A etapa de decisão SHALL usar a chave do provedor compatível com a API OpenAI fornecida pelo próprio operador, apontada pela base configurada em `OPENAI_API_BASE_URL`, e um modelo configurado, produzindo apenas uma decisão estruturada, confiança calibrada e justificativa curta a partir do snapshot, dos indicadores determinísticos e das evidências técnicas disponíveis. Os agentes de interpretação técnica e decisão SHALL aceitar configurações de modelo independentes. Quando a interpretação técnica estiver habilitada, ela SHALL ser executada antes da decisão e fornecida como evidência contextual, sem substituir os indicadores ou as validações determinísticas.
 
-NEWS SHALL permanecer desativado no fluxo online, independentemente do valor de configurações legadas. O backend SHALL ignorar `AGENT_NEWS_ANALYSIS_ENABLED` para orquestração, não SHALL chamar RSS nem pesquisa web, e SHALL reportar `news_analysis: false` em `/health`. Uma configuração legada não SHALL ser representada como análise executada.
+O agente que pesquisa notícias SHALL permanecer desativado no fluxo online, independentemente do valor de configurações legadas. O backend não SHALL chamar RSS nem pesquisa web durante a requisição e SHALL reportar `news_analysis: false` em `/health`. Uma configuração legada não SHALL ser representada como análise executada. `AGENT_NEWS_ANALYSIS_ENABLED` SHALL controlar exclusivamente o contexto macro persistido: quando habilitada, a rota reutiliza o relatório armazenado do mesmo instrumento, sem pesquisar, e o entrega ao agente de decisão; quando ausente ou desabilitada, a rota não lê o contexto macro e o agente de decisão decide apenas com as evidências técnicas.
 
 DECISION SHALL ser o agente principal e receber a lista e saídas dos agentes ativos. Se a interpretação técnica estiver desabilitada, DECISION SHALL receber o snapshot e os indicadores determinísticos sem saída de interpretação de modelo. DECISION SHALL receber o rigor de entrada efetivo de `preferences.entry_strictness` (inteiro 0–100) ou, se omitido, de `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50). O rigor SHALL orientar o limiar de evidências; validações determinísticas de risco aplicam-se em todos os níveis.
 
@@ -29,9 +29,13 @@ DECISION SHALL ser o agente principal e receber a lista e saídas dos agentes at
 - **WHEN** há dados técnicos suficientes, DECISION e interpretação técnica estão habilitados e os modelos respondem validamente
 - **THEN** a interpretação técnica é chamada primeiro e DECISION recebe o snapshot, os indicadores e sua interpretação para propor `BUY`, `SELL` ou `NO_SIGNAL`
 
-#### Scenario: NEWS is disabled
-- **WHEN** uma requisição é processada e `AGENT_NEWS_ANALYSIS_ENABLED` está ausente, falso ou verdadeiro
-- **THEN** o backend não coleta RSS, não faz pesquisa web, não consulta cache macro e não inclui NEWS como agente ativo
+#### Scenario: News agent is disabled
+- **WHEN** uma requisição é processada
+- **THEN** o backend não coleta RSS, não faz pesquisa web e não inclui o agente de notícias como agente ativo
+
+#### Scenario: Contexto macro desabilitado
+- **WHEN** `AGENT_NEWS_ANALYSIS_ENABLED` está ausente ou é falso
+- **THEN** o backend não consulta o contexto macro armazenado, não emite evidência macroeconômica e o agente de decisão recebe somente as evidências técnicas
 
 #### Scenario: Technical interpretation is disabled
 - **WHEN** `AGENT_TECHNICAL_INTERPRETATION_ENABLED` é falso
@@ -95,11 +99,15 @@ Cada análise SHALL identificar as versões dos prompts e configurações de mod
 - **THEN** o registro contém identificadores de versão, resultado operacional e estado das etapas sem conter chaves secretas
 
 ### Requirement: Pesquisa macroeconômica fica fora do caminho da decisão online
-Para snapshots com dados técnicos suficientes, o backend SHALL obter o contexto macroeconômico persistido do mesmo instrumento, SHALL executar a interpretação técnica sobre o snapshot recebido e SHALL fornecer ambos ao agente de decisão nessa ordem. A requisição HTTP SHALL não executar pesquisa web macroeconômica nem atualizar o cache.
+Para snapshots com dados técnicos suficientes, o backend SHALL obter o contexto macroeconômico persistido do mesmo instrumento quando o recurso estiver habilitado, SHALL executar a interpretação técnica sobre o snapshot recebido e SHALL fornecer ambos ao agente de decisão nessa ordem. A requisição HTTP SHALL não executar pesquisa web macroeconômica nem atualizar o cache. O contexto macro SHALL ser apresentado ao agente de decisão com sua avaliação, idade e estado de validade, para que o agente o pese como viés e confiança e nunca como origem de entrada, stop ou alvo. O subagente de interpretação técnica SHALL interpretar somente o snapshot recebido.
 
 #### Scenario: Contexto atual e snapshot suficiente
 - **WHEN** a requisição contém dados técnicos suficientes e existe contexto macro válido para o instrumento
-- **THEN** o agente técnico interpreta os dados recebidos e o agente de decisão recebe essa interpretação e a evidência macro persistida com seus horários e versões
+- **THEN** o agente técnico interpreta os dados recebidos e o agente de decisão recebe essa interpretação e a evidência macro persistida com seus horários, versões, avaliação e idade
+
+#### Scenario: Contexto macro vencido
+- **WHEN** o último relatório persistido do instrumento já passou da sua validade
+- **THEN** o relatório continua sendo entregue ao agente de decisão marcado como vencido e com a idade em minutos, sem bloquear a análise por si só
 
 #### Scenario: Requisições sucessivas
 - **WHEN** duas requisições do mesmo instrumento chegam enquanto o contexto macro permanece válido

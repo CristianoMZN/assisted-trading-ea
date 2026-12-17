@@ -1,6 +1,6 @@
 # Contrato EA ↔ backend Python, versão 1
 
-O EA faz `POST` periódico para `POST /v1/analyze` no backend Python/FastAPI configurado pelo cliente, com intervalo selecionável de 1 a 5 minutos. Não faz polling quando já existe posição aberta no símbolo. O backend valida a requisição, calcula indicadores reproduzíveis e executa a interpretação técnica quando habilitada, antes do DECISION. Aplica validações determinísticas de risco antes de responder. NEWS está inativo na rota: não há coleta RSS, pesquisa web ou consulta a cache macro, mesmo com configuração legada habilitada. Mensagens usam UTF-8 e timestamps ISO 8601 com fuso horário. Versão incompatível retorna erro HTTP, corpo inválido retorna erro HTTP e snapshot vencido retorna `no_signal` sem decisão acionável.
+O EA faz `POST` periódico para `POST /v1/analyze` no backend Python/FastAPI configurado pelo cliente, com intervalo selecionável de 1 a 5 minutos. Não faz polling quando já existe posição aberta no símbolo. O backend valida a requisição, calcula indicadores reproduzíveis e executa a interpretação técnica quando habilitada, antes do DECISION. Aplica validações determinísticas de risco antes de responder. O agente NEWS está inativo na rota: não há coleta RSS nem pesquisa web durante a requisição. Quando o contexto macro persistido está habilitado, a rota reutiliza o último relatório macroeconômico armazenado do mesmo instrumento, sem produzir nova pesquisa, e o entrega ao DECISION. Mensagens usam UTF-8 e timestamps ISO 8601 com fuso horário. Versão incompatível retorna erro HTTP, corpo inválido retorna erro HTTP e snapshot vencido retorna `no_signal` sem decisão acionável.
 
 ## Superfície HTTP
 
@@ -8,7 +8,7 @@ A aplicação expõe exatamente duas rotas: `GET /health` e `POST /v1/analyze`. 
 
 ### `GET /health`
 
-Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os três flags efetivos dos agentes:
+Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os flags efetivos dos agentes:
 
 ```json
 {
@@ -18,14 +18,15 @@ Não recebe parâmetros nem body. Retorna o estado do serviço, as versões e os
   "agents": {
     "decision": true,
     "news_analysis": false,
-    "technical_interpretation": true
+    "technical_interpretation": true,
+    "macro_context": true
   }
 }
 ```
 
-Os flags de decisão e interpretação variam conforme a configuração; `news_analysis` é sempre `false` no fluxo online. O exemplo também está em [`contracts/examples/health.json`](examples/health.json).
+Os flags de decisão e interpretação variam conforme a configuração; `news_analysis` é sempre `false` no fluxo online, porque o agente que pesquisa notícias nunca roda dentro da requisição. `macro_context` reflete `AGENT_NEWS_ANALYSIS_ENABLED`: quando está `true`, a rota reutiliza o último relatório macroeconômico persistido do instrumento no DECISION; quando está `false` (ou a variável está ausente), a rota não lê o contexto macro. O exemplo também está em [`contracts/examples/health.json`](examples/health.json).
 
-Um valor inválido em `AGENT_DECISION_ENABLED` ou `AGENT_TECHNICAL_INTERPRETATION_ENABLED` pode causar erro HTTP 500 não estruturado durante a leitura do health check. `AGENT_NEWS_ANALYSIS_ENABLED` é ignorado pela API.
+Um valor inválido em `AGENT_DECISION_ENABLED` ou `AGENT_TECHNICAL_INTERPRETATION_ENABLED` pode causar erro HTTP 500 não estruturado durante a leitura do health check. `AGENT_NEWS_ANALYSIS_ENABLED` com valor não booleano também é rejeitado na leitura do health check.
 
 Para testar pelo Hoppscotch, gere um snapshot sintético atualizado com `.venv/bin/python -m backend generate-test-request ...` e envie-o para o mesmo `POST /v1/analyze` usado pelo EA. Assim, o teste exercita o contrato e o fluxo de análise configurado na rota real.
 
@@ -202,8 +203,17 @@ Todo bloco tem type, status, source, observed_at, valid_until e summary; também
 | type | Quando aparece | Dados e status |
 | --- | --- | --- |
 | technical | Sempre, com os indicadores calculados do snapshot. | data contém o status do cálculo (ready, partial ou insufficient), versão, valores, campos ausentes e interpretação determinística. Com o agente técnico ativo, também contém model_interpretation (trend, momentum, summary, model_id). O status do bloco é valid ou insufficient. |
+| macroeconomic_news | Quando o contexto macro está habilitado e existe relatório armazenado do mesmo instrumento. | data contém report_id, instrument, report_version, state, as_of, completed_at, report_valid_until, age_minutes, stale, model_id, prompt_version, assessment (bias, confidence, horizon, attention, rationale, invalidators), drivers, events e sources. O status do bloco é available ou no_relevant_news. |
 
-DECISION e a interpretação técnica só rodam quando AGENT_DECISION_ENABLED está ativo; a interpretação também requer seu próprio flag. Se DECISION estiver desativado, a análise responde decision_agent_disabled sem chamar a interpretação. NEWS não participa da rota. O comando manual legado `refresh-macro` e seus dados persistidos permanecem separados da análise online.
+DECISION e a interpretação técnica só rodam quando AGENT_DECISION_ENABLED está ativo; a interpretação também requer seu próprio flag. Se DECISION estiver desativado, a análise responde decision_agent_disabled sem chamar a interpretação. O agente NEWS não participa da rota: nunca há coleta RSS nem pesquisa web durante a requisição.
+
+### Contexto macroeconômico persistido
+
+O comando manual `refresh-macro` (atalho `make macro-analysis INSTRUMENT=WDO`) pesquisa fatos macroeconômicos, valida o relatório e o grava no banco local. A requisição HTTP nunca pesquisa: quando `AGENT_NEWS_ANALYSIS_ENABLED` está `true`, o backend reutiliza o último relatório armazenado do **mesmo** instrumento e o entrega ao DECISION como bloco de evidência `macroeconomic_news` e como `macro_context` no contexto do DECISION. O relatório gerado para outro instrumento nunca é usado.
+
+O bloco `macroeconomic_news` tem `valid_until` igual ao prazo do mercado e `observed_at` igual ao horário de conclusão do relatório; a validade própria do relatório aparece em `data.report_valid_until`, com `data.age_minutes` e `data.stale`. Um relatório vencido continua sendo reutilizado, marcado como `stale`, e o DECISION o pesa pela idade: ele informa viés e confiança, nunca define entrada, stop ou alvo, e não substitui as validações determinísticas de risco. Sem relatório válido para o instrumento, nenhum bloco macro é emitido e o DECISION decide apenas com as evidências técnicas.
+
+O relatório é estruturado (versão `macroeconomic-report-v8`): `status`, `summary`, `assessment` (viés, confiança, horizonte, atenção, racional e invalidadores), `drivers` (fatores macro e seus canais de transmissão), `events` (calendário econômico) e `sources` (fontes verificadas). As regras de consistência são validadas de forma fechada: viés `unclear` exige confiança `low`; confiança `high` exige viés direcional, pelo menos dois fatores de relevância `high` e nenhum fator na direção oposta; `available` exige ao menos um fator e uma fonte. Apenas o WDO usa o relatório estruturado; o WIN mantém a pesquisa legada de notícias até que o seu prompt seja reescrito, e um relatório legado não alimenta o DECISION.
 
 ## Fixtures e validação
 

@@ -15,12 +15,28 @@ from sqlalchemy.orm import sessionmaker
 import httpx
 
 
+def macro_report(status="no_relevant_news"):
+    """Return a valid structured macroeconomic report (v8)."""
+    return {
+        "status": status, "summary": "No relevant facts.",
+        "assessment": {
+            "bias": "unclear", "confidence": "low", "horizon": "intraday", "attention": "low",
+            "rationale": "Sem fato macro material confirmado.",
+            "invalidators": "Copia de juros divergente.",
+        },
+        "drivers": [], "events": [], "sources": [], "model_id": "test/news",
+    }
+
+
 class FakeProvider:
     def __init__(self, _key_provider):
         self.calls = 0
 
     async def analyze_news(self, context):
         self.calls += 1
+        instrument = context.get("instrument", {}).get("logical_symbol")
+        if instrument == "WDO":
+            return macro_report()
         return {"status": "no_relevant_news", "summary": "No relevant facts.", "items": [], "model_id": "test/news"}
 
 
@@ -47,7 +63,11 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertIn("state=no_relevant_news", output.getvalue())
         self.assertIn("valid_until=", output.getvalue())
         self.assertNotIn("secret", output.getvalue())
-        self.assertEqual(MacroRepository(self.factory).latest_usable("WDO")["prompt_version"], "macroeconomic-news-v7")
+        self.assertIn("prompt_version=macroeconomic-news-v8", output.getvalue())
+        cached = MacroRepository(self.factory).latest_usable("WDO")
+        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v8")
+        self.assertIsNotNone(cached["report"])
+        self.assertEqual(cached["report"]["assessment"]["bias"], "unclear")
 
     def test_invalid_output_retries_once_then_records_failure(self):
         class InvalidProvider(FakeProvider):
@@ -152,6 +172,15 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertEqual(cached["rss_evidence"][0]["status"], "unavailable")
         self.assertEqual(cached["items"][0]["instrument"], "WIN")
         self.assertNotIn("secret-test-key", json.dumps(cached) + message)
+
+    def test_command_requires_the_macro_context_flag(self):
+        output = io.StringIO()
+        with patch.dict("os.environ", {}, clear=True), patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", FakeProvider), redirect_stdout(output):
+            code = main(["refresh-macro", "--instrument", "WDO"])
+        self.assertEqual(code, 1)
+        self.assertIn("macro_context_disabled", output.getvalue())
+        self.assertIn("AGENT_NEWS_ANALYSIS_ENABLED", output.getvalue())
+        self.assertIsNone(MacroRepository(self.factory).latest_usable("WDO"))
 
     def test_default_command_starts_server(self):
         with patch("backend.__main__.uvicorn.run") as run:

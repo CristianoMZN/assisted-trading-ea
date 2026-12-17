@@ -99,12 +99,31 @@ def analysis_retention_days() -> int:
 
 def macro_validity_minutes() -> int:
     try:
-        minutes = int(os.getenv("MACRO_VALIDITY_MINUTES", "15"))
+        minutes = int(os.getenv("MACRO_VALIDITY_MINUTES", "90"))
     except ValueError as exc:
         raise ValueError("MACRO_VALIDITY_MINUTES must be an integer") from exc
     if not 1 <= minutes <= 1440:
         raise ValueError("MACRO_VALIDITY_MINUTES must be between 1 and 1440")
     return minutes
+
+
+def macro_context_enabled() -> bool:
+    """Return whether the persisted macroeconomic context is enabled.
+
+    The legacy ``AGENT_NEWS_ANALYSIS_ENABLED`` switch now controls the
+    persisted macroeconomic context: the manual refresh command and the
+    online route that reuses the stored report in the decision context.
+    The switch is opt-in: when the variable is absent the feature stays
+    off, and the live news agent never runs inside the HTTP request.
+    """
+    setting_name = "AGENT_NEWS_ANALYSIS_ENABLED"
+    configured = os.getenv(setting_name)
+    if configured is None:
+        return False
+    value = _BOOLEAN_VALUES.get(configured.strip().lower())
+    if value is None:
+        raise ValueError(f"{setting_name} must be a boolean value")
+    return value
 
 
 def market_snapshot_max_age_seconds() -> int:

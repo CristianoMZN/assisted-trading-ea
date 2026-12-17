@@ -25,12 +25,14 @@ class OnlineFlowTests(unittest.TestCase):
         self.stack = [
             patch.dict("os.environ", {"AGENT_DECISION_ENABLED": "true",
                                       "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true",
-                                      "AGENT_NEWS_ANALYSIS_ENABLED": "true",
+                                      "AGENT_NEWS_ANALYSIS_ENABLED": "false",
                                       "MARKET_SNAPSHOT_MAX_AGE_SECONDS": "30"}),
             patch("backend.main.get_session_factory", return_value=self.factory),
             patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS called")),
-            patch("backend.macro_repository.MacroRepository.get_latest",
-                  side_effect=AssertionError("macro cache read"), create=True),
+            # The stored macroeconomic context is opt-in: without the flag the
+            # online route never reads it.
+            patch("backend.macro_repository.MacroRepository.latest_report",
+                  side_effect=AssertionError("macro cache read")),
         ]
         for item in self.stack:
             item.start()
@@ -67,6 +69,7 @@ class OnlineFlowTests(unittest.TestCase):
                                   tick_size=request["symbol_properties"]["tick_size"])
                 self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
                 self.assertEqual(provider.calls[1][1]["active_subagents"], ["technical_interpretation"])
+                self.assertFalse(provider.calls[1][1]["macro_context"]["available"])
                 self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
                 self.assertEqual(body["sources"][0]["data"]["model_interpretation"]["summary"], "Current indicators.")
                 if outcome["action"] == "NO_SIGNAL":

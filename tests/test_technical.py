@@ -71,8 +71,11 @@ class TechnicalAnalysisTests(unittest.TestCase):
         self.assertEqual(calculate_indicators({"candles": rows})["missing"], ["candles[0].consistent_ohlc"])
 
     def test_prompts_have_stable_versions(self):
+        from backend.prompts import NEWS_ANALYSIS_PROMPT_VERSIONS, prompt_version
         for instrument in ("WIN", "WDO"):
-            self.assertIn(PROMPT_VERSIONS["news_analysis"], load_prompt("news_analysis", instrument=instrument))
+            version = NEWS_ANALYSIS_PROMPT_VERSIONS[instrument]
+            self.assertIn(version, load_prompt("news_analysis", instrument=instrument))
+            self.assertEqual(prompt_version("news_analysis", instrument=instrument), version)
         self.assertIn(PROMPT_VERSIONS["decision"], load_prompt("decision"))
         self.assertIn(PROMPT_VERSIONS["technical_interpretation"], load_prompt("technical_interpretation"))
         self.assertEqual(len(version_records()), 4)

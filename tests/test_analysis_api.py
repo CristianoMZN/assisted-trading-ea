@@ -22,6 +22,31 @@ def stamp(value):
     return value.isoformat().replace("+00:00", "Z")
 
 
+def macro_report(status="available"):
+    """Return a valid structured macroeconomic report (v8)."""
+    available = status == "available"
+    return {
+        "status": status, "summary": "Juros externos sustentam o dólar.",
+        "assessment": {
+            "bias": "supports_upside" if available else "unclear",
+            "confidence": "medium" if available else "low",
+            "horizon": "intraday", "attention": "medium" if available else "low",
+            "rationale": "Corte de juros nos EUA reduz o diferencial de juros." if available else "Sem fato macro material.",
+            "invalidators": "Copia de juros divergente.",
+        },
+        "drivers": [{"factor": "fed_policy", "direction": "supports_upside",
+                     "detail": "Ciclo de juros descendente nos EUA.",
+                     "channel": "Juros dos EUA pressionam a demanda por dólar.",
+                     "relevance": "high"}] if available else [],
+        "events": [{"name": "Payroll", "time_brl": "2026-11-26T10:00:00-03:00",
+                    "state": "upcoming", "impact": "mixed", "expectation_vs_result": ""}] if available else [],
+        "sources": [{"title": "Comunicado do Federal Reserve", "url": "https://www.federalreserve.gov/fato",
+                     "published_at": None, "confirmation": "official_confirmation",
+                     "relevance": "high"}] if available else [],
+        "model_id": "test/macro",
+    }
+
+
 def market_request(*, instrument="WDO", candles=20, age_seconds=0, window_minutes=7 * 24 * 60):
     request = json.loads((Path(__file__).resolve().parents[1] / "contracts/examples/request-valid.json").read_text())
     end = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=age_seconds)
@@ -120,10 +145,28 @@ class HealthNewsConfigurationTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIs(response.json()["agents"]["news_analysis"], False)
 
+    def test_health_reports_the_macro_context_switch(self):
+        async def get_health():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.get("/health")
+
+        for value, expected in ((None, False), ("true", True), ("false", False)):
+            with self.subTest(value=value), patch.dict("os.environ", {}, clear=True):
+                if value is None:
+                    response = asyncio.run(get_health())
+                else:
+                    with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": value}):
+                        response = asyncio.run(get_health())
+                self.assertEqual(response.status_code, 200)
+                self.assertIs(response.json()["agents"]["macro_context"], expected)
+
 
 class AnalysisApiTests(unittest.TestCase):
     def setUp(self):
-        self.snapshot_age_patch = patch.dict("os.environ", {"MARKET_SNAPSHOT_MAX_AGE_SECONDS": "30"})
+        # The macro switch is pinned so the operator's local .env cannot leak
+        # into the route behaviour under test.
+        self.snapshot_age_patch = patch.dict("os.environ", {"MARKET_SNAPSHOT_MAX_AGE_SECONDS": "30",
+                                                            "AGENT_NEWS_ANALYSIS_ENABLED": "false"})
         self.snapshot_age_patch.start()
         self.engine = create_engine("sqlite://")
         Base.metadata.create_all(self.engine)
@@ -151,13 +194,24 @@ class AnalysisApiTests(unittest.TestCase):
             as_of=completed, completed_at=completed, prompt_version="macroeconomic-news-v6",
         )
 
+    def seed_report(self, instrument="WDO", status="available", completed=None, prompt_version="macroeconomic-news-v8"):
+        completed = completed or datetime.now(timezone.utc)
+        return self.repository.save_success(
+            instrument, macro_report(status),
+            rss_evidence=[{"type": "news", "status": "unavailable", "source": "feed.example",
+                           "observed_at": stamp(completed),
+                           "valid_until": stamp(completed + timedelta(minutes=90)),
+                           "summary": "Fonte de notícias indisponível.", "data": []}],
+            as_of=completed, completed_at=completed, prompt_version=prompt_version,
+        )
+
     def run_async(self, request, provider=None):
         provider = provider or FakeProvider()
         with patch("backend.main.OpenAIApiClient", return_value=provider), patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS must not run during POST")):
             response = asyncio.run(analyze(request))
         return response, json.loads(response.body), provider
 
-    def test_legacy_news_flag_does_not_enable_macro_on_http_route(self):
+    def test_macro_flag_without_stored_report_keeps_the_route_free_of_macro_evidence(self):
         request = market_request()
         provider = FakeProvider()
 
@@ -169,8 +223,7 @@ class AnalysisApiTests(unittest.TestCase):
                                        "AGENT_DECISION_ENABLED": "true",
                                        "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true"}), \
              patch("backend.main.OpenAIApiClient", return_value=provider), \
-             patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS called")), \
-             patch("backend.macro_repository.MacroRepository.get_latest", side_effect=AssertionError("cache read"), create=True):
+             patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS called")):
             response = asyncio.run(send())
 
         self.assertEqual(response.status_code, 200)
@@ -183,9 +236,89 @@ class AnalysisApiTests(unittest.TestCase):
                          request["terminal_indicators"])
         self.assertEqual(provider.calls[1][1]["active_subagents"], ["technical_interpretation"])
         self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
+        self.assertFalse(provider.calls[1][1]["macro_context"]["available"])
         self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
 
-    def test_existing_cache_is_not_used_for_multiple_snapshots(self):
+    def test_disabled_macro_flag_never_reads_the_stored_context(self):
+        self.seed_report()
+        request = market_request()
+        with patch.dict("os.environ", {}, clear=True), \
+             patch("backend.macro_repository.MacroRepository.latest_report",
+                   side_effect=AssertionError("macro cache read")):
+            response, body, provider = self.run_async(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
+        self.assertFalse(provider.calls[1][1]["macro_context"]["available"])
+        self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
+
+    def test_stored_report_is_reused_by_the_decision_agent(self):
+        report_id = self.seed_report()
+        request = market_request()
+        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+            response, body, provider = self.run_async(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([source["type"] for source in body["sources"]], ["technical", "macroeconomic_news"])
+        macro = body["sources"][1]
+        self.assertEqual(macro["status"], "available")
+        self.assertEqual(macro["source"], "macro-cache:WDO")
+        self.assertEqual(macro["data"]["report_id"], report_id)
+        self.assertEqual(macro["data"]["assessment"]["bias"], "supports_upside")
+        self.assertFalse(macro["data"]["stale"])
+        # The technical subagent interprets the chart, not the macro report.
+        self.assertEqual([source["type"] for source in provider.calls[0][1]["evidence"]], ["technical"])
+        decision_context = provider.calls[1][1]
+        self.assertTrue(decision_context["macro_context"]["available"])
+        self.assertEqual(decision_context["macro_context"]["assessment"]["bias"], "supports_upside")
+        self.assertEqual(decision_context["macro_context"]["instrument"], "WDO")
+        self.assertIn("macroeconomic_news", [source["type"] for source in decision_context["evidence"]])
+        audited = AnalysisRepository(self.factory).get(request["request_id"])
+        self.assertEqual(audited["macro_execution_id"], report_id)
+        components = {item["component"] for item in audited["versions"]}
+        self.assertIn("macro_context", components)
+        self.assertEqual(len(audited["evidence"]), 2)
+
+    def test_macro_source_block_matches_the_terminal_source_rules(self):
+        self.seed_report()
+        request = market_request()
+        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+            response, body, provider = self.run_async(request)
+        macro = body["sources"][1]
+        # The MetaTrader client only accepts UTC timestamps with the Z suffix.
+        self.assertTrue(macro["observed_at"].endswith("Z"), macro["observed_at"])
+        self.assertTrue(macro["valid_until"].endswith("Z"), macro["valid_until"])
+        self.assertEqual(macro["type"], "macroeconomic_news")
+        self.assertIn(macro["status"], ("available", "no_relevant_news"))
+        self.assertTrue(macro["source"])
+        self.assertTrue(macro["summary"])
+        observed = datetime.fromisoformat(macro["observed_at"].replace("Z", "+00:00"))
+        valid_until = datetime.fromisoformat(macro["valid_until"].replace("Z", "+00:00"))
+        self.assertLessEqual(observed, datetime.now(timezone.utc))
+        self.assertGreater(valid_until, observed)
+
+    def test_expired_report_is_reused_and_marked_as_stale(self):
+        report_id = self.seed_report(completed=datetime.now(timezone.utc) - timedelta(minutes=120))
+        request = market_request()
+        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+            response, body, provider = self.run_async(request)
+        self.assertEqual(response.status_code, 200)
+        macro = body["sources"][1]
+        self.assertTrue(macro["data"]["stale"])
+        self.assertGreaterEqual(macro["data"]["age_minutes"], 120)
+        self.assertTrue(provider.calls[1][1]["macro_context"]["stale"])
+        self.assertEqual(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"], report_id)
+
+    def test_report_of_another_instrument_and_legacy_record_are_not_reused(self):
+        self.seed_report("WIN")
+        self.seed("WDO")
+        request = market_request(instrument="WDO")
+        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+            response, body, provider = self.run_async(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
+        self.assertFalse(provider.calls[1][1]["macro_context"]["available"])
+        self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
+
+    def test_stored_cache_is_not_reused_for_multiple_snapshots_when_disabled(self):
         self.seed()
         for index in range(2):
             request = market_request()
@@ -206,24 +339,25 @@ class AnalysisApiTests(unittest.TestCase):
             self.assertNotIn("secret-test-key", json.dumps(body) + json.dumps(audited))
             validate_response(body, now=datetime.now(timezone.utc), expected_request_id=request["request_id"], expected_instrument=request["instrument"], tick_size=request["symbol_properties"]["tick_size"])
 
-    def test_missing_wrong_instrument_expired_and_invalid_cache_are_ignored(self):
-        for state in ("missing", "wrong_instrument", "expired", "invalid"):
+    def test_missing_wrong_instrument_and_invalid_report_are_ignored(self):
+        for state in ("missing", "wrong_instrument", "invalid"):
             with self.subTest(state=state):
                 request = market_request(instrument="WIN")
                 request["request_id"] = f"123e4567-e89b-42d3-a456-4266141741{len(state):02d}"
                 if state == "wrong_instrument":
-                    self.seed("WDO")
-                elif state == "expired":
-                    self.seed("WIN", completed=datetime.now(timezone.utc) - timedelta(minutes=16))
+                    self.seed_report("WDO")
                 elif state == "invalid":
-                    record_id = self.seed("WIN")
+                    record_id = self.seed_report("WIN")
                     with self.factory() as session:
-                        session.get(MacroExecution, record_id).items = [{"title": "Incomplete"}]
+                        session.get(MacroExecution, record_id).report = {"status": "available"}
                         session.commit()
-                response, body, provider = self.run_async(request)
+                with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+                    response, body, provider = self.run_async(request)
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(body["status"], "actionable")
                 self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
+                self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
+                self.assertFalse(provider.calls[1][1]["macro_context"]["available"])
                 self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
 
     def test_json_string_body_on_full_route_does_not_require_macro(self):

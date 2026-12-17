@@ -5,6 +5,7 @@
   "agents": {
     "decision": true,
     "news_analysis": false,
-    "technical_interpretation": true
+    "technical_interpretation": true,
+    "macro_context": true
   }
 }

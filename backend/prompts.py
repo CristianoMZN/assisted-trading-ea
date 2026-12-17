@@ -15,10 +15,15 @@ from zoneinfo import ZoneInfo
 
 
 PROMPT_VERSIONS = {
-    "news_analysis": "macroeconomic-news-v7",
+    "news_analysis": "macroeconomic-news-v8",
     "technical_interpretation": "technical-interpretation-v4",
-    "decision": "market-decision-v9",
+    "decision": "market-decision-v10",
 }
+# The macro report prompt is versioned per instrument: WDO already runs the
+# structured report v8, while WIN keeps the legacy news prompt v7 until its
+# own prompt is rewritten. Each instrument records the version it used.
+NEWS_ANALYSIS_PROMPT_VERSIONS = {"WIN": "macroeconomic-news-v7", "WDO": "macroeconomic-news-v8"}
+NEWS_ANALYSIS_PROMPT_FILES = {"WIN": "news_analysis_win_v7.txt", "WDO": "news_analysis_wdo_v8.txt"}
 ANALYSIS_VERSIONS = {"technical_indicators": "technical-indicators-v2", **PROMPT_VERSIONS}
 PROMPT_DIR = Path(__file__).with_name("prompts")
 
@@ -27,15 +32,26 @@ USER_PROMPT_JSON_MARKER = "--- CONTEXTO (JSON) ---"
 REPORT_TIMEZONE = "America/Sao_Paulo"
 
 
+def prompt_version(component: str, *, instrument: str | None = None) -> str:
+    """Return the version of a prompt, resolving the instrument when needed."""
+    if component not in PROMPT_VERSIONS:
+        raise ValueError(f"Unknown prompt component: {component}")
+    if component == "news_analysis":
+        if instrument not in NEWS_ANALYSIS_PROMPT_VERSIONS:
+            raise ValueError("news_analysis requires instrument WIN or WDO")
+        return NEWS_ANALYSIS_PROMPT_VERSIONS[instrument]
+    return PROMPT_VERSIONS[component]
+
+
 def load_prompt(component: str, *, instrument: str | None = None) -> str:
     if component not in PROMPT_VERSIONS:
         raise ValueError(f"Unknown prompt component: {component}")
     if component == "news_analysis":
-        if instrument not in ("WIN", "WDO"):
+        if instrument not in NEWS_ANALYSIS_PROMPT_FILES:
             raise ValueError("news_analysis requires instrument WIN or WDO")
-        filename = f"news_analysis_{instrument.lower()}_v7.txt"
+        filename = NEWS_ANALYSIS_PROMPT_FILES[instrument]
     elif component == "decision":
-        filename = "decision_v9.txt"
+        filename = "decision_v10.txt"
     elif component == "technical_interpretation":
         filename = "technical_interpretation_v4.txt"
     else:

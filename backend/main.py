@@ -16,9 +16,16 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from backend.config import CONTRACT_VERSION, SERVICE_VERSION, online_agent_enabled as agent_enabled, decision_entry_strictness
+from backend.config import (
+    CONTRACT_VERSION,
+    SERVICE_VERSION,
+    macro_context_enabled,
+    online_agent_enabled as agent_enabled,
+    decision_entry_strictness,
+)
 from backend.database import get_session_factory
-from backend.openai_api import OpenAIApiClient, OpenAIApiError
+from backend.macro_repository import MacroRepository
+from backend.openai_api import MACRO_REPORT_VERSION, OpenAIApiClient, OpenAIApiError
 from backend.prompts import ANALYSIS_VERSIONS, PROMPT_VERSIONS
 from backend.repository import AnalysisRepository
 from backend.risk import RiskValidationError, validate_operational_candidate
@@ -204,6 +211,7 @@ def health() -> dict[str, Any]:
             "decision": agent_enabled("decision"),
             "news_analysis": agent_enabled("news_analysis"),
             "technical_interpretation": agent_enabled("technical_interpretation"),
+            "macro_context": macro_context_enabled(),
         },
     }
 
@@ -267,6 +275,7 @@ async def _analyze(payload: Any) -> JSONResponse:
         "news_analysis": configured_agents["news_analysis"] and configured_agents["decision"],
         "technical_interpretation": configured_agents["technical_interpretation"] and configured_agents["decision"],
     }
+    macro_context_active = macro_context_enabled() and agents["decision"]
     candles = payload["candles"]
     terminal_values = payload["terminal_indicators"]["values"]
     latest_terminal_values = terminal_values[-1]
@@ -326,10 +335,13 @@ async def _analyze(payload: Any) -> JSONResponse:
     versions = [{"component": name, "version": version} for name, version in ANALYSIS_VERSIONS.items()
                 if name in active_components]
     repository = AnalysisRepository(get_session_factory())
+    macro_execution_id: int | None = None
+    macro_report: dict | None = None
+    macro_decision_context: dict = {"available": False, "instrument": symbol}
 
     def persist(response: dict) -> None:
         stage_started = time.perf_counter()
-        repository.save(payload, response, versions=versions)
+        repository.save(payload, response, versions=versions, macro_execution_id=macro_execution_id)
         repository.prune()
         log_analysis_stage(request_id, "persistence", "completed", stage_started)
 
@@ -354,6 +366,80 @@ async def _analyze(payload: Any) -> JSONResponse:
             log_storage_failure("load_provider_credential", request_id, exc)
             raise OpenAIApiError("credential_storage_unavailable", "Local credential storage is unavailable.", retryable=True) from exc
 
+    if macro_context_active:
+        # The macroeconomic context is a report produced by a separate manual
+        # run and stored locally. It is never researched here: the route only
+        # reuses the last stored report of the same instrument.
+        stage_started = time.perf_counter()
+        try:
+            macro_report = MacroRepository(get_session_factory()).latest_report(symbol)
+        except SQLAlchemyError as exc:
+            log_storage_failure("read_macro_context", request_id, exc)
+            macro_report = None
+        log_analysis_stage(request_id, "macro_context", "completed" if macro_report else "unavailable", stage_started)
+        if macro_report is not None:
+            macro_execution_id = macro_report["id"]
+            report = macro_report["report"]
+            macro_evidence = {
+                "type": "macroeconomic_news",
+                "status": "available" if macro_report["status"] == "available" else "no_relevant_news",
+                "source": f"macro-cache:{macro_report['instrument']}",
+                "observed_at": macro_report["completed_at"],
+                "valid_until": _iso(market_deadline),
+                "summary": macro_report["summary"],
+                "data": {
+                    "report_id": macro_report["id"],
+                    "instrument": macro_report["instrument"],
+                    "report_version": MACRO_REPORT_VERSION,
+                    "state": macro_report["status"],
+                    "as_of": macro_report["as_of"],
+                    "completed_at": macro_report["completed_at"],
+                    "report_valid_until": macro_report["valid_until"],
+                    "age_minutes": macro_report["age_minutes"],
+                    "stale": macro_report["stale"],
+                    "model_id": macro_report["model_id"],
+                    "prompt_version": macro_report["prompt_version"],
+                    "assessment": report["assessment"],
+                    "drivers": report["drivers"],
+                    "events": report["events"],
+                    "sources": report["sources"],
+                },
+            }
+            sources.append(macro_evidence)
+            macro_decision_context = {
+                "available": True,
+                "instrument": macro_report["instrument"],
+                "report_id": macro_report["id"],
+                "state": macro_report["status"],
+                "assessment": report["assessment"],
+                "age_minutes": macro_report["age_minutes"],
+                "stale": macro_report["stale"],
+                "completed_at": macro_report["completed_at"],
+                "report_valid_until": macro_report["valid_until"],
+                "model_id": macro_report["model_id"],
+                "prompt_version": macro_report["prompt_version"],
+            }
+            versions.append({
+                "component": "macro_context",
+                "version": macro_report["prompt_version"] or MACRO_REPORT_VERSION,
+                "model_id": macro_report["model_id"],
+            })
+            logger.info(
+                "ANALYSIS MACRO CONTEXT request_id=%s data=%s",
+                request_id,
+                _log_json({
+                    "report_id": macro_report["id"],
+                    "instrument": macro_report["instrument"],
+                    "state": macro_report["status"],
+                    "age_minutes": macro_report["age_minutes"],
+                    "stale": macro_report["stale"],
+                    "assessment": report["assessment"],
+                    "drivers": len(report["drivers"]),
+                    "events": len(report["events"]),
+                    "sources": len(report["sources"]),
+                }),
+            )
+
     client = OpenAIApiClient(provider_key)
     logger.info(
         "ANALYSIS MODELS request_id=%s configured=%s",
@@ -377,7 +463,9 @@ async def _analyze(payload: Any) -> JSONResponse:
             provider_started = time.perf_counter()
             log_model_event(request_id, provider_stage, "START", client.technical_model,
                             prompt_version=PROMPT_VERSIONS["technical_interpretation"])
-            technical_interpretation = await client.interpret_technical(context)
+            technical_interpretation = await client.interpret_technical(
+                {**context, "evidence": [technical_evidence]}
+            )
             log_analysis_stage(request_id, provider_stage, "completed", provider_started)
             log_model_event(request_id, provider_stage, "RESULT", technical_interpretation.get("model_id", client.technical_model),
                             output=technical_interpretation)
@@ -402,10 +490,12 @@ async def _analyze(payload: Any) -> JSONResponse:
                 "entry_strictness": entry_strictness,
                 "active_subagents": active_subagents,
                 "subagent_outputs": subagent_outputs,
+                "macro_context": macro_decision_context,
             }
             log_model_event(request_id, provider_stage, "START", client.model,
                             prompt_version=PROMPT_VERSIONS["decision"], entry_strictness=entry_strictness,
-                            active_subagents=active_subagents)
+                            active_subagents=active_subagents,
+                            macro_context=macro_decision_context["available"])
             candidate = await client.decide(decision_context)
             log_analysis_stage(request_id, provider_stage, "completed", provider_started)
             log_model_event(request_id, provider_stage, "RESULT", candidate.get("model_id", client.model),

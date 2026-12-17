@@ -2,7 +2,7 @@
 
 > **Migração em andamento:** os fontes do frontend estão incompletos e não foram validados no MT5. Não implante nem opere esta revisão parcial.
 
-Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão no provedor LLM configurado (compatível com a API OpenAI) e valida deterministicamente o plano de risco configurado antes de retornar a direção; entrada, stop loss e take profit são derivados pelo EA no momento da execução, a partir da cotação viva, do stop configurado e do RR. A análise online não coleta notícias nem consulta contexto macro.
+Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura dados do gráfico, envia snapshots por polling HTTP `POST` e apresenta a resposta. O backend calcula indicadores, consulta os agentes técnicos e de decisão no provedor LLM configurado (compatível com a API OpenAI) e valida deterministicamente o plano de risco configurado antes de retornar a direção; entrada, stop loss e take profit são derivados pelo EA no momento da execução, a partir da cotação viva, do stop configurado e do RR. A análise online não coleta notícias nem pesquisa na web; quando o contexto macro está habilitado, ela reutiliza o último relatório macroeconômico armazenado do mesmo instrumento.
 
 ## Objetivo do MVP
 
@@ -46,7 +46,7 @@ O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indi
 
 - Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
-- A API v1.5 recebe indicadores capturados pelo MT5 junto ao snapshot e retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O comando macro legado é separado.
+- A API v1.5 recebe indicadores capturados pelo MT5 junto ao snapshot e retorna evidências técnicas; RSS, pesquisa macroeconômica e mercados de previsão não participam do fluxo online. O relatório macroeconômico é produzido por um comando manual separado (`make macro-analysis INSTRUMENT=WDO`) e, quando habilitado, é reutilizado pela rota sem nova pesquisa.
 - O backend escuta em `127.0.0.1:9000` por padrão. O timeout HTTP padrão e máximo são 30.000 ms; polling padrão de 2 minutos (intervalo editável de 1 a 5 minutos).
 - Boleta: direção retornada pelo backend, quantidade ajustável, entrada a mercado e stop loss/take profit derivados do stop configurado e do RR no momento da execução.
 - Limites: propriedades de volume/preço e tick do broker, stop de 10 pontos de mercado (1 ponto = 1,0 unidade de preço), custo padrão de 6 por contrato, 1 contrato inicial e perda diária padrão de 15 pontos-contrato. Não existe limite financeiro por operação.
@@ -70,7 +70,7 @@ make migrate
 make backend  # primeiro plano; Ctrl+C encerra
 ```
 
-Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, os modelos dos agentes e a chave do provedor (`OPENAI_API_KEY`); para usar outro provedor compatível com a API OpenAI, aponte `OPENAI_API_BASE_URL` para a base dele. Esse arquivo é ignorado pelo Git. NEWS permanece inativo online. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
+Consulte `GET /health`; `InpBackendUrl` já vem preenchido com `http://127.0.0.1:9000/v1/analyze` e pode ser alterado nas propriedades do EA se necessário. O terminal MT5 precisa permitir `http://127.0.0.1:9000` em **Ferramentas → Opções → Expert Advisors**. Configure no `.env` local as flags `AGENT_DECISION_ENABLED` e `AGENT_TECHNICAL_INTERPRETATION_ENABLED`, `AGENT_NEWS_ANALYSIS_ENABLED` (habilita o relatório macro persistido), os modelos dos agentes e a chave do provedor (`OPENAI_API_KEY`); para usar outro provedor compatível com a API OpenAI, aponte `OPENAI_API_BASE_URL` para a base dele. Esse arquivo é ignorado pelo Git. NEWS permanece inativo online. Veja [backend/README.md](backend/README.md) para variáveis, erros e detalhes da persistência.
 
 ## Comandos úteis
 
