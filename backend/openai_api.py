@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import re
-import uuid
+import secrets
+import string
 from datetime import datetime
 from urllib.parse import urlsplit
 from typing import Any, Callable
@@ -37,9 +38,11 @@ OPENROUTER_HOSTS = ("openrouter.ai",)
 # `reasoning_effort`/`max_tokens` generation parameters.
 OPENCODE_GO_HOSTS = ("opencode.ai",)
 
-# Stable session id per agent so the Go relay keeps prompt-cache affinity
-# across stateless one-shot calls of the same conversation role.
-_SESSION_IDS: dict[str, str] = {}
+# Session id sent in the custom session header: the configured prefix plus a
+# random alphanumeric token (e.g. "ses_36a36w936asbgh"). A fresh token is
+# generated for every provider request.
+SESSION_TOKEN_LENGTH = 14
+SESSION_TOKEN_ALPHABET = string.ascii_lowercase + string.digits
 
 
 def chat_completions_url(base_url: str | None = None) -> str:
@@ -65,13 +68,10 @@ def supports_opencode_go(base_url: str) -> bool:
     return _host_matches(base_url, OPENCODE_GO_HOSTS)
 
 
-def session_id_for(agent: str) -> str:
-    """Return the stable session-affinity id for an agent, creating it once."""
-    session_id = _SESSION_IDS.get(agent)
-    if session_id is None:
-        session_id = f"{openai_api_session_id_prefix()}{uuid.uuid4().hex}"
-        _SESSION_IDS[agent] = session_id
-    return session_id
+def session_id() -> str:
+    """Return the session id: the configured prefix plus a random token."""
+    token = "".join(secrets.choice(SESSION_TOKEN_ALPHABET) for _ in range(SESSION_TOKEN_LENGTH))
+    return f"{openai_api_session_id_prefix()}{token}"
 
 
 DECISION_SCHEMA = {
@@ -338,7 +338,7 @@ class OpenAIApiClient:
                 body["max_tool_calls"] = 7
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         if self.session_header_name:
-            headers[self.session_header_name] = session_id_for(agent)
+            headers[self.session_header_name] = session_id()
         response = await self._post(headers, body, agent=agent)
         try:
             payload = response.json()

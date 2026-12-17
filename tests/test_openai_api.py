@@ -54,8 +54,6 @@ class OpenAIApiClientTests(unittest.TestCase):
             "OPENAI_API_MAX_TOKENS",
         ):
             os.environ.pop(name, None)
-        from backend import openai_api
-        openai_api._SESSION_IDS.clear()
 
     def tearDown(self):
         self._env_patcher.stop()
@@ -376,7 +374,7 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertEqual(client.session_header_name, "x-opencode-session")
         result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
         self.assertEqual(result["status"], "no_relevant_news")
-        self.assertRegex(seen["session"], r"^ses_[0-9a-f]{32}$")
+        self.assertRegex(seen["session"], r"^ses_[a-z0-9]{14}$")
 
     def test_opencode_go_strips_rejected_reasoning_effort_and_retries(self):
         bodies = []
@@ -505,6 +503,54 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.assertEqual(openai_api_reasoning_effort(go_dialect=True), "")
             os.environ["OPENAI_API_REASONING_EFFORT"] = "high"
             self.assertEqual(openai_api_reasoning_effort(go_dialect=True), "high")
+
+    def test_session_token_is_random_alphanumeric_and_new_for_every_request(self):
+        seen = []
+
+        def respond(request):
+            seen.append(request.headers.get("x-opencode-session"))
+            return provider_response(candidate())
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            model="test/model",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            transport=httpx.MockTransport(respond),
+        )
+        self.run_async(client.decide({"market": "snapshot"}))
+        self.run_async(client.decide({"market": "snapshot"}))
+        self.assertEqual(len(seen), 2)
+        for value in seen:
+            self.assertRegex(value, r"^ses_[a-z0-9]{14}$")
+        self.assertNotEqual(seen[0], seen[1])
+
+    def test_session_header_name_and_prefix_come_from_the_environment(self):
+        seen = {}
+
+        def respond(request):
+            seen["header"] = request.headers.get("x-custom-session")
+            return provider_response(candidate())
+
+        with patch.dict(os.environ, {"OPENAI_API_SESSION_HEADER": "x-custom-session", "OPENAI_API_SESSION_ID_PREFIX": "custom_"}):
+            client = OpenAIApiClient(
+                lambda: "secret-test-key",
+                model="test/model",
+                base_url="https://llm.example.com/v1",
+                transport=httpx.MockTransport(respond),
+            )
+            self.run_async(client.decide({"market": "snapshot"}))
+        self.assertRegex(seen["header"], r"^custom_[a-z0-9]{14}$")
+
+    def test_session_id_prefix_setting_is_trimmed(self):
+        from backend.config import openai_api_session_id_prefix
+
+        with patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_SESSION_ID_PREFIX", None)
+            self.assertEqual(openai_api_session_id_prefix(), "ses_")
+            os.environ["OPENAI_API_SESSION_ID_PREFIX"] = "custom_"
+            self.assertEqual(openai_api_session_id_prefix(), "custom_")
+            os.environ["OPENAI_API_SESSION_ID_PREFIX"] = " custom_ "
+            self.assertEqual(openai_api_session_id_prefix(), "custom_")
 
     def test_max_tokens_setting_is_validated(self):
         from backend.config import openai_api_max_tokens

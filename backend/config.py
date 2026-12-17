@@ -13,7 +13,8 @@ DEFAULT_PORT = 9000
 # OpenRouter is only the out-of-the-box default.
 DEFAULT_OPENAI_API_BASE_URL = "https://openrouter.ai/api/v1"
 # OpenCode Go requires a session-affinity header on every inference request
-# (HTTP 400 MissingSessionID otherwise); other providers ignore it.
+# (HTTP 400 MissingSessionID otherwise); other providers ignore it. The value
+# is the configured prefix followed by a random alphanumeric token.
 DEFAULT_OPENAI_API_SESSION_HEADER = "x-opencode-session"
 DEFAULT_OPENAI_API_SESSION_ID_PREFIX = "ses_"
 # Go reasoning models consume most of the completion budget when reasoning is
@@ -191,10 +192,11 @@ def openai_api_session_header(go_dialect: bool) -> str:
 
 
 def openai_api_session_id_prefix() -> str:
+    """Return the prefix of the session id sent in the session header."""
     raw = os.getenv("OPENAI_API_SESSION_ID_PREFIX")
     if raw is None:
         return DEFAULT_OPENAI_API_SESSION_ID_PREFIX
-    return raw
+    return raw.strip()
 
 
 def openai_api_reasoning_effort(go_dialect: bool) -> str:
