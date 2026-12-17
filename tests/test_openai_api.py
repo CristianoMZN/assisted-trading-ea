@@ -47,6 +47,15 @@ class OpenAIApiClientTests(unittest.TestCase):
         self._env_patcher = patch.dict(os.environ)
         self._env_patcher.start()
         os.environ.pop("OPENAI_API_BASE_URL", None)
+        for name in (
+            "OPENAI_API_SESSION_HEADER",
+            "OPENAI_API_SESSION_ID_PREFIX",
+            "OPENAI_API_REASONING_EFFORT",
+            "OPENAI_API_MAX_TOKENS",
+        ):
+            os.environ.pop(name, None)
+        from backend import openai_api
+        openai_api._SESSION_IDS.clear()
 
     def tearDown(self):
         self._env_patcher.stop()
@@ -310,6 +319,9 @@ class OpenAIApiClientTests(unittest.TestCase):
             # OpenRouter-only routing hints must not reach other providers.
             self.assertNotIn("provider", body)
             self.assertNotIn("tools", body)
+            # The session header is a Go dialect requirement, not a default.
+            self.assertNotIn("x-opencode-session", request.headers)
+            self.assertNotIn("reasoning_effort", body)
             self.assertEqual(body["response_format"]["type"], "json_schema")
             return provider_response(candidate())
 
@@ -335,6 +347,180 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
         self.assertEqual(caught.exception.code, "model_parameters_unsupported")
         self.assertFalse(caught.exception.retryable)
+
+    def test_opencode_go_sends_session_header_and_go_dialect_body(self):
+        from backend.openai_api import OPENCODE_GO_NEWS_TOOLS
+        seen = {}
+
+        def respond(request):
+            seen["session"] = request.headers.get("x-opencode-session")
+            body = json.loads(request.content)
+            seen["body"] = body
+            self.assertNotIn("provider", body)
+            self.assertNotIn("max_tool_calls", body)
+            self.assertEqual(body["tools"], OPENCODE_GO_NEWS_TOOLS)
+            self.assertEqual(body["tool_choice"], "required")
+            self.assertEqual(body["reasoning_effort"], "low")
+            self.assertNotIn("max_tokens", body)
+            self.assertTrue(body["response_format"]["json_schema"]["strict"])
+            return provider_response({"status": "no_relevant_news", "summary": "Nada relevante.", "items": []})
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            news_model="test/news-model",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            transport=httpx.MockTransport(respond),
+        )
+        self.assertTrue(client.opencode_go)
+        self.assertFalse(client.openrouter_dialect)
+        self.assertEqual(client.session_header_name, "x-opencode-session")
+        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
+        self.assertEqual(result["status"], "no_relevant_news")
+        self.assertRegex(seen["session"], r"^ses_[0-9a-f]{32}$")
+
+    def test_opencode_go_strips_rejected_reasoning_effort_and_retries(self):
+        bodies = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            bodies.append(body)
+            if len(bodies) == 1:
+                return httpx.Response(400, json={"error": {"message": "Unknown parameter: reasoning_effort"}})
+            return provider_response(candidate())
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            model="test/model",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            transport=httpx.MockTransport(respond),
+        )
+        result = self.run_async(client.decide({"market": "snapshot"}))
+        self.assertEqual(result["action"], "BUY")
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("reasoning_effort", bodies[0])
+        self.assertNotIn("reasoning_effort", bodies[1])
+        self.assertIn("response_format", bodies[1])
+
+    def test_opencode_go_retries_without_response_format_when_rejected(self):
+        bodies = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            bodies.append(body)
+            if len(bodies) == 1:
+                return httpx.Response(400, json={"error": {
+                    "message": "response_format.json_schema is not supported by this model",
+                }})
+            return provider_response(candidate())
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            model="test/model",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            transport=httpx.MockTransport(respond),
+        )
+        result = self.run_async(client.decide({"market": "snapshot"}))
+        self.assertEqual(result["action"], "BUY")
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("response_format", bodies[0])
+        self.assertNotIn("response_format", bodies[1])
+
+    def test_opencode_go_retries_without_web_tools_when_search_rejected(self):
+        bodies = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            bodies.append(body)
+            if len(bodies) == 1:
+                return httpx.Response(400, json={"error": {
+                    "message": "web_search tool is not supported by this model",
+                }})
+            return provider_response({"status": "no_relevant_news", "summary": "Nada relevante.", "items": []})
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            news_model="test/news-model",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            transport=httpx.MockTransport(respond),
+        )
+        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
+        self.assertEqual(result["status"], "no_relevant_news")
+        self.assertEqual(len(bodies), 2)
+        self.assertIn("tools", bodies[0])
+        self.assertNotIn("tools", bodies[1])
+        self.assertNotIn("tool_choice", bodies[1])
+
+    def test_opencode_go_reads_hosted_web_search_usage_counts(self):
+        response = httpx.Response(200, json={
+            "model": "test/news",
+            "choices": [{"message": {"content": json.dumps({
+                "status": "unavailable", "summary": "Pesquisa falhou.", "items": [],
+            })}}],
+            "usage": {"tool_usage": {"web_search": {"num_requests": 3, "raw": "private search payload"}}},
+        })
+        client = OpenAIApiClient(
+            lambda: "secret",
+            news_model="test/news",
+            base_url="https://opencode.ai/inference/go/openai/v1",
+            transport=httpx.MockTransport(lambda _request: response),
+        )
+        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
+        self.assertEqual(result["tool_use"], {"web_search_requests": 3})
+        self.assertNotIn("private", json.dumps(result))
+
+    def test_optional_generation_settings_reach_the_go_body(self):
+        with patch.dict(os.environ, {"OPENAI_API_MAX_TOKENS": "4096", "OPENAI_API_REASONING_EFFORT": "high"}):
+            seen = {}
+
+            def respond(request):
+                body = json.loads(request.content)
+                seen["body"] = body
+                return provider_response(candidate())
+
+            client = OpenAIApiClient(
+                lambda: "secret-test-key",
+                model="test/model",
+                base_url="https://opencode.ai/inference/go/openai/v1",
+                transport=httpx.MockTransport(respond),
+            )
+            self.run_async(client.decide({"market": "snapshot"}))
+            self.assertEqual(seen["body"]["max_tokens"], 4096)
+            self.assertEqual(seen["body"]["reasoning_effort"], "high")
+
+    def test_session_header_and_reasoning_defaults_follow_dialect(self):
+        from backend.config import openai_api_reasoning_effort, openai_api_session_header
+
+        with patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_SESSION_HEADER", None)
+            os.environ.pop("OPENAI_API_REASONING_EFFORT", None)
+            self.assertEqual(openai_api_session_header(go_dialect=True), "x-opencode-session")
+            self.assertEqual(openai_api_session_header(go_dialect=False), "")
+            self.assertEqual(openai_api_reasoning_effort(go_dialect=True), "low")
+            self.assertEqual(openai_api_reasoning_effort(go_dialect=False), "")
+            os.environ["OPENAI_API_SESSION_HEADER"] = ""
+            self.assertEqual(openai_api_session_header(go_dialect=True), "")
+            os.environ["OPENAI_API_SESSION_HEADER"] = "x-custom-session"
+            self.assertEqual(openai_api_session_header(go_dialect=False), "x-custom-session")
+            os.environ["OPENAI_API_REASONING_EFFORT"] = " "
+            self.assertEqual(openai_api_reasoning_effort(go_dialect=True), "")
+            os.environ["OPENAI_API_REASONING_EFFORT"] = "high"
+            self.assertEqual(openai_api_reasoning_effort(go_dialect=True), "high")
+
+    def test_max_tokens_setting_is_validated(self):
+        from backend.config import openai_api_max_tokens
+
+        with patch.dict(os.environ):
+            os.environ.pop("OPENAI_API_MAX_TOKENS", None)
+            self.assertIsNone(openai_api_max_tokens())
+            os.environ["OPENAI_API_MAX_TOKENS"] = " "
+            self.assertIsNone(openai_api_max_tokens())
+            os.environ["OPENAI_API_MAX_TOKENS"] = "4096"
+            self.assertEqual(openai_api_max_tokens(), 4096)
+            for invalid in ("abc", "0", "-5"):
+                with self.subTest(value=invalid):
+                    os.environ["OPENAI_API_MAX_TOKENS"] = invalid
+                    with self.assertRaises(ValueError):
+                        openai_api_max_tokens()
 
     def test_provider_rejection_of_response_format_is_classified(self):
         def unsupported(_request):

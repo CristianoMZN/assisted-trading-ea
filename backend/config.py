@@ -12,6 +12,13 @@ DEFAULT_PORT = 9000
 # Any OpenAI-compatible provider can be selected with OPENAI_API_BASE_URL;
 # OpenRouter is only the out-of-the-box default.
 DEFAULT_OPENAI_API_BASE_URL = "https://openrouter.ai/api/v1"
+# OpenCode Go requires a session-affinity header on every inference request
+# (HTTP 400 MissingSessionID otherwise); other providers ignore it.
+DEFAULT_OPENAI_API_SESSION_HEADER = "x-opencode-session"
+DEFAULT_OPENAI_API_SESSION_ID_PREFIX = "ses_"
+# Go reasoning models consume most of the completion budget when reasoning is
+# unbounded; a low default keeps enough room for the actual answer.
+DEFAULT_OPENAI_API_REASONING_EFFORT_GO = "low"
 
 _AGENT_SETTINGS = {
     "decision": "AGENT_DECISION_ENABLED",
@@ -169,3 +176,44 @@ def openai_api_timeout_seconds() -> float:
     if not 0.5 <= timeout <= 120:
         raise ValueError("OPENAI_API_TIMEOUT_SECONDS must be between 0.5 and 120")
     return timeout
+
+
+def openai_api_session_header(go_dialect: bool) -> str:
+    """Return the session-affinity header name, or '' when it is disabled.
+
+    Unset defaults to the OpenCode header on the Go dialect and to nothing on
+    other providers; an explicit value (including empty) wins everywhere.
+    """
+    raw = os.getenv("OPENAI_API_SESSION_HEADER")
+    if raw is None:
+        return DEFAULT_OPENAI_API_SESSION_HEADER if go_dialect else ""
+    return raw.strip()
+
+
+def openai_api_session_id_prefix() -> str:
+    raw = os.getenv("OPENAI_API_SESSION_ID_PREFIX")
+    if raw is None:
+        return DEFAULT_OPENAI_API_SESSION_ID_PREFIX
+    return raw
+
+
+def openai_api_reasoning_effort(go_dialect: bool) -> str:
+    """Return the reasoning_effort value to send, or '' to omit the parameter."""
+    raw = os.getenv("OPENAI_API_REASONING_EFFORT")
+    if raw is None:
+        return DEFAULT_OPENAI_API_REASONING_EFFORT_GO if go_dialect else ""
+    return raw.strip()
+
+
+def openai_api_max_tokens() -> int | None:
+    """Return the completion token cap, or None when the provider default applies."""
+    raw = os.getenv("OPENAI_API_MAX_TOKENS")
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError("OPENAI_API_MAX_TOKENS must be an integer") from exc
+    if value <= 0:
+        raise ValueError("OPENAI_API_MAX_TOKENS must be greater than zero")
+    return value

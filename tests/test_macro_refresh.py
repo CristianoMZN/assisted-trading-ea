@@ -100,6 +100,29 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertIn("web_search_requests=1", message)
         self.assertIsNone(MacroRepository(self.factory).latest_usable("WDO"))
 
+    def test_zero_search_unavailable_retries_from_rss_evidence(self):
+        class ZeroSearchProvider(FakeProvider):
+            contexts = []
+
+            async def analyze_news(self, context):
+                self.calls += 1
+                self.contexts.append(context)
+                if self.calls == 1:
+                    return {"status": "unavailable", "summary": "Search did not run.", "items": [],
+                            "model_id": "test/news", "tool_use": {"web_search_requests": 0}}
+                return {"status": "no_relevant_news", "summary": "No relevant facts.", "items": [], "model_id": "test/news"}
+
+        provider = ZeroSearchProvider(None)
+        ZeroSearchProvider.contexts = []
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
+            rss.return_value.collect.return_value = []
+            success, message = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WDO"))
+        self.assertTrue(success)
+        self.assertEqual(provider.calls, 2)
+        self.assertNotIn("research_feedback", provider.contexts[0])
+        self.assertIn("research_feedback", provider.contexts[1])
+        self.assertEqual(MacroRepository(self.factory).latest_usable("WDO")["status"], "no_relevant_news")
+
     def test_recorded_provider_response_persists_versions_and_rss_without_secret(self):
         from backend.macro_refresh import refresh_macro
         from backend.config import DEFAULT_OPENAI_API_BASE_URL

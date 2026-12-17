@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from datetime import datetime
 from urllib.parse import urlsplit
 from typing import Any, Callable
@@ -18,7 +19,11 @@ import httpx
 from backend.config import (
     DEFAULT_OPENAI_API_BASE_URL,
     openai_api_base_url,
+    openai_api_max_tokens,
     openai_api_model,
+    openai_api_reasoning_effort,
+    openai_api_session_header,
+    openai_api_session_id_prefix,
     openai_api_timeout_seconds,
 )
 from backend.prompts import build_user_prompt, load_prompt
@@ -27,6 +32,14 @@ from backend.prompts import build_user_prompt, load_prompt
 # Server-side web research tools exist only in the OpenRouter dialect of the
 # OpenAI API; other compatible providers do not understand these tool types.
 OPENROUTER_HOSTS = ("openrouter.ai",)
+# OpenCode Go speaks the same chat-completions API but with its own dialect:
+# a mandatory session header, a hosted `web_search` tool and optional
+# `reasoning_effort`/`max_tokens` generation parameters.
+OPENCODE_GO_HOSTS = ("opencode.ai",)
+
+# Stable session id per agent so the Go relay keeps prompt-cache affinity
+# across stateless one-shot calls of the same conversation role.
+_SESSION_IDS: dict[str, str] = {}
 
 
 def chat_completions_url(base_url: str | None = None) -> str:
@@ -34,13 +47,31 @@ def chat_completions_url(base_url: str | None = None) -> str:
     return base + "/chat/completions"
 
 
-def supports_openrouter_extras(base_url: str) -> bool:
-    """Return whether the configured base URL speaks the OpenRouter dialect."""
+def _host_matches(base_url: str, names: tuple[str, ...]) -> bool:
     try:
         host = (urlsplit(base_url).hostname or "").lower()
     except ValueError:
         return False
-    return any(host == name or host.endswith("." + name) for name in OPENROUTER_HOSTS)
+    return any(host == name or host.endswith("." + name) for name in names)
+
+
+def supports_openrouter_extras(base_url: str) -> bool:
+    """Return whether the configured base URL speaks the OpenRouter dialect."""
+    return _host_matches(base_url, OPENROUTER_HOSTS)
+
+
+def supports_opencode_go(base_url: str) -> bool:
+    """Return whether the configured base URL speaks the OpenCode Go dialect."""
+    return _host_matches(base_url, OPENCODE_GO_HOSTS)
+
+
+def session_id_for(agent: str) -> str:
+    """Return the stable session-affinity id for an agent, creating it once."""
+    session_id = _SESSION_IDS.get(agent)
+    if session_id is None:
+        session_id = f"{openai_api_session_id_prefix()}{uuid.uuid4().hex}"
+        _SESSION_IDS[agent] = session_id
+    return session_id
 
 
 DECISION_SCHEMA = {
@@ -127,6 +158,10 @@ MACRO_NEWS_TOOLS = [
     },
 ]
 
+# OpenCode Go exposes hosted web search as a bare tool type; it does not
+# understand the OpenRouter tool dialect or its parameter envelope.
+OPENCODE_GO_NEWS_TOOLS = [{"type": "web_search"}]
+
 # Keywords that identify a provider rejecting the requested parameters instead
 # of a generic request failure. Only the classification is reported; the raw
 # provider body is never echoed to logs or API responses.
@@ -146,6 +181,43 @@ class OpenAIApiError(RuntimeError):
         self.code = code
         self.message = message
         self.retryable = retryable
+
+
+def _safe_tool_counts(source: dict, names: tuple[str, ...]) -> dict:
+    return {
+        name: count for name in names
+        if isinstance((count := source.get(name)), int) and not isinstance(count, bool) and count >= 0
+    }
+
+
+def _extract_tool_use_counts(usage: Any) -> dict | None:
+    """Return safe hosted web-research counts from a usage payload, or None.
+
+    OpenRouter reports server tool usage under ``server_tool_use(_details)``;
+    OpenCode Go reports hosted search under ``tool_usage.web_search.num_requests``
+    (with the same shape at the usage root on some gateways). Absence means the
+    provider did not report counts — never a fabricated zero.
+    """
+    if not isinstance(usage, dict):
+        return None
+    # Current OpenRouter responses use server_tool_use_details; keep the older
+    # field for responses recorded by previous versions.
+    for key in ("server_tool_use_details", "server_tool_use"):
+        legacy = usage.get(key)
+        if isinstance(legacy, dict):
+            counts = _safe_tool_counts(legacy, ("web_search_requests", "web_fetch_requests"))
+            if counts:
+                return counts
+    candidates = [usage.get("web_search")]
+    tool_usage = usage.get("tool_usage")
+    if isinstance(tool_usage, dict):
+        candidates.insert(0, tool_usage.get("web_search"))
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            count = candidate.get("num_requests")
+            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+                return {"web_search_requests": count}
+    return None
 
 
 def validate_candidate(value: Any) -> dict:
@@ -190,6 +262,10 @@ class OpenAIApiClient:
         self.base_url = (base_url if base_url is not None else openai_api_base_url()).strip().rstrip("/")
         self.transport = transport
         self.openrouter_dialect = supports_openrouter_extras(self.base_url)
+        self.opencode_go = supports_opencode_go(self.base_url)
+        self.session_header_name = openai_api_session_header(go_dialect=self.opencode_go)
+        self.reasoning_effort = openai_api_reasoning_effort(go_dialect=self.opencode_go)
+        self.max_tokens = openai_api_max_tokens()
 
     @staticmethod
     def _provider_error_message(response: httpx.Response) -> str:
@@ -225,10 +301,10 @@ class OpenAIApiClient:
             }
             setting_name = setting_by_agent[agent]
             raise OpenAIApiError("model_not_configured", f"{setting_name} is not configured.", retryable=False)
-        if agent == "news_analysis" and not self.openrouter_dialect:
+        if agent == "news_analysis" and not (self.openrouter_dialect or self.opencode_go):
             raise OpenAIApiError(
                 "model_parameters_unsupported",
-                "The news agent requires a provider exposing the OpenRouter web search and fetch tools.",
+                "The news agent requires a provider exposing web research tools (OpenRouter or OpenCode Go dialect).",
                 retryable=False,
             )
         body = {
@@ -244,36 +320,26 @@ class OpenAIApiClient:
                 "json_schema": {"name": schema_name, "strict": True, "schema": schema},
             },
         }
+        # Optional generation parameters: rejected providers get one retry
+        # without them instead of failing the call (see _strip_rejected_parameters).
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
+        if self.max_tokens is not None:
+            body["max_tokens"] = self.max_tokens
         if self.openrouter_dialect:
             # OpenRouter-only routing hint: refuse endpoints that cannot honour
             # the requested structured output and tools.
             body["provider"] = {"require_parameters": True}
         if agent == "news_analysis":
-            body["tools"] = MACRO_NEWS_TOOLS
+            body["tools"] = MACRO_NEWS_TOOLS if self.openrouter_dialect else list(OPENCODE_GO_NEWS_TOOLS)
             body["tool_choice"] = "required"
-            body["max_tool_calls"] = 7
+            if self.openrouter_dialect:
+                # OpenRouter-only budget for server-side tool rounds.
+                body["max_tool_calls"] = 7
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
-                response = await client.post(chat_completions_url(self.base_url), headers=headers, json=body)
-        except httpx.TimeoutException as exc:
-            raise OpenAIApiError("provider_timeout", "The LLM provider request timed out.", retryable=True) from exc
-        except httpx.HTTPError as exc:
-            raise OpenAIApiError("provider_unavailable", "The LLM provider could not be reached.", retryable=True) from exc
-        if response.status_code < 200 or response.status_code >= 300:
-            self._reject_unsupported_parameters(response)
-            retryable = response.status_code == 429 or response.status_code >= 500
-            detail = f"LLM provider returned HTTP {response.status_code}."
-            if response.status_code == 429:
-                try:
-                    error = response.json().get("error", {})
-                    metadata = error.get("metadata", {}) if isinstance(error, dict) else {}
-                    limit_source = metadata.get("limit_source") if isinstance(metadata, dict) else None
-                except (ValueError, TypeError, AttributeError):
-                    limit_source = None
-                if isinstance(limit_source, str) and re.fullmatch(r"[a-z0-9_]{1,80}", limit_source):
-                    detail = f"LLM provider returned HTTP 429 (limit_source={limit_source})."
-            raise OpenAIApiError("provider_unavailable", detail, retryable=retryable)
+        if self.session_header_name:
+            headers[self.session_header_name] = session_id_for(agent)
+        response = await self._post(headers, body, agent=agent)
         try:
             payload = response.json()
             content = payload["choices"][0]["message"]["content"]
@@ -286,19 +352,70 @@ class OpenAIApiClient:
             result = validate_technical_interpretation(candidate)
         else:
             result = validate_news_analysis(candidate, instrument=context.get("instrument", {}).get("logical_symbol"))
-            usage = payload.get("usage") if isinstance(payload, dict) else None
-            tool_use = None
-            if isinstance(usage, dict):
-                # Current OpenRouter responses use server_tool_use_details; keep
-                # the older field for responses recorded by previous versions.
-                tool_use = usage.get("server_tool_use_details") or usage.get("server_tool_use")
-            if isinstance(tool_use, dict):
-                result["tool_use"] = {
-                    name: count for name in ("web_search_requests", "web_fetch_requests")
-                    if isinstance((count := tool_use.get(name)), int) and not isinstance(count, bool) and count >= 0
-                }
+            counts = _extract_tool_use_counts(payload.get("usage") if isinstance(payload, dict) else None)
+            if counts:
+                result["tool_use"] = counts
         result["model_id"] = payload.get("model", model)
         return result
+
+    async def _post(self, headers: dict, body: dict, *, agent: str) -> httpx.Response:
+        """POST once per attempt, retrying after stripping rejected parameters.
+
+        Each 400/404/422 names the parameters or features the provider refused;
+        those are removed from the body and the request is retried. On the
+        OpenCode Go dialect this also covers the structured-output and web-tool
+        fallbacks (prompt-enforced JSON, RSS-only research); every fallback
+        output still passes the local fail-closed validators.
+        """
+        while True:
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
+                    response = await client.post(chat_completions_url(self.base_url), headers=headers, json=body)
+            except httpx.TimeoutException as exc:
+                raise OpenAIApiError("provider_timeout", "The LLM provider request timed out.", retryable=True) from exc
+            except httpx.HTTPError as exc:
+                raise OpenAIApiError("provider_unavailable", "The LLM provider could not be reached.", retryable=True) from exc
+            if response.status_code < 200 or response.status_code >= 300:
+                if response.status_code in (400, 404, 422) and self._strip_rejected_parameters(response, body, agent=agent):
+                    continue
+                self._reject_unsupported_parameters(response)
+                retryable = response.status_code == 429 or response.status_code >= 500
+                detail = f"LLM provider returned HTTP {response.status_code}."
+                if response.status_code == 429:
+                    try:
+                        error = response.json().get("error", {})
+                        metadata = error.get("metadata", {}) if isinstance(error, dict) else {}
+                        limit_source = metadata.get("limit_source") if isinstance(metadata, dict) else None
+                    except (ValueError, TypeError, AttributeError):
+                        limit_source = None
+                    if isinstance(limit_source, str) and re.fullmatch(r"[a-z0-9_]{1,80}", limit_source):
+                        detail = f"LLM provider returned HTTP 429 (limit_source={limit_source})."
+                raise OpenAIApiError("provider_unavailable", detail, retryable=retryable)
+            return response
+
+    def _strip_rejected_parameters(self, response: httpx.Response, body: dict, *, agent: str) -> bool:
+        """Remove parameters the provider refused; return True when retrying."""
+        message = self._provider_error_message(response).lower()
+        if not message:
+            return False
+        stripped = False
+        for parameter in ("reasoning_effort", "max_tokens", "temperature"):
+            if parameter in message and parameter in body:
+                body.pop(parameter)
+                stripped = True
+        if self.opencode_go and "response_format" in body and any(
+            marker in message for marker in ("response_format", "json_schema", "structured output")
+        ):
+            body.pop("response_format")
+            stripped = True
+        if self.opencode_go and agent == "news_analysis" and "tools" in body and (
+            "tool" in message or "web_search" in message
+        ):
+            body.pop("tools")
+            body.pop("tool_choice", None)
+            body.pop("max_tool_calls", None)
+            stripped = True
+        return stripped
 
     async def analyze_news(self, context: dict) -> dict:
         return await self._complete(

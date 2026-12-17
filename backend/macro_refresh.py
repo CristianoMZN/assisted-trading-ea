@@ -19,6 +19,15 @@ from backend.secrets import ProviderCredentialStore
 
 logger = logging.getLogger(__name__)
 
+# Instructs a retry when the provider reported no web search at all (the tool
+# was dropped or refused): fall back to the RSS evidence already collected
+# instead of declaring the research unavailable.
+NO_SEARCH_FEEDBACK = (
+    "A pesquisa web não retornou requisições nesta execução. Gere o resultado somente "
+    "a partir de existing_news_evidence e não declare status unavailable apenas pela "
+    "ausência de pesquisa web."
+)
+
 
 def _stamp(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
@@ -48,12 +57,19 @@ async def refresh_macro(instrument: str) -> tuple[bool, str]:
         for attempt in range(2):
             try:
                 result = await client.analyze_news(context)
-                break
             except OpenAIApiError as exc:
                 if exc.code != "invalid_model_output" or attempt:
                     raise
                 logger.warning("Macro research invalid output; retrying once instrument=%s diagnostic=%s", instrument, exc.message)
                 context = {**context, "format_feedback": exc.message}
+                continue
+            tool_use = result.get("tool_use") if isinstance(result, dict) else None
+            search_count = tool_use.get("web_search_requests") if isinstance(tool_use, dict) else None
+            if result.get("status") == "unavailable" and not search_count and not attempt:
+                logger.warning("Macro research reported no web search; retrying from RSS evidence instrument=%s", instrument)
+                context = {**context, "research_feedback": NO_SEARCH_FEEDBACK}
+                continue
+            break
         if result["status"] == "unavailable":
             tool_use = result.get("tool_use")
             counts = " ".join(f"{name}={tool_use[name]}" for name in ("web_search_requests", "web_fetch_requests") if isinstance(tool_use, dict) and name in tool_use)

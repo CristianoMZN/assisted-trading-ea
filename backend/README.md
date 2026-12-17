@@ -106,10 +106,15 @@ O backend é agnóstico de provedor: qualquer serviço que exponha `POST {base}/
 | `OPENAI_API_KEY` | Chave enviada como `Authorization: Bearer`. Pode vir do ambiente, do `.env` ou do cofre local. |
 | `OPENAI_MODEL_*` | Um modelo por agente; `OPENAI_MODEL` é o fallback quando o modelo do agente está vazio. |
 | `OPENAI_API_TIMEOUT_SECONDS` | Timeout compartilhado das chamadas (0,5–120 s; padrão 60). |
-| `response_format` | O corpo sempre pede `json_schema` estrito; a validação final é local e fail-closed. Se o provedor recusar o parâmetro (400/404/422), a resposta é classificada como `model_parameters_unsupported` em vez de retry silencioso. |
-| Dialeto OpenRouter | Campos exclusivos do OpenRouter (`provider.require_parameters` e as ferramentas `openrouter:web_search`/`web_fetch`) só são enviados quando a base configurada é `openrouter.ai`. |
+| `response_format` | O corpo sempre pede `json_schema` estrito; a validação final é local e fail-closed. Se o provedor recusar o parâmetro (400/404/422), a resposta é classificada como `model_parameters_unsupported` em vez de retry silencioso — exceto no dialeto Go, que refaz uma única chamada sem `response_format` e valida o JSON pelo prompt e pelos validadores locais. |
+| Dialeto OpenRouter | Campos exclusivos do OpenRouter (`provider.require_parameters`, as ferramentas `openrouter:web_search`/`web_fetch` e `max_tool_calls`) só são enviados quando a base configurada é `openrouter.ai`. |
+| Dialeto OpenCode Go | Base em `opencode.ai`: envia o header de sessão, a ferramenta `web_search` hospedada com `tool_choice: required` e os parâmetros opcionais `reasoning_effort`/`max_tokens`. Parâmetros recusados pelo provedor (400/404/422) são removidos e a chamada é repetida uma vez; se a ferramenta de busca for recusada, a pesquisa cai para o caminho RSS. |
+| `OPENAI_API_SESSION_HEADER` / `OPENAI_API_SESSION_ID_PREFIX` | Header de afinidade de sessão do Go (`x-opencode-session`, obrigatório lá: HTTP 400 sem ele). Ausente da configuração, só é enviado na base Go; valor explícito vale para qualquer provedor e string vazia desabilita. O id é estável por agente (`ses_` + hex), preservando o prompt cache. |
+| `OPENAI_API_REASONING_EFFORT` | `reasoning_effort` enviado no corpo. Não definido: `low` na base Go (o reasoning consome a maior parte do orçamento de tokens) e omitido nos demais provedores; valor explícito sobrepõe e string vazia omite. Recusa do provedor remove o parâmetro e repete a chamada. |
+| `OPENAI_API_MAX_TOKENS` | Limite opcional de tokens de completion (inteiro > 0). Não definido, o padrão é do provedor; recusa do provedor remove o parâmetro e repete a chamada. |
+| Parâmetros opcionais recusados | Um 400/404/422 que nomeie `temperature`, `reasoning_effort` ou `max_tokens` remove apenas esses parâmetros e repete a chamada uma vez, em qualquer dialeto. Recusas de `response_format` ou das ferramentas web seguem o fallback do dialeto Go ou falham como `model_parameters_unsupported`. |
 
-Set `OPENAI_MODEL_TECHNICAL_INTERPRETATION` and `OPENAI_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The separate legacy refresh command uses `OPENAI_MODEL_NEWS_ANALYSIS`, which also needs the OpenRouter web search and fetch tools: the news agent fails with `model_parameters_unsupported` when the configured base URL is not an OpenRouter endpoint, instead of asking a model to invent sources. Its web research may incur charges.
+Set `OPENAI_MODEL_TECHNICAL_INTERPRETATION` and `OPENAI_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The separate legacy refresh command uses `OPENAI_MODEL_NEWS_ANALYSIS`, which also needs hosted web research: the news agent runs only on the OpenRouter dialect (search and fetch tools) or the OpenCode Go dialect (`web_search`), and fails with `model_parameters_unsupported` on any other base URL instead of asking a model to invent sources. When the provider reports zero web searches, the refresh retries once with the RSS evidence already collected before recording `research_unavailable`. Its web research may incur charges.
 
 ## Contrato de entrada e saída
 
@@ -202,11 +207,15 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `AGENT_NEWS_ANALYSIS_ENABLED` | ignored | Legacy setting ignored by the API; NEWS is always inactive online. |
 | `AGENT_TECHNICAL_INTERPRETATION_ENABLED` | `true` | Run the technical interpretation subagent. |
 | `OPENAI_API_BASE_URL` | `https://openrouter.ai/api/v1` | Base URL of any OpenAI-compatible chat-completions provider. |
-| `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the separate macro refresh command; needs the OpenRouter web tools. |
+| `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the separate macro refresh command; needs hosted web research on the OpenRouter or OpenCode Go dialect. |
 | `OPENAI_MODEL_TECHNICAL_INTERPRETATION` | unset | Model for the technical interpretation agent. |
 | `OPENAI_MODEL_DECISION` | unset | Model for the decision agent. |
 | `OPENAI_MODEL` | unset | Fallback for all three agents when the agent-specific model is blank. |
 | `OPENAI_API_TIMEOUT_SECONDS` | `60` | Provider timeout (0.5–120 seconds). |
+| `OPENAI_API_SESSION_HEADER` | dialect default | Session-affinity header name; unset sends `x-opencode-session` only on an `opencode.ai` base, an explicit value applies to every provider and an empty value disables it. |
+| `OPENAI_API_SESSION_ID_PREFIX` | `ses_` | Prefix of the stable per-agent session id used for prompt-cache affinity. |
+| `OPENAI_API_REASONING_EFFORT` | dialect default | `reasoning_effort` in the request body; unset sends `low` on the Go dialect and omits it elsewhere, an empty value omits it everywhere. |
+| `OPENAI_API_MAX_TOKENS` | unset | Optional completion token cap (positive integer); unset keeps the provider default. |
 | `OPENAI_API_KEY` | unset | Provider credential; environment/`.env` value takes precedence over a saved vault credential. |
 
 Use the DECISION and technical `AGENT_*_ENABLED` flags as the online switches. A boolean value in the legacy `TECHNICAL_INTERPRETATION` variable is still accepted as a switch for compatibility; every other `OPENROUTER_*` variable is ignored, so existing `.env` files must be renamed to the `OPENAI_API_*`/`OPENAI_MODEL_*` names. Model settings should contain only model IDs. NEWS remains disabled online.
