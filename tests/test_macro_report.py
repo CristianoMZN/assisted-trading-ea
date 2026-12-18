@@ -191,5 +191,62 @@ class MacroReportValidationTests(unittest.TestCase):
         self.assertIn("sources", caught.exception.message)
 
 
+class SocialSourceTierTests(unittest.TestCase):
+    """The tier of the account decides whether a post may be cited."""
+
+    ACCOUNTS = {"deitaone": "wire", "bancocentralbr": "official", "zerohedge": "rumor"}
+
+    def social_report(self, handle, confirmation, relevance="medium"):
+        payload = report()
+        payload["sources"] = [{
+            "title": "Publicação do mercado", "url": f"https://x.com/{handle}/status/2133987544903684192",
+            "published_at": "2026-12-18T18:07:32Z", "confirmation": confirmation,
+            "relevance": relevance,
+        }]
+        return payload
+
+    def test_wire_account_may_be_cited_as_a_single_report(self):
+        payload = self.social_report("DeItaone", "single_report")
+        result = validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
+        self.assertEqual(result["sources"][0]["source_type"], "social_media")
+        self.assertFalse(result["sources"][0]["rumor_only"])
+
+    def test_official_account_must_be_cited_through_the_official_page(self):
+        payload = self.social_report("BancoCentralBR", "official_confirmation")
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
+        self.assertIn("official account", caught.exception.message)
+
+    def test_rumor_account_requires_the_rumor_confirmation(self):
+        payload = self.social_report("zerohedge", "single_report")
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
+        self.assertIn("confirmation level", caught.exception.message)
+
+    def test_rumor_account_cannot_carry_high_relevance(self):
+        payload = self.social_report("zerohedge", "unverified_rumor", relevance="high")
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
+        self.assertIn("high relevance", caught.exception.message)
+
+    def test_account_outside_the_monitored_list_is_rejected(self):
+        payload = self.social_report("contaqualquer", "single_report")
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
+        self.assertIn("not monitored", caught.exception.message)
+
+    def test_social_source_alone_cannot_carry_a_directional_view(self):
+        payload = self.social_report("zerohedge", "unverified_rumor")
+        payload["assessment"] = {
+            "bias": "supports_upside", "confidence": "medium", "horizon": "intraday",
+            "attention": "medium", "rationale": "Boato do mercado.",
+            "invalidators": "Divergência do BoJ.",
+        }
+        payload["drivers"][0]["relevance"] = "high"
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
+        self.assertIn("only rumours", caught.exception.message)
+
+
 if __name__ == "__main__":
     unittest.main()

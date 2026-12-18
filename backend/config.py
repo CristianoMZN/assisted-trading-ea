@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from backend.sources import MACRO_X_TIERS
+
 
 SERVICE_VERSION = "0.1.0"
 CONTRACT_VERSION = "1.5"
@@ -19,6 +21,36 @@ DEFAULT_OPENAI_API_SESSION_HEADER = "x-opencode-session"
 DEFAULT_OPENAI_API_SESSION_ID_PREFIX = "ses_"
 # Local SearXNG instance used as the web search source of the macro report.
 DEFAULT_SEARXNG_URL = "http://localhost:8080"
+# Browser user agent: several Brazilian outlets answer with readable text only
+# when the request does not announce the backend.
+DEFAULT_RESEARCH_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/131.0.0.0 Safari/537.36"
+)
+# Monitored X accounts and their trust tier, used when MACRO_X_ACCOUNTS is unset.
+DEFAULT_MACRO_X_ACCOUNTS = (
+    "BancoCentralBR:official",
+    "MinFazenda:official",
+    "federalreserve:official",
+    "WhiteHouse:official",
+    "POTUS:official",
+    "DeItaone:wire",
+    "FinancialJuice:wire",
+    "FirstSquawk:wire",
+    "zerohedge:rumor",
+)
+# Public economic calendar feed: it carries the expectation and the previous
+# reading of each event, but no Brazilian events and no actual result.
+DEFAULT_MACRO_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+DEFAULT_MACRO_CALENDAR_CURRENCIES = "USD,EUR,GBP,JPY,CNY"
+# Market context instruments that corroborate the macro reading.
+DEFAULT_MACRO_CORRELATION_SYMBOLS = "DX-Y.NYB,^TNX,BZ=F"
+DEFAULT_MACRO_CORRELATION_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=5d"
+DEFAULT_MACRO_CORRELATION_NAMES = {
+    "DX-Y.NYB": "dxy",
+    "^TNX": "us10y",
+    "BZ=F": "brent",
+}
 # Go reasoning models consume most of the completion budget when reasoning is
 # unbounded; a low default keeps enough room for the actual answer.
 DEFAULT_OPENAI_API_REASONING_EFFORT_GO = "low"
@@ -163,6 +195,11 @@ def macro_research_max_turns() -> int:
     return _bounded_int("MACRO_RESEARCH_MAX_TURNS", 12, 1, 60)
 
 
+def macro_research_max_x_calls() -> int:
+    """Return how many monitored accounts one macro research run may read."""
+    return _bounded_int("MACRO_RESEARCH_MAX_X_CALLS", 4, 0, 40)
+
+
 def macro_research_search_timeout_seconds() -> float:
     """Return the timeout of a single web search."""
     try:
@@ -188,6 +225,127 @@ def macro_research_fetch_timeout_seconds() -> float:
 def macro_research_fetch_max_bytes() -> int:
     """Return the maximum size of a downloaded page."""
     return _bounded_int("MACRO_RESEARCH_FETCH_MAX_BYTES", 2_000_000, 10_000, 20_000_000)
+
+
+def macro_research_search_limit() -> int:
+    """Return how many results one web search keeps for the model.
+
+    The raw engine order mixes citable articles with quote pages, so the
+    search keeps a wider window and ranks it before handing it over.
+    """
+    return _bounded_int("MACRO_RESEARCH_SEARCH_LIMIT", 25, 1, 100)
+
+
+def macro_research_min_page_chars() -> int:
+    """Return the readable-text size below which a page counts as unreadable.
+
+    Pages rendered by JavaScript answer with an empty shell; treating them as
+    readable would make the model believe it confirmed a fact.
+    """
+    return _bounded_int("MACRO_RESEARCH_MIN_PAGE_CHARS", 400, 0, 100_000)
+
+
+def macro_research_user_agent() -> str:
+    """Return the user agent used to open pages."""
+    value = os.getenv("MACRO_RESEARCH_USER_AGENT", DEFAULT_RESEARCH_USER_AGENT).strip()
+    return value or DEFAULT_RESEARCH_USER_AGENT
+
+
+def macro_research_time_range() -> str:
+    """Return the recency filter of the web search.
+
+    A one-day window empties the result set on quiet days, so the default
+    covers a week and the prompt applies the freshness filter.
+    """
+    value = os.getenv("MACRO_RESEARCH_TIME_RANGE", "week").strip().lower()
+    if value in ("none", "off"):
+        return ""
+    if value not in ("day", "week", "month", "year"):
+        raise ValueError("MACRO_RESEARCH_TIME_RANGE must be day, week, month, year or none")
+    return value
+
+
+def macro_x_accounts() -> list[tuple[str, str]]:
+    """Return the monitored X accounts with their trust tier."""
+    raw = os.getenv("MACRO_X_ACCOUNTS")
+    entries = raw.split(",") if raw is not None else list(DEFAULT_MACRO_X_ACCOUNTS)
+    accounts: list[tuple[str, str]] = []
+    for entry in entries:
+        entry = entry.strip()
+        if not entry:
+            continue
+        handle, _, tier = entry.partition(":")
+        handle = handle.strip().lstrip("@")
+        tier = (tier.strip() or "wire").lower()
+        if not handle:
+            continue
+        if tier not in MACRO_X_TIERS:
+            raise ValueError(
+                f"MACRO_X_ACCOUNTS tier must be one of {', '.join(MACRO_X_TIERS)}"
+            )
+        accounts.append((handle, tier))
+    return accounts
+
+
+def macro_x_max_tweets() -> int:
+    """Return how many posts one X account contributes."""
+    return _bounded_int("MACRO_X_MAX_TWEETS", 5, 1, 40)
+
+
+def macro_x_timeout_seconds() -> float:
+    """Return the timeout of one X page read."""
+    try:
+        value = float(os.getenv("MACRO_X_TIMEOUT_SECONDS", "45"))
+    except ValueError as exc:
+        raise ValueError("MACRO_X_TIMEOUT_SECONDS must be a number") from exc
+    if not 5 <= value <= 180:
+        raise ValueError("MACRO_X_TIMEOUT_SECONDS must be between 5 and 180")
+    return value
+
+
+def jina_api_key() -> str:
+    """Return the optional API key of the readable-text proxy."""
+    return os.getenv("JINA_API_KEY", "").strip()
+
+
+def macro_calendar_url() -> str:
+    """Return the URL of the public economic calendar feed."""
+    value = os.getenv("MACRO_CALENDAR_URL", DEFAULT_MACRO_CALENDAR_URL).strip()
+    if not value:
+        raise ValueError("MACRO_CALENDAR_URL must not be empty")
+    if not value.lower().startswith(("http://", "https://")):
+        raise ValueError("MACRO_CALENDAR_URL must start with http:// or https://")
+    return value
+
+
+def macro_calendar_currencies() -> tuple[str, ...]:
+    """Return the currencies kept in the economic calendar."""
+    raw = os.getenv("MACRO_CALENDAR_CURRENCIES", DEFAULT_MACRO_CALENDAR_CURRENCIES)
+    return tuple(item.strip().upper() for item in raw.split(",") if item.strip())
+
+
+def macro_correlation_symbols() -> tuple[str, ...]:
+    """Return the market instruments read as macro context."""
+    raw = os.getenv("MACRO_CORRELATION_SYMBOLS", DEFAULT_MACRO_CORRELATION_SYMBOLS)
+    return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def macro_correlation_url() -> str:
+    """Return the URL template of the market reading endpoint.
+
+    The template carries the ``{symbol}`` placeholder. The default is a
+    public endpoint without a key; it answers with HTTP 429 when the calls
+    arrive too close to each other, and the run continues without the
+    readings.
+    """
+    value = os.getenv("MACRO_CORRELATION_URL", DEFAULT_MACRO_CORRELATION_URL).strip()
+    if not value:
+        raise ValueError("MACRO_CORRELATION_URL must not be empty")
+    if not value.lower().startswith(("http://", "https://")):
+        raise ValueError("MACRO_CORRELATION_URL must start with http:// or https://")
+    if "{symbol}" not in value:
+        raise ValueError("MACRO_CORRELATION_URL must carry the {symbol} placeholder")
+    return value
 
 
 def market_snapshot_max_age_seconds() -> int:

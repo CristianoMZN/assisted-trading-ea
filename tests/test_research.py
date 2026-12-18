@@ -93,13 +93,23 @@ class PageFetcherTests(unittest.TestCase):
         return asyncio.run(fetcher.fetch(url))
 
     def test_allowed_page_is_opened_and_reduced_to_text(self):
+        body = "Selic mantida em 13,75%. " + ("Comunicado do Copom. " * 30)
         page = self.fetch("https://www.bcb.gov.br/noticia", httpx.Response(
             200, html="<html><head><style>x{}</style><script>y()</script></head>"
-                      "<body><p>Selic mantida</p><p>Copom</p></body></html>"))
+                      f"<body><p>{body}</p><p>Copom</p></body></html>"))
         self.assertEqual(page.status, "ok")
         self.assertIn("Selic mantida", page.text)
         self.assertIn("Copom", page.text)
         self.assertNotIn("y()", page.text)
+
+    def test_page_without_readable_text_is_reported_as_unreadable(self):
+        # A page rendered by JavaScript answers with a shell: it must not look
+        # like a confirmation of the fact.
+        page = self.fetch("https://www.bcb.gov.br/noticia", httpx.Response(
+            200, html="<html><body><div>Banco Central do Brasil</div></body></html>"))
+        self.assertEqual(page.status, "unreadable")
+        self.assertEqual(page.text, "")
+        self.assertIn("legível", page.detail)
 
     def test_pages_outside_the_allowed_list_are_refused(self):
         for url in ("http://www.bcb.gov.br/a", "https://blog.example/a",
@@ -148,10 +158,12 @@ class ResearchBudgetTests(unittest.TestCase):
         budget = ResearchBudget(max_searches=2, max_fetches=1, max_turns=3)
         self.assertTrue(budget.allow_search())
         budget.searches += 1
+        budget.searched += 1
         budget.searches += 1
         self.assertFalse(budget.allow_search())
         self.assertTrue(budget.allow_fetch())
         budget.fetches += 1
+        budget.readable_fetches += 1
         self.assertFalse(budget.allow_fetch())
         self.assertTrue(budget.allow_turn())
         budget.turns += 1
@@ -159,6 +171,20 @@ class ResearchBudgetTests(unittest.TestCase):
         self.assertEqual(evidence["searches"], 2)
         self.assertEqual(evidence["fetches"], 1)
         self.assertTrue(evidence["executed"])
+
+    def test_unreadable_page_does_not_consume_the_download_budget(self):
+        budget = ResearchBudget(max_fetches=1)
+        budget.fetches += 1
+        self.assertTrue(budget.allow_fetch())
+        budget.readable_fetches += 1
+        self.assertFalse(budget.allow_fetch())
+
+    def test_search_without_results_does_not_mark_the_research_as_executed(self):
+        budget = ResearchBudget()
+        budget.searches += 1
+        self.assertFalse(budget.evidence()["executed"])
+        budget.searched += 1
+        self.assertTrue(budget.evidence()["executed"])
 
 
 class ResearchLoopTests(unittest.TestCase):
@@ -184,8 +210,9 @@ class ResearchLoopTests(unittest.TestCase):
         import asyncio
         client, state = self.client(responses)
         source = source or FakeSource()
+        body = "Selic mantida em 13,75%. " + ("Comunicado do Copom. " * 30)
         fetcher = fetcher or PageFetcher(ALLOWED, transport=httpx.MockTransport(
-            lambda _request: httpx.Response(200, html="<p>Selic</p>")))
+            lambda _request: httpx.Response(200, html=f"<p>{body}</p>")))
         budget = ResearchBudget(max_searches=3, max_fetches=2, max_turns=4)
         result = asyncio.run(client.research_macro(
             {"instrument": {"logical_symbol": "WDO"}}, source=source, fetcher=fetcher, budget=budget))
@@ -226,10 +253,16 @@ class ResearchLoopTests(unittest.TestCase):
         final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
         result, state, budget = self.execute_loop([httpx.Response(200, json=tool_call), httpx.Response(200, json=final)])
         self.assertEqual(result["research"]["fetches"], 1)
+        self.assertEqual(result["research"]["readable_fetches"], 1)
         tool_messages = [message for message in state["bodies"][1]["messages"] if message.get("role") == "tool"]
         payload = json.loads(tool_messages[0]["content"])
         self.assertEqual(payload["status"], "ok")
         self.assertIn("Selic", payload["text"])
+        # The call is auditable: the page opened and how much text it carried.
+        calls = result["research"]["calls"]
+        self.assertEqual(calls[0]["tool"], "web_fetch")
+        self.assertEqual(calls[0]["status"], "ok")
+        self.assertGreater(calls[0]["text_length"], 400)
 
     def test_budget_without_a_final_answer_fails_as_unavailable(self):
         tool_call = {
@@ -247,6 +280,63 @@ class ResearchLoopTests(unittest.TestCase):
                 {"instrument": {"logical_symbol": "WDO"}}, source=FakeSource(),
                 fetcher=PageFetcher(ALLOWED), budget=budget))
         self.assertEqual(caught.exception.code, "research_unavailable")
+
+    def test_account_tool_reads_the_timeline_of_a_monitored_account(self):
+        from backend.xreader import XPost
+
+        class FakeReader:
+            def __init__(self):
+                self.reads = []
+
+            async def read(self, handle, tier):
+                self.reads.append((handle, tier))
+                return [XPost(
+                    handle=handle, tier=tier, text="Fed sinaliza juros mais altos.",
+                    url=f"https://x.com/{handle}/status/2133987544903684192",
+                    published_at="2026-12-18T18:07:32Z", status_id="2133987544903684192",
+                )]
+
+        tool_call = {
+            "choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                    "name": "x_timeline", "arguments": json.dumps({"account": "DeItaone"})}}],
+            }}],
+        }
+        final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
+        reader = FakeReader()
+        import asyncio
+        client, state = self.client([httpx.Response(200, json=tool_call), httpx.Response(200, json=final)])
+        budget = ResearchBudget(max_searches=3, max_fetches=2, max_turns=4)
+        result = asyncio.run(client.research_macro(
+            {"instrument": {"logical_symbol": "WDO"}}, source=FakeSource(),
+            fetcher=PageFetcher(ALLOWED), budget=budget, x_reader=reader))
+        self.assertEqual(reader.reads, [("DeItaone", "wire")])
+        tool_messages = [message for message in state["bodies"][1]["messages"] if message.get("role") == "tool"]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertEqual(payload["account"], "DeItaone")
+        self.assertEqual(payload["tier"], "wire")
+        self.assertEqual(payload["posts"][0]["published_at"], "2026-12-18T18:07:32Z")
+        self.assertEqual(result["research"]["x_calls"], 1)
+
+    def test_account_outside_the_monitored_list_is_refused(self):
+        tool_call = {
+            "choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                    "name": "x_timeline", "arguments": json.dumps({"account": "contaqualquer"})}}],
+            }}],
+        }
+        final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
+        import asyncio
+        client, state = self.client([httpx.Response(200, json=tool_call), httpx.Response(200, json=final)])
+        budget = ResearchBudget(max_searches=3, max_fetches=2, max_turns=4)
+        asyncio.run(client.research_macro(
+            {"instrument": {"logical_symbol": "WDO"}}, source=FakeSource(),
+            fetcher=PageFetcher(ALLOWED), budget=budget))
+        tool_messages = [message for message in state["bodies"][1]["messages"] if message.get("role") == "tool"]
+        payload = json.loads(tool_messages[0]["content"])
+        self.assertIn("not monitored", payload["error"])
 
     def test_invalid_report_is_retried_once_and_then_rejected(self):
         broken = {"choices": [{"message": {"role": "assistant", "content": json.dumps({"status": "available"})}}]}

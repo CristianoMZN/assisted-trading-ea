@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from backend.__main__ import main
 from backend.database import Base, make_engine
@@ -32,6 +32,7 @@ class FakeProvider:
     def __init__(self, _key_provider):
         self.calls = 0
         self.researched = True
+        self.contexts = []
 
     async def analyze_news(self, context):
         self.calls += 1
@@ -40,11 +41,14 @@ class FakeProvider:
             return macro_report()
         return {"status": "no_relevant_news", "summary": "No relevant facts.", "items": [], "model_id": "test/news"}
 
-    async def research_macro(self, context, *, source, fetcher, budget):
+    async def research_macro(self, context, *, source, fetcher, budget, x_reader=None):
         self.calls += 1
+        self.contexts.append(context)
         if self.researched:
             budget.searches += 1
+            budget.searched += 1
             budget.fetches += 1
+            budget.readable_fetches += 1
         budget.turns += 1
         return {**macro_report(), "research": budget.evidence(), "model_id": "test/news"}
 
@@ -54,6 +58,13 @@ class MacroRefreshTests(unittest.TestCase):
         news_flag = patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"})
         news_flag.start()
         self.addCleanup(news_flag.stop)
+        # The external readings never run in the suite: they are network calls.
+        calendar = patch("backend.macro_refresh._calendar_context", new=AsyncMock(return_value=[]))
+        calendar.start()
+        self.addCleanup(calendar.stop)
+        correlations = patch("backend.macro_refresh._correlation_context", new=AsyncMock(return_value=[]))
+        correlations.start()
+        self.addCleanup(correlations.stop)
         self.tempdir = tempfile.TemporaryDirectory()
         self.engine = make_engine(f"sqlite:///{self.tempdir.name}/macro.db")
         Base.metadata.create_all(self.engine)
@@ -72,10 +83,10 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertIn("state=no_relevant_news", output.getvalue())
         self.assertIn("valid_until=", output.getvalue())
         self.assertNotIn("secret", output.getvalue())
-        self.assertIn("prompt_version=macroeconomic-news-v9", output.getvalue())
+        self.assertIn("prompt_version=macroeconomic-news-v10", output.getvalue())
         self.assertIn("searches=1", output.getvalue())
         cached = MacroRepository(self.factory).latest_usable("WDO")
-        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v9")
+        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v10")
         self.assertIsNotNone(cached["report"])
         self.assertEqual(cached["report"]["assessment"]["bias"], "unclear")
 
@@ -202,6 +213,68 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertIn("macro_context_disabled", output.getvalue())
         self.assertIn("AGENT_NEWS_ANALYSIS_ENABLED", output.getvalue())
         self.assertIsNone(MacroRepository(self.factory).latest_usable("WDO"))
+
+    def test_unconfigured_feed_does_not_reach_the_context(self):
+        from backend.news import NewsSourceResult
+        provider = FakeProvider(None)
+        provider.contexts = []
+        feed = NewsSourceResult("not_configured", "configuration", "2026-11-26T15:00:00Z",
+                                "2026-11-26T15:15:00Z", (), "Nenhuma fonte de notícias configurada.")
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), \
+             patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), \
+             patch("backend.macro_refresh.RSSNewsAdapter") as rss:
+            rss.return_value.collect.return_value = [feed]
+            success, _ = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WDO"))
+        self.assertTrue(success)
+        self.assertNotIn("existing_news_evidence", provider.contexts[0])
+
+    def test_configured_feed_reaches_the_context(self):
+        from backend.news import NewsSourceResult
+        provider = FakeProvider(None)
+        provider.contexts = []
+        feed = NewsSourceResult("available", "feed.example", "2026-11-26T15:00:00Z",
+                                "2026-11-26T15:15:00Z", (), "Feed com notícias.")
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), \
+             patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), \
+             patch("backend.macro_refresh.RSSNewsAdapter") as rss:
+            rss.return_value.collect.return_value = [feed]
+            success, _ = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WDO"))
+        self.assertTrue(success)
+        self.assertIn("existing_news_evidence", provider.contexts[0])
+
+    def test_run_without_a_readable_page_retries_and_keeps_one_record_per_attempt(self):
+        class BlockedProvider(FakeProvider):
+            async def research_macro(self, context, *, source, fetcher, budget, x_reader=None):
+                self.calls += 1
+                self.contexts.append(context)
+                budget.searches += 1
+                budget.searched += 1
+                budget.fetches += 1
+                budget.record_fetch("https://blog.example/a", status="blocked", text_length=0,
+                                    detail="fora da lista")
+                budget.turns += 1
+                return {**macro_report(), "research": budget.evidence(), "model_id": "test/news"}
+
+        provider = BlockedProvider(None)
+        provider.contexts = []
+        output = io.StringIO()
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), \
+             patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), \
+             patch("backend.macro_refresh.RSSNewsAdapter") as rss, redirect_stdout(output):
+            rss.return_value.collect.return_value = []
+            code = main(["refresh-macro", "--instrument", "WDO"])
+        self.assertEqual(code, 0)
+        self.assertEqual(provider.calls, 2)
+        self.assertNotIn("research_feedback", provider.contexts[0])
+        self.assertIn("research_feedback", provider.contexts[1])
+        self.assertIn("attempts=2", output.getvalue())
+        # One record per attempt, and the last one is the report in use.
+        from backend.models import MacroExecution
+        from sqlalchemy import select
+        with self.factory() as session:
+            records = session.scalars(select(MacroExecution).order_by(MacroExecution.id)).all()
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[-1].state, "no_relevant_news")
 
     def test_default_command_starts_server(self):
         with patch("backend.__main__.uvicorn.run") as run:

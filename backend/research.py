@@ -23,9 +23,15 @@ from backend.config import (
     macro_research_max_fetches,
     macro_research_max_searches,
     macro_research_max_turns,
+    macro_research_max_x_calls,
+    macro_research_min_page_chars,
+    macro_research_search_limit,
     macro_research_search_timeout_seconds,
+    macro_research_time_range,
+    macro_research_user_agent,
     searxng_url,
 )
+from backend.sources import MACRO_CITABLE_DOMAINS
 
 
 # Function tools handed to the model. The names and parameters match the
@@ -69,6 +75,31 @@ RESEARCH_TOOLS = [
     },
 ]
 
+# Tool that reads the timeline of a monitored X account. It is declared apart
+# because the monitored accounts come from the configuration and the model
+# must know which handles it may ask for.
+X_TIMELINE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "x_timeline",
+        "description": (
+            "Read the latest posts of one monitored X account and return their "
+            "text, their exact publication time and their permalink. A post of "
+            "an official account is a lead: open the official page with "
+            "web_fetch and cite that page. A post of a wire account may be "
+            "cited directly. A post of a rumour account never carries a "
+            "directional view."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "account": {"type": "string", "minLength": 1, "maxLength": 40},
+            },
+            "required": ["account"],
+        },
+    },
+}
+
 
 @dataclass(frozen=True)
 class SearchResult:
@@ -79,6 +110,7 @@ class SearchResult:
     snippet: str
     published_at: str | None
     engines: tuple[str, ...]
+    citable: bool = False
 
     def as_tool_payload(self) -> dict:
         return {
@@ -87,6 +119,7 @@ class SearchResult:
             "snippet": self.snippet,
             "published_at": self.published_at,
             "engines": list(self.engines),
+            "citable": self.citable,
         }
 
 
@@ -127,6 +160,34 @@ def host_matches(host: str, domains: Iterable[str]) -> bool:
     return any(host == domain or host.endswith("." + domain) for domain in domains)
 
 
+# URL fragments of quote and aggregator pages. They carry a price, not a
+# dated fact, and the report prompt rejects them; demoting them keeps the
+# citable articles at the head of the search result.
+_QUOTE_PAGE_MARKERS = (
+    "/cotacao", "/cotacoes", "/preco-de-", "/dolar-hoje", "/conversor",
+    "/indices-economicos", "/historical-data", "/rates", "/charts/",
+    "/calculator", "/moeda", "/price-chart",
+)
+
+
+def is_citable_url(url: str) -> bool:
+    """Return whether the URL belongs to a source the report may cite."""
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme != "https":
+        return False
+    return host_matches(parsed.hostname or "", MACRO_CITABLE_DOMAINS)
+
+
+def _result_rank(result: SearchResult) -> tuple[int, int]:
+    """Return the sort key of a search result: citable first, quotes last."""
+    url = result.url.lower()
+    quote = 1 if any(marker in url for marker in _QUOTE_PAGE_MARKERS) else 0
+    return (0 if result.citable else 1, quote)
+
+
 class SearXNGSearchSource:
     """Search the public web through a local SearXNG instance."""
 
@@ -141,18 +202,22 @@ class SearXNGSearchSource:
         self.timeout_seconds = timeout_seconds if timeout_seconds is not None else macro_research_search_timeout_seconds()
         self.transport = transport
 
-    async def search(self, query: str, *, limit: int = 8) -> list[SearchResult]:
-        """Return the search results of one query."""
+    async def search(self, query: str, *, limit: int | None = None) -> list[SearchResult]:
+        """Return the search results of one query, citable articles first."""
         cleaned = (query or "").strip()
         if not cleaned:
             raise SearchError("A consulta de busca web está vazia.")
+        if limit is None:
+            limit = macro_research_search_limit()
         parameters = {
             "q": cleaned[:500],
             "format": "json",
             "categories": "news,general",
             "language": "pt-BR",
-            "time_range": "day",
         }
+        time_range = macro_research_time_range()
+        if time_range:
+            parameters["time_range"] = time_range
         url = f"{self.base_url}/search?{urlencode(parameters)}"
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
@@ -184,10 +249,12 @@ class SearXNGSearchSource:
                 snippet=str(item.get("content") or "")[:800],
                 published_at=_timestamp(item.get("publishedDate")),
                 engines=tuple(str(engine) for engine in engines) if isinstance(engines, list) else (),
+                citable=is_citable_url(link),
             ))
-            if len(results) >= limit:
-                break
-        return results
+        # The engine order mixes articles with quote pages and with domains the
+        # report may not cite; rank before handing the list to the model.
+        results.sort(key=_result_rank)
+        return results[:limit]
 
 
 class PageFetcher:
@@ -223,8 +290,9 @@ class PageFetcher:
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport, follow_redirects=True) as client:
                 response = await client.get(url, headers={
-                    "User-Agent": "AssistedTradingBackend/0.1 (macro research)",
+                    "User-Agent": macro_research_user_agent(),
                     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
                 })
         except httpx.TimeoutException:
             return FetchedPage(url, "error", "", "A página excedeu o tempo limite.")
@@ -237,6 +305,15 @@ class PageFetcher:
             return FetchedPage(url, "blocked", "", "O redirecionamento levou a uma URL fora da lista permitida.")
         content = response.content[: self.max_bytes]
         text = extract_text(content.decode(response.encoding or "utf-8", "ignore"))
+        minimum = macro_research_min_page_chars()
+        if len(text) < minimum:
+            # The page answered but exposes no readable text: it is rendered by
+            # JavaScript. Reporting it as readable would make the model believe
+            # it confirmed the fact.
+            return FetchedPage(
+                url, "unreadable", "",
+                "A página não expôs texto legível; confirme o fato em outra fonte.",
+            )
         return FetchedPage(url, "ok", text, "")
 
 
@@ -256,7 +333,12 @@ def extract_text(markup: str) -> str:
 
 
 class ResearchBudget:
-    """Track how much research one macro run may consume."""
+    """Track how much research one macro run may consume.
+
+    The budget counts what the run really achieved, not what it attempted: a
+    blocked or unreadable page does not consume the download budget, and only
+    a search that returned results marks the research as executed.
+    """
 
     def __init__(
         self,
@@ -264,33 +346,77 @@ class ResearchBudget:
         max_searches: int | None = None,
         max_fetches: int | None = None,
         max_turns: int | None = None,
+        max_x_calls: int | None = None,
     ):
         self.max_searches = max_searches if max_searches is not None else macro_research_max_searches()
         self.max_fetches = max_fetches if max_fetches is not None else macro_research_max_fetches()
         self.max_turns = max_turns if max_turns is not None else macro_research_max_turns()
+        self.max_x_calls = max_x_calls if max_x_calls is not None else macro_research_max_x_calls()
         self.searches = 0
+        self.searched = 0
         self.fetches = 0
+        self.readable_fetches = 0
+        self.x_calls = 0
         self.turns = 0
+        self.calls: list[dict] = []
 
     def allow_search(self) -> bool:
         return self.searches < self.max_searches
 
     def allow_fetch(self) -> bool:
-        return self.fetches < self.max_fetches
+        return self.readable_fetches < self.max_fetches
 
     def allow_turn(self) -> bool:
         return self.turns < self.max_turns
+
+    def allow_x_call(self) -> bool:
+        return self.x_calls < self.max_x_calls
+
+    def record_search(self, query: str, *, results: int, error: str | None = None) -> None:
+        """Record one web search attempt and its outcome."""
+        self.calls.append({
+            "tool": "web_search",
+            "query": query[:200],
+            "status": "error" if error else "ok",
+            "results": results,
+            "detail": error or "",
+        })
+
+    def record_fetch(self, url: str, *, status: str, text_length: int, detail: str = "") -> None:
+        """Record one page download and its outcome."""
+        self.calls.append({
+            "tool": "web_fetch",
+            "url": url[:300],
+            "status": status,
+            "text_length": text_length,
+            "detail": detail[:200],
+        })
+
+    def record_x(self, handle: str, *, status: str, posts: int, detail: str = "") -> None:
+        """Record one X account read and its outcome."""
+        self.calls.append({
+            "tool": "x_timeline",
+            "account": handle,
+            "status": status,
+            "posts": posts,
+            "detail": detail[:200],
+        })
 
     def evidence(self) -> dict:
         """Return the auditable evidence of the research performed."""
         return {
             "searches": self.searches,
+            "searched": self.searched,
             "fetches": self.fetches,
+            "readable_fetches": self.readable_fetches,
+            "x_calls": self.x_calls,
             "turns": self.turns,
             "max_searches": self.max_searches,
             "max_fetches": self.max_fetches,
+            "max_x_calls": self.max_x_calls,
             "max_turns": self.max_turns,
-            "executed": self.searches > 0,
+            "executed": self.searched > 0,
+            "calls": self.calls,
         }
 
 
