@@ -1,0 +1,27 @@
+# Local services of the project.
+#
+# The SearXNG instance is the web search source of the macroeconomic report:
+# it runs locally, needs no provider key and costs nothing.
+#
+#   docker compose up -d          start
+#   make searxng                  start and wait until the instance is healthy
+#   make searxng-down             stop and remove
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: assisted-trading-searxng
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      BASE_URL: http://localhost:8080/
+      INSTANCE_NAME: assisted-trading
+    volumes:
+      - ./deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    healthcheck:
+      # The image ships wget (no curl); /healthz answers 200 when ready.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s

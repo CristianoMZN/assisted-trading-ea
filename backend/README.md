@@ -72,9 +72,12 @@ O provedor LLM configurado não oferece busca web hospedada, então o backend de
 A busca usa uma instância local do **SearXNG**, gratuita e sem chave de provedor:
 
 ```bash
-make searxng        # sobe o container com deploy/searxng/settings.yml
+make searxng        # sobe a instância com docker compose e espera ficar saudável
+make searxng-down   # derruba e remove a instância
 make macro-check    # confere SearXNG e a emissão de tool calls pelo modelo
 ```
+
+A instância é definida no `docker-compose.yml` da raiz do repositório: serviço `searxng`, porta `8080`, volume do `deploy/searxng/settings.yml` e healthcheck em `/healthz`. O `make searxng` usa `docker compose up -d --wait`, então o alvo só termina quando a instância está saudável.
 
 `make macro-check` é o preflight: ele verifica que o SearXNG responde JSON e que o modelo do agente macro emite chamadas de ferramenta. Sem isso, a execução falharia no fim, depois de gastar a chamada completa.
 

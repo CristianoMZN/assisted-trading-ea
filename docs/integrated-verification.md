@@ -37,12 +37,13 @@ Verificação registrada para o contrato 1.5, com a pesquisa web executada pelo 
 - `python -m compileall -q backend scripts tests`: compilação sintática Python concluída.
 - `alembic upgrade head`: migration `0007_macro_research_evidence` aplicada sobre o banco local existente, preservando os registros anteriores.
 - Diagnóstico do provedor: a busca hospedada do endpoint configurado não executa (a requisição com ferramenta hospedada é recusada com HTTP 400 e, sem ela, o modelo responde da própria memória). A função comum, executada pelo backend, funciona: `claude-haiku-5-5`, `gpt-6-luna`, `qwen3.8-max`, `kimi-k3` e `minimax-m3.1-flash` emitem chamadas de ferramenta no mesmo endpoint e com a mesma chave.
-- SearXNG local: container iniciado com `deploy/searxng/settings.yml`; a API JSON respondeu com resultados reais de busca.
+- SearXNG local: serviço definido no `docker-compose.yml` da raiz, iniciado com `make searxng` (`docker compose up -d --wait`); o container ficou saudável pelo healthcheck de `/healthz` e a API JSON respondeu com resultados reais de busca.
 - Execução real ponta a ponta: `make macro-analysis INSTRUMENT=WDO` produziu `state=available` com 2 buscas e 5 downloads, gravando um relatório com fato verificado, canal de transmissão e fontes dentro da lista permitida; a evidência da pesquisa ficou persistida com o registro.
 - Consumo pela rota: `POST /v1/analyze` reutilizou o relatório real, publicou o bloco `macroeconomic_news` com a avaliação e a evidência da pesquisa, entregou `macro_context` ao DECISION e gravou o `macro_execution_id`.
 - Falha honesta: uma execução sem nenhuma busca web falha com `research_unavailable`, não grava relatório utilizável e o registro anterior não é reutilizado como pesquisa atual; a evidência da pesquisa é a garantia disso.
 - Fontes: URL fora da lista, página redirecionada para fora da lista, esquema não HTTPS e credenciais na URL são recusados; fonte de rede social só é aceita como `unverified_rumor`, sem direção e com relevância no máximo média, e um relatório só com rumores é `unclear` com confiança `low`.
 - Preflight: `make macro-check` informa se a fonte de busca responde e se o modelo emite chamadas de ferramenta, sem produzir relatório.
+- Compose: `tests/test_compose.py` verifica o serviço declarado, a porta, o volume do `settings.yml`, o healthcheck compatível com a imagem, o formato JSON do SearXNG e o uso de `docker compose` no `Makefile`.
 
 ## Limites da verificação
 
