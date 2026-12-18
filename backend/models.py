@@ -84,6 +84,8 @@ class MacroExecution(Base):
     items: Mapped[list | None] = mapped_column(JSON, nullable=True)
     # Structured macroeconomic report (v8); null for legacy records.
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Evidence of the web research that produced the report.
+    research: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     rss_evidence: Mapped[list | None] = mapped_column(JSON, nullable=True)
     as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

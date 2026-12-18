@@ -15,15 +15,15 @@ from zoneinfo import ZoneInfo
 
 
 PROMPT_VERSIONS = {
-    "news_analysis": "macroeconomic-news-v8",
+    "news_analysis": "macroeconomic-news-v9",
     "technical_interpretation": "technical-interpretation-v4",
     "decision": "market-decision-v10",
 }
 # The macro report prompt is versioned per instrument: WDO already runs the
 # structured report v8, while WIN keeps the legacy news prompt v7 until its
 # own prompt is rewritten. Each instrument records the version it used.
-NEWS_ANALYSIS_PROMPT_VERSIONS = {"WIN": "macroeconomic-news-v7", "WDO": "macroeconomic-news-v8"}
-NEWS_ANALYSIS_PROMPT_FILES = {"WIN": "news_analysis_win_v7.txt", "WDO": "news_analysis_wdo_v8.txt"}
+NEWS_ANALYSIS_PROMPT_VERSIONS = {"WIN": "macroeconomic-news-v7", "WDO": "macroeconomic-news-v9"}
+NEWS_ANALYSIS_PROMPT_FILES = {"WIN": "news_analysis_win_v7.txt", "WDO": "news_analysis_wdo_v9.txt"}
 ANALYSIS_VERSIONS = {"technical_indicators": "technical-indicators-v2", **PROMPT_VERSIONS}
 PROMPT_DIR = Path(__file__).with_name("prompts")
 

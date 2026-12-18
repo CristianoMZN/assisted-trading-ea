@@ -1,0 +1,39 @@
+# SearXNG configuration used as the web search source of the macro report.
+#
+# Start it with: make searxng (or run the container by hand).
+# The backend reads /search?format=json, so the JSON format is required.
+use_default_settings: true
+
+general:
+  instance_name: "assisted-trading"
+  debug: false
+
+server:
+  bind_address: "0.0.0.0"
+  port: 8080
+  secret_key: "assisted-trading-local-instance"
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  default_lang: "pt-BR"
+  formats:
+    - html
+    - json
+
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 12.0
+  pool_connections: 20
+  max_connections: 100
+
+ui:
+  static_use_hash: true
+
+# The default engine set already aggregates several search providers. X and
+# Twitter are optional and usually unavailable (they depend on a reachable
+# twiiit instance); enable them here only when that instance answers.
+# engines:
+#   - name: twitter
+#     shortcut: tw

@@ -399,6 +399,7 @@ async def _analyze(payload: Any) -> JSONResponse:
                     "stale": macro_report["stale"],
                     "model_id": macro_report["model_id"],
                     "prompt_version": macro_report["prompt_version"],
+                    "research": macro_report.get("research"),
                     "assessment": report["assessment"],
                     "drivers": report["drivers"],
                     "events": report["events"],

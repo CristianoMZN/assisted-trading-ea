@@ -5,7 +5,7 @@ override PROJECT_EA_DIR := $(PROJECT_ROOT)/MQL5/Experts
 override MT5_MQL5_DIR := /home/past/.mt5/drive_c/Program Files/MetaTrader 5/MQL5
 override MT5_EXPERTS_DIR := $(MT5_MQL5_DIR)/Experts
 
-.PHONY: help backend migrate test snapshot macro-analysis macro deploy-mt5
+.PHONY: help backend migrate test snapshot macro-analysis macro macro-check searxng deploy-mt5
 
 help:
 	@printf '%s\n' \
@@ -16,6 +16,8 @@ help:
 	  '  make snapshot     Generate a synthetic request for Hoppscotch (set INSTRUMENT, BROKER_SYMBOL, BID, ASK).' \
 	  '  make macro-analysis  Run the macroeconomic report for an instrument (set INSTRUMENT=WIN or WDO).' \
 	  '                   The report is researched, validated and stored in the local SQLite database.' \
+	  '  make macro-check  Verify the web research setup (SearXNG and model tool calls) without a full run.' \
+	  '  make searxng      Start the local SearXNG instance used as the web search source.' \
 	  '  make deploy-mt5  Back up the current MT5 Experts folder, then replace its contents with this project’s EA sources.' \
 	  '                   The copied .mq5/.mqh sources still need to be compiled in MetaEditor.'
 
@@ -49,6 +51,19 @@ macro-analysis:
 	@cd "$(PROJECT_ROOT)" && .venv/bin/python -m backend refresh-macro --instrument "$(INSTRUMENT)"
 
 macro: macro-analysis
+
+macro-check:
+	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }
+	@cd "$(PROJECT_ROOT)" && .venv/bin/python -m backend macro-check --instrument "$(or $(INSTRUMENT),WDO)"
+
+searxng:
+	@command -v docker >/dev/null 2>&1 || { echo 'Docker is required to run the local SearXNG instance.' >&2; exit 1; }
+	@docker rm -f assisted-trading-searxng >/dev/null 2>&1 || true
+	@docker run -d --name assisted-trading-searxng -p 8080:8080 \
+		-v "$(PROJECT_ROOT)/deploy/searxng/settings.yml:/etc/searxng/settings.yml:ro" \
+		-e BASE_URL=http://localhost:8080/ -e INSTANCE_NAME=assisted-trading \
+		searxng/searxng >/dev/null
+	@printf 'SearXNG started on http://localhost:8080\n'
 
 deploy-mt5:
 	@set -eu; \

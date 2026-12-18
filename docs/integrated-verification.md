@@ -29,6 +29,21 @@ Verificação registrada para o contrato 1.5, com o contexto macro persistido ha
 - Compatibilidade com o terminal: o bloco macro usa tipo `macroeconomic_news`, status `available`/`no_relevant_news` e timestamps UTC com sufixo `Z`, exatamente as regras aceitas por `ValidateSourceBlocks`; uma verificação em Python reproduziu essas regras sobre a resposta real.
 - Comando manual: `make macro-analysis INSTRUMENT=WDO` executa a pesquisa, persiste o relatório e informa instrumento, estado, identificador, validade, idade e versão do prompt; sem `AGENT_NEWS_ANALYSIS_ENABLED` o comando não pesquisa e orienta a habilitá-lo.
 
+## Verificação da pesquisa web do relatório macro (2026-12-18)
+
+Verificação registrada para o contrato 1.5, com a pesquisa web executada pelo backend.
+
+- `python -m unittest discover -s tests -q`: 205 testes aprovados.
+- `python -m compileall -q backend scripts tests`: compilação sintática Python concluída.
+- `alembic upgrade head`: migration `0007_macro_research_evidence` aplicada sobre o banco local existente, preservando os registros anteriores.
+- Diagnóstico do provedor: a busca hospedada do endpoint configurado não executa (a requisição com ferramenta hospedada é recusada com HTTP 400 e, sem ela, o modelo responde da própria memória). A função comum, executada pelo backend, funciona: `claude-haiku-5-5`, `gpt-6-luna`, `qwen3.8-max`, `kimi-k3` e `minimax-m3.1-flash` emitem chamadas de ferramenta no mesmo endpoint e com a mesma chave.
+- SearXNG local: container iniciado com `deploy/searxng/settings.yml`; a API JSON respondeu com resultados reais de busca.
+- Execução real ponta a ponta: `make macro-analysis INSTRUMENT=WDO` produziu `state=available` com 2 buscas e 5 downloads, gravando um relatório com fato verificado, canal de transmissão e fontes dentro da lista permitida; a evidência da pesquisa ficou persistida com o registro.
+- Consumo pela rota: `POST /v1/analyze` reutilizou o relatório real, publicou o bloco `macroeconomic_news` com a avaliação e a evidência da pesquisa, entregou `macro_context` ao DECISION e gravou o `macro_execution_id`.
+- Falha honesta: uma execução sem nenhuma busca web falha com `research_unavailable`, não grava relatório utilizável e o registro anterior não é reutilizado como pesquisa atual; a evidência da pesquisa é a garantia disso.
+- Fontes: URL fora da lista, página redirecionada para fora da lista, esquema não HTTPS e credenciais na URL são recusados; fonte de rede social só é aceita como `unverified_rumor`, sem direção e com relevância no máximo média, e um relatório só com rumores é `unclear` com confiança `low`.
+- Preflight: `make macro-check` informa se a fonte de busca responde e se o modelo emite chamadas de ferramenta, sem produzir relatório.
+
 ## Limites da verificação
 
-Os testes do EA são estáticos sobre o código-fonte. MetaEditor/terminal MetaTrader 5 não está disponível neste ambiente, então a compilação MQL5 e uma execução real de ordens/fechamento diário ainda precisam ser verificadas em uma instalação MT5 compatível. Não foram feitas chamadas a feeds reais nem ao provedor LLM configurado; esses caminhos usam respostas controladas nos testes. A pesquisa macro real, com as ferramentas de busca do provedor, também não foi executada neste ambiente: o formato do relatório e a gravação foram verificados com respostas controladas. Nenhuma alteração de MQL5 foi feita nesta revisão, portanto o EA continua aceitando as fontes da rota.
+Os testes do EA são estáticos sobre o código-fonte. MetaEditor/terminal MetaTrader 5 não está disponível neste ambiente, então a compilação MQL5 e uma execução real de ordens/fechamento diário ainda precisam ser verificadas em uma instalação MT5 compatível. Não foram feitas chamadas a feeds reais nem ao provedor LLM configurado; esses caminhos usam respostas controladas nos testes. A pesquisa macro real foi executada contra o SearXNG local e o provedor configurado, com o container de busca em execução durante a verificação; o comportamento do provedor pode variar conforme o modelo e a conta. Nenhuma alteração de MQL5 foi feita nesta revisão, portanto o EA continua aceitando as fontes da rota.

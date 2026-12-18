@@ -709,7 +709,7 @@ class OpenAIApiClientTests(unittest.TestCase):
     def test_wdo_prompt_describes_the_structured_macro_report(self):
         from backend.prompts import load_prompt
         prompt = load_prompt("news_analysis", instrument="WDO")
-        self.assertIn("macroeconomic-news-v8", prompt)
+        self.assertIn("macroeconomic-news-v9", prompt)
         self.assertIn("`assessment`", prompt)
         self.assertIn("`drivers`", prompt)
         self.assertIn("`events`", prompt)
@@ -717,10 +717,13 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertIn("`supports_upside`", prompt)
         self.assertIn("`fed_policy`", prompt)
         self.assertIn("`bcb_policy`", prompt)
+        # The backend executes the search: the prompt describes its tools.
+        self.assertIn("web_search", prompt)
+        self.assertIn("web_fetch", prompt)
         # The schedule belongs to the operator, not to the prompt.
         self.assertNotIn("Horário de início", prompt)
-        # Social networks are not an allowed source for macro research.
-        self.assertNotIn("X (Twitter)", prompt)
+        # Social networks are searchable, but only as unverified rumours.
+        self.assertIn("unverified_rumor", prompt)
 
 
 class UserPromptAssemblyTests(unittest.TestCase):

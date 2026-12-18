@@ -8,6 +8,7 @@ OpenRouter is only the default base URL, not a code dependency.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 import string
@@ -28,6 +29,10 @@ from backend.config import (
     openai_api_timeout_seconds,
 )
 from backend.prompts import build_user_prompt, load_prompt
+from backend.research import RESEARCH_TOOLS, SearchError
+
+
+logger = logging.getLogger(__name__)
 
 
 # Server-side web research tools exist only in the OpenRouter dialect of the
@@ -129,6 +134,17 @@ MACRO_NEWS_DOMAINS = [
     "ecb.europa.eu", "imf.org", "bis.org", "oecd.org", "worldbank.org", "opec.org",
     "reuters.com", "bloomberg.com", "ft.com", "wsj.com", "valor.globo.com", "estadao.com.br", "apnews.com",
 ]
+# Established financial press, added when the research moved to a backend
+# executed web search: the report needs enough citable sources to exist.
+MACRO_PRESS_DOMAINS = [
+    "nytimes.com", "cnbc.com", "marketwatch.com", "economist.com", "theguardian.com",
+    "globo.com", "pipelinevalor.globo.com", "expansion.com", "infomoney.com.br", "ebc.com",
+    "jornada.globo.com", "oglobo.globo.com", "metropoles.com", "g1.globo.com",
+]
+# Social networks may be searched and cited, but only as unverified rumours:
+# they never carry a directional assessment on their own.
+MACRO_RUMOR_DOMAINS = ("x.com", "twitter.com")
+MACRO_CITABLE_DOMAINS = tuple(MACRO_NEWS_DOMAINS) + tuple(MACRO_PRESS_DOMAINS) + MACRO_RUMOR_DOMAINS
 # Structured macroeconomic report (v8). The report carries one aggregate
 # assessment for the decision agent, the macro factors behind it, the
 # economic calendar around it, and the verified sources it came from.
@@ -318,6 +334,40 @@ def validate_candidate(value: Any) -> dict:
     if len(scenario) > 240:
         raise OpenAIApiError("invalid_model_output", "Decision scenario exceeds 240 characters.", retryable=False)
     return value
+
+
+def _model_json(content: Any) -> Any:
+    """Return the JSON object of a model answer, tolerating a code fence.
+
+    Models often wrap the requested object in a markdown fence or add a short
+    sentence around it; the contract is validated locally either way.
+    """
+    if not isinstance(content, str):
+        return content
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*[ \t]*\r?\n?", "", text)
+        text = re.sub(r"\r?\n?```$", "", text).strip()
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    start = text.find("{")
+    while start != -1:
+        depth = 0
+        for index in range(start, len(text)):
+            character = text[index]
+            if character == "{":
+                depth += 1
+            elif character == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(text[start:index + 1])
+                    except ValueError:
+                        break
+        start = text.find("{", start + 1)
+    return None
 
 
 class OpenAIApiClient:
@@ -528,6 +578,160 @@ class OpenAIApiClient:
             validator=validate_news_analysis,
         )
 
+    async def probe_research_tools(self) -> dict:
+        """Return whether the configured macro model emits web tool calls."""
+        api_key = self.api_key_provider()
+        if not api_key:
+            raise OpenAIApiError("provider_key_missing", "The provider API key is not configured.", retryable=False)
+        if not self.news_model:
+            raise OpenAIApiError("model_not_configured", "OPENAI_MODEL_NEWS_ANALYSIS is not configured.", retryable=False)
+        body = {
+            "model": self.news_model,
+            "temperature": 0,
+            "stream": False,
+            "messages": [{"role": "user", "content": "Pesquise na web usando a ferramenta web_search."}],
+            "tools": RESEARCH_TOOLS,
+            "tool_choice": "required",
+        }
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        if self.session_header_name:
+            headers[self.session_header_name] = session_id()
+        response = await self._post(headers, body, agent="news_analysis")
+        try:
+            payload = response.json()
+            message = payload["choices"][0]["message"]
+        except (ValueError, TypeError, KeyError, IndexError):
+            return {"supported": False, "detail": "A resposta do provedor não pôde ser interpretada."}
+        tool_calls = message.get("tool_calls") or []
+        model = payload.get("model", self.news_model)
+        if tool_calls:
+            return {"supported": True, "model": model, "detail": f"O modelo {model} emitiu chamada de ferramenta."}
+        return {
+            "supported": False,
+            "model": model,
+            "detail": f"O modelo {model} não emitiu chamadas de ferramenta; este provedor não executa a pesquisa web.",
+        }
+
+    async def research_macro(
+        self,
+        context: dict,
+        *,
+        source,
+        fetcher,
+        budget,
+    ) -> dict:
+        """Run the macro research with web tools executed by the backend.
+
+        The provider has no hosted search tool, so the model receives the
+        ordinary ``web_search`` and ``web_fetch`` functions and the backend
+        answers them locally. The run only succeeds when at least one search
+        really happened; otherwise the report would claim a research that
+        never ran.
+        """
+        instrument = context.get("instrument", {}).get("logical_symbol")
+        if instrument not in ("WIN", "WDO"):
+            raise OpenAIApiError("invalid_model_output", "A WIN or WDO instrument is required for macro research.", retryable=False)
+        api_key = self.api_key_provider()
+        if not api_key:
+            raise OpenAIApiError("provider_key_missing", "The provider API key is not configured.", retryable=False)
+        if not self.news_model:
+            raise OpenAIApiError("model_not_configured", "OPENAI_MODEL_NEWS_ANALYSIS is not configured.", retryable=False)
+        messages = [
+            {"role": "system", "content": load_prompt("news_analysis", instrument=instrument)},
+            {"role": "user", "content": build_user_prompt(context)},
+        ]
+        body = {
+            "model": self.news_model,
+            "temperature": 0,
+            "stream": False,
+            "messages": messages,
+            "tools": RESEARCH_TOOLS,
+            "tool_choice": "auto",
+        }
+        if self.reasoning_effort:
+            body["reasoning_effort"] = self.reasoning_effort
+        if self.max_tokens is not None:
+            body["max_tokens"] = self.max_tokens
+        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        if self.session_header_name:
+            headers[self.session_header_name] = session_id()
+        invalid_attempts = 0
+        while budget.allow_turn():
+            budget.turns += 1
+            response = await self._post(headers, body, agent="news_analysis")
+            try:
+                payload = response.json()
+                message = payload["choices"][0]["message"]
+            except (ValueError, TypeError, KeyError, IndexError):
+                raise OpenAIApiError("invalid_model_output", "The LLM provider response did not contain a usable message.", retryable=False) from None
+            tool_calls = message.get("tool_calls") or []
+            if not tool_calls:
+                content = message.get("content")
+                candidate = _model_json(content)
+                try:
+                    result = validate_macro_report(candidate, instrument)
+                except OpenAIApiError as exc:
+                    if exc.code != "invalid_model_output" or invalid_attempts:
+                        raise
+                    invalid_attempts += 1
+                    logger.warning("Macro research invalid output; retrying once instrument=%s diagnostic=%s", instrument, exc.message)
+                    messages.append({"role": "assistant", "content": content if isinstance(content, str) else ""})
+                    messages.append({"role": "user", "content": (
+                        "A resposta anterior foi rejeitada por formato: " + exc.message +
+                        " Refaça a pesquisa se necessário e retorne somente o JSON exigido."
+                    )})
+                    body["messages"] = messages
+                    continue
+                result["research"] = budget.evidence()
+                result["model_id"] = payload.get("model", self.news_model)
+                return result
+            messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls})
+            for call in tool_calls:
+                answer = await self._execute_research_tool(call, source=source, fetcher=fetcher, budget=budget)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": call.get("id") or "",
+                    "content": json.dumps(answer, ensure_ascii=False),
+                })
+            body["messages"] = messages
+        raise OpenAIApiError(
+            "research_unavailable",
+            "The macro research did not finish within the configured budget.",
+            retryable=True,
+        )
+
+    async def _execute_research_tool(self, call: dict, *, source, fetcher, budget) -> dict:
+        """Execute one web tool requested by the model."""
+        function = call.get("function") if isinstance(call, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        raw_arguments = function.get("arguments") if isinstance(function, dict) else None
+        try:
+            arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else dict(raw_arguments or {})
+        except (ValueError, TypeError):
+            return {"error": "The tool arguments are not valid JSON."}
+        if name == "web_search":
+            query = str(arguments.get("query") or "").strip()
+            if not query:
+                return {"error": "The web_search tool requires a non-empty query."}
+            if not budget.allow_search():
+                return {"error": "The web search budget of this run is exhausted."}
+            budget.searches += 1
+            try:
+                results = await source.search(query)
+            except SearchError as exc:
+                return {"error": str(exc), "query": query}
+            return {"query": query, "results": [result.as_tool_payload() for result in results]}
+        if name == "web_fetch":
+            url = str(arguments.get("url") or "").strip()
+            if not url:
+                return {"error": "The web_fetch tool requires a URL."}
+            if not budget.allow_fetch():
+                return {"error": "The page download budget of this run is exhausted."}
+            budget.fetches += 1
+            page = await fetcher.fetch(url)
+            return page.as_tool_payload()
+        return {"error": f"Unknown research tool: {name}"}
+
     async def interpret_technical(self, context: dict) -> dict:
         prompt = load_prompt("technical_interpretation")
 
@@ -588,7 +792,7 @@ def _macro_source_host(url: object) -> tuple[str, bool]:
     except ValueError:
         parsed_url = urlsplit("")
     host = (parsed_url.hostname or "").lower()
-    allowed = any(host == domain or host.endswith("." + domain) for domain in MACRO_NEWS_DOMAINS)
+    allowed = any(host == domain or host.endswith("." + domain) for domain in MACRO_CITABLE_DOMAINS)
     if parsed_url.scheme != "https" or parsed_url.username or parsed_url.password or not allowed:
         raise OpenAIApiError(
             "invalid_model_output",
@@ -597,6 +801,11 @@ def _macro_source_host(url: object) -> tuple[str, bool]:
         )
     primary = any(host == domain or host.endswith("." + domain) for domain in MACRO_PRIMARY_DOMAINS)
     return host, primary
+
+
+def _is_rumor_host(host: str) -> bool:
+    """Return whether the host only carries unverified rumours."""
+    return any(host == domain or host.endswith("." + domain) for domain in MACRO_RUMOR_DOMAINS)
 
 
 def _macro_text(value: object, field: str, limit: int, *, allow_empty: bool = False) -> str:
@@ -709,10 +918,15 @@ def validate_macro_report(value: Any, instrument: str | None = None) -> dict:
             raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} has an unsupported confirmation level.", retryable=False)
         if source["relevance"] not in ("high", "medium"):
             raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} has an unsupported relevance.", retryable=False)
+        rumor_only = _is_rumor_host(host)
+        if rumor_only and source["confirmation"] != "unverified_rumor":
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} comes from a rumour-only domain and must be declared as unverified_rumor.", retryable=False)
+        if rumor_only and source["relevance"] == "high":
+            raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} comes from a rumour-only domain and cannot carry high relevance.", retryable=False)
         normalized_sources.append({
             **source, "title": title, "published_at": _macro_timestamp(source["published_at"]),
             "source_name": host, "source_type": "primary_official" if is_primary else "financial_news",
-            "instrument": instrument,
+            "rumor_only": rumor_only, "instrument": instrument,
         })
 
     if status == "available":
@@ -738,6 +952,10 @@ def validate_macro_report(value: Any, instrument: str | None = None) -> dict:
         conflicting = "supports_downside" if bias == "supports_upside" else "supports_upside"
         if any(driver["direction"] == conflicting for driver in normalized_drivers):
             raise OpenAIApiError("invalid_model_output", "High macroeconomic confidence cannot coexist with a conflicting driver.", retryable=False)
+    if normalized_sources and all(source.get("rumor_only") for source in normalized_sources):
+        # Rumours alone never carry a directional view of the instrument.
+        if bias != "unclear" or confidence != "low":
+            raise OpenAIApiError("invalid_model_output", "A macroeconomic report whose sources are only rumours must be unclear with low confidence.", retryable=False)
 
     return {
         **value,

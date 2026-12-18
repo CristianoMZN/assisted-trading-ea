@@ -16,6 +16,12 @@ def main(argv: list[str] | None = None) -> int:
         parsed = parser.parse_args(args[1:])
         from backend.macro_refresh import run_refresh_macro
         return run_refresh_macro(parsed.instrument)
+    if args and args[0] == "macro-check":
+        parser = argparse.ArgumentParser(prog="python -m backend macro-check")
+        parser.add_argument("--instrument", choices=("WIN", "WDO"), default="WDO")
+        parsed = parser.parse_args(args[1:])
+        from backend.preflight import run_check_macro_research
+        return run_check_macro_research(parsed.instrument)
     if args and args[0] == "generate-test-request":
         from scripts.hopscotch_snapshot import MIN_WINDOW_MINUTES, WINDOW_MINUTES_HELP, make_snapshot
 

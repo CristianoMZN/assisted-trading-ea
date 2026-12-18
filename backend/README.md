@@ -62,11 +62,49 @@ make macro-analysis INSTRUMENT=WDO
 .venv/bin/python -m backend refresh-macro --instrument WDO
 ```
 
-O comando exige `AGENT_NEWS_ANALYSIS_ENABLED=TRUE` no `.env`; sem a variável ele sai com falha e orienta a habilitá-la. Com a variável ativa, o comando coleta as fontes RSS configuradas, pesquisa fatos com o provedor LLM, valida o relatório de forma fechada e grava o resultado em `macro_executions` (append-only) com instrumento, estado, resumo, relatório estruturado, fontes, horário de coleta, validade, modelo e versão do prompt. A saída informa instrumento, estado, identificador do registro, validade, idade, versão do prompt e formato do relatório, sem expor credenciais. Em caso de falha o comando sai com código 1, não grava contexto parcial e não prolonga a validade do resultado anterior.
+### A pesquisa web é executada pelo backend
+
+O provedor LLM configurado não oferece busca web hospedada, então o backend declara as ferramentas `web_search` e `web_fetch` como funções comuns, executa as duas localmente e devolve o resultado ao modelo, que continua a conversa até entregar o relatório.
+
+- `web_search(query)`: consulta a web pública e devolve até oito resultados com URL, título e trechos.
+- `web_fetch(url)`: abre a página e devolve o texto legível. Só abre URLs da lista de fontes permitidas; as demais são recusadas, e um redirecionamento para fora da lista também é recusado.
+
+A busca usa uma instância local do **SearXNG**, gratuita e sem chave de provedor:
+
+```bash
+make searxng        # sobe o container com deploy/searxng/settings.yml
+make macro-check    # confere SearXNG e a emissão de tool calls pelo modelo
+```
+
+`make macro-check` é o preflight: ele verifica que o SearXNG responde JSON e que o modelo do agente macro emite chamadas de ferramenta. Sem isso, a execução falharia no fim, depois de gastar a chamada completa.
+
+O modelo do agente macro precisa suportar tool calls no provedor configurado. Modelos como `claude-haiku-5-5`, `gpt-6-luna`, `qwen3.8-max` e `kimi-k3` emitem chamadas; a família `deepseek-*` não emite nesse endpoint, e o preflight avisa.
+
+O orçamento de uma execução é configurável e está no `.env`:
+
+| Variável | Padrão | Efeito |
+| --- | --- | --- |
+| `SEARXNG_URL` | `http://localhost:8080` | Instância local usada como fonte da busca. |
+| `MACRO_RESEARCH_MAX_SEARCHES` | `8` | Consultas web por execução. |
+| `MACRO_RESEARCH_MAX_FETCHES` | `6` | Páginas abertas por execução. |
+| `MACRO_RESEARCH_MAX_TURNS` | `12` | Turnos do modelo por execução. |
+| `MACRO_RESEARCH_SEARCH_TIMEOUT_SECONDS` | `20` | Tempo limite de uma consulta. |
+| `MACRO_RESEARCH_FETCH_TIMEOUT_SECONDS` | `20` | Tempo limite de um download. |
+| `MACRO_RESEARCH_FETCH_MAX_BYTES` | `2000000` | Tamanho máximo de uma página. |
+
+O relatório aceita no máximo quatro fontes, três fatores e três eventos; buscas além disso só aumentam a latência, então o orçamento padrão é bem maior que o necessário e existe para permitir que o modelo faça várias consultas focadas.
+
+### Política de fontes do relatório
+
+As fontes citáveis são fontes oficiais (Banco Central, IBGE, Tesouro, Federal Reserve, BLS, BEA, ECB, FMI, BIS, OCDE) e imprensa financeira estabelecida (Reuters, Bloomberg, FT, WSJ, Valor, Estadão, Expansão, InfoMoney, EBC). Redes sociais (X/Twitter) também podem ser buscadas e citadas, mas apenas como `unverified_rumor`, com relevância no máximo média e sem direção: um relatório cujas fontes são só rumores é obrigatoriamente `unclear` com confiança `low`. Viés direcional exige fonte oficial ou de imprensa.
+
+O comando exige `AGENT_NEWS_ANALYSIS_ENABLED=TRUE` no `.env`; sem a variável ele sai com falha e orienta a habilitá-la. Com a variável ativa, o comando executa a pesquisa web, valida o relatório de forma fechada e grava o resultado em `macro_executions` (append-only) com instrumento, estado, resumo, relatório estruturado, evidência da pesquisa, horário de coleta, validade, modelo e versão do prompt. A saída informa instrumento, estado, identificador do registro, validade, idade, versão do prompt, formato do relatório e o número de buscas e downloads, sem expor credenciais. Em caso de falha o comando sai com código 1, não grava contexto parcial e não prolonga a validade do resultado anterior.
+
+**Falha honesta:** se nenhuma busca web for executada, o comando falha com `research_unavailable` e não grava relatório. Um relatório vazio nunca aparece como se fosse uma pesquisa concluída, e a evidência da pesquisa (buscas, downloads, turnos, modelo e endpoint da busca) fica gravada com o registro para auditoria.
 
 O relatório do WDO usa a versão estruturada `macroeconomic-report-v8`: `status`, `summary`, `assessment` (viés, confiança, horizonte, atenção, racional e invalidadores), `drivers` (fatores macro com canal de transmissão), `events` (calendário econômico) e `sources` (fontes verificadas, com URL e nível de confirmação). As regras são fechadas: viés `unclear` exige confiança `low`; confiança `high` exige viés direcional, pelo menos dois fatores de relevância `high` e nenhum fator na direção oposta; `available` exige ao menos um fator e uma fonte; URL fora da lista de fontes permitidas é rejeitada. O WIN mantém a pesquisa legada de notícias até o seu prompt ser reescrito.
 
-O prazo padrão de validade do relatório é de 90 minutos (`MACRO_VALIDITY_MINUTES`, de 1 a 1440) e começa quando a pesquisa termina. Ele aparece como `valid_until` na saída do comando e é revalidado a cada novo registro, sem revalidar resultados já gravados. O prazo não impede o uso: um relatório vencido continua sendo reutilizado pela rota, marcado com `stale` e com a idade em minutos.
+O prazo padrão de validade do relatório é de 90 minutos (`MACRO_VALIDITY_MINUTES`, de 1 a 1440) e começa quando a pesquisa termina. Um relatório sem pesquisa executada nunca é reutilizado pela rota, mesmo que esteja gravado. Ele aparece como `valid_until` na saída do comando e é revalidado a cada novo registro, sem revalidar resultados já gravados. O prazo não impede o uso: um relatório vencido continua sendo reutilizado pela rota, marcado com `stale` e com a idade em minutos.
 
 Com `AGENT_NEWS_ANALYSIS_ENABLED=TRUE`, a rota `POST /v1/analyze` reutiliza o último relatório do **mesmo** instrumento: ele aparece como bloco de evidência `macroeconomic_news` em `sources` e como `macro_context` no contexto do DECISION, junto com a interpretação técnica. O subagente técnico continua interpretando apenas o gráfico. O registro da análise guarda o `macro_execution_id` do relatório usado e a versão `macro_context` na auditoria. Sem relatório do instrumento, nenhum bloco macro é emitido e o DECISION decide apenas com as evidências técnicas. A rota nunca pesquisa, nunca coleta RSS e nunca grava um novo relatório.
 
@@ -102,7 +140,7 @@ PY
 
 Run this under the same OS account and with the same `DATABASE_URL` as the service. If the OS vault is unavailable, configure the key in `.env` instead. Credentials saved before the provider-agnostic rename keep their old database label and remain readable; the next save rewrites them under the current label.
 
-The macro refresh command runs web research through the configured provider and stores the immutable outcome with its validity window. A completed search with `no_relevant_news` remains distinct from a failed or unavailable research. The online route does not perform web research; it only reuses the stored report when the macro context is enabled.
+The macro refresh command runs the web research with the tools executed by the backend and stores the immutable outcome with its validity window. A run that executed no web search fails instead of storing an empty report, so a completed search with `no_relevant_news` remains distinct from a failed research and from a research that never ran. The online route does not perform web research; it only reuses the stored report when the macro context is enabled.
 
 As duas mensagens de cada chamada ao modelo são montadas em camadas distintas: a mensagem `system` é o arquivo versionado correspondente em `backend/prompts/`, carregado por `load_prompt`; a mensagem `user` é montada em código por `build_user_prompt`, em `backend/prompts.py`, e traz o cabeçalho de execução (data/hora UTC e de Brasília, fuso e `request_id` quando disponível), o marcador `--- CONTEXTO (JSON) ---` e o payload JSON íntegro do snapshot, dos indicadores e das evidências. Alterar o texto de instruções exige novo arquivo e nova versão em `PROMPT_VERSIONS`; alterar o user prompt é alteração de código.
 
@@ -126,7 +164,7 @@ O backend é agnóstico de provedor: qualquer serviço que exponha `POST {base}/
 
 O valor do header de sessão muda a cada requisição ao provedor: o Go espera um identificador estável por conversa para reaproveitar o prompt cache, então esta configuração entrega a cada chamada uma chave de cache distinta e não há reaproveitamento entre chamadas do mesmo agente.
 
-Set `OPENAI_MODEL_TECHNICAL_INTERPRETATION` and `OPENAI_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The separate legacy refresh command uses `OPENAI_MODEL_NEWS_ANALYSIS`, which also needs hosted web research: the news agent runs only on the OpenRouter dialect (search and fetch tools) or the OpenCode Go dialect (`web_search`), and fails with `model_parameters_unsupported` on any other base URL instead of asking a model to invent sources. When the provider reports zero web searches, the refresh retries once with the RSS evidence already collected before recording `research_unavailable`. Its web research may incur charges.
+Set `OPENAI_MODEL_TECHNICAL_INTERPRETATION` and `OPENAI_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The macro report uses `OPENAI_MODEL_NEWS_ANALYSIS`, which must be a model that emits tool calls: the backend executes the `web_search` and `web_fetch` tools itself, so the provider needs no hosted search. A run that executed no web search is recorded as `research_unavailable` instead of storing an empty report.
 
 ## Contrato de entrada e saída
 
@@ -213,13 +251,17 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `DATABASE_URL` | `sqlite:///./data/assisted_trading.db` | Local SQLAlchemy database. |
 | `ANALYSIS_RETENTION_DAYS` | `30` | Retention period (1–3650 days). |
 | `MACRO_VALIDITY_MINUTES` | `90` | Validity recorded by the separate macro refresh command (1–1440 minutes). |
+| `SEARXNG_URL` | `http://localhost:8080` | Local SearXNG instance used as the web search source of the macro report. |
+| `MACRO_RESEARCH_MAX_SEARCHES` | `8` | Web searches allowed in one macro research run. |
+| `MACRO_RESEARCH_MAX_FETCHES` | `6` | Pages allowed in one macro research run. |
+| `MACRO_RESEARCH_MAX_TURNS` | `12` | Model turns allowed in one macro research run. |
 | `MARKET_SNAPSHOT_MAX_AGE_SECONDS` | `30` | Maximum age of `sent_at` and quote at arrival and completion (1–300 seconds). |
 | `AGENT_DECISION_ENABLED` | `true` | Run the principal DECISION agent. |
 | `AGENT_DECISION_ENTRY_STRICTNESS` | `50` | Default DECISION entry strictness from 0 to 100 when the request omits the setting. Invalid values prevent startup. |
 | `AGENT_NEWS_ANALYSIS_ENABLED` | unset | Enables the persisted macroeconomic context: the manual `refresh-macro` command and the reuse of the stored report by DECISION. Absent means disabled. The live news agent is always inactive online. |
 | `AGENT_TECHNICAL_INTERPRETATION_ENABLED` | `true` | Run the technical interpretation subagent. |
 | `OPENAI_API_BASE_URL` | `https://openrouter.ai/api/v1` | Base URL of any OpenAI-compatible chat-completions provider. |
-| `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the separate macro refresh command; needs hosted web research on the OpenRouter or OpenCode Go dialect. |
+| `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the macro report. It must emit tool calls: the backend executes `web_search` and `web_fetch` itself. |
 | `OPENAI_MODEL_TECHNICAL_INTERPRETATION` | unset | Model for the technical interpretation agent. |
 | `OPENAI_MODEL_DECISION` | unset | Model for the decision agent. |
 | `OPENAI_MODEL` | unset | Fallback for all three agents when the agent-specific model is blank. |

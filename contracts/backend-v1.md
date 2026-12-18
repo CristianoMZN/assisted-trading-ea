@@ -203,7 +203,7 @@ Todo bloco tem type, status, source, observed_at, valid_until e summary; também
 | type | Quando aparece | Dados e status |
 | --- | --- | --- |
 | technical | Sempre, com os indicadores calculados do snapshot. | data contém o status do cálculo (ready, partial ou insufficient), versão, valores, campos ausentes e interpretação determinística. Com o agente técnico ativo, também contém model_interpretation (trend, momentum, summary, model_id). O status do bloco é valid ou insufficient. |
-| macroeconomic_news | Quando o contexto macro está habilitado e existe relatório armazenado do mesmo instrumento. | data contém report_id, instrument, report_version, state, as_of, completed_at, report_valid_until, age_minutes, stale, model_id, prompt_version, assessment (bias, confidence, horizon, attention, rationale, invalidators), drivers, events e sources. O status do bloco é available ou no_relevant_news. |
+| macroeconomic_news | Quando o contexto macro está habilitado e existe relatório armazenado do mesmo instrumento, produzido por uma pesquisa web executada. | data contém report_id, instrument, report_version, state, as_of, completed_at, report_valid_until, age_minutes, stale, model_id, prompt_version, research (buscas, downloads, turnos e origem da busca), assessment (bias, confidence, horizon, attention, rationale, invalidators), drivers, events e sources. O status do bloco é available ou no_relevant_news. |
 
 DECISION e a interpretação técnica só rodam quando AGENT_DECISION_ENABLED está ativo; a interpretação também requer seu próprio flag. Se DECISION estiver desativado, a análise responde decision_agent_disabled sem chamar a interpretação. O agente NEWS não participa da rota: nunca há coleta RSS nem pesquisa web durante a requisição.
 
@@ -211,9 +211,13 @@ DECISION e a interpretação técnica só rodam quando AGENT_DECISION_ENABLED es
 
 O comando manual `refresh-macro` (atalho `make macro-analysis INSTRUMENT=WDO`) pesquisa fatos macroeconômicos, valida o relatório e o grava no banco local. A requisição HTTP nunca pesquisa: quando `AGENT_NEWS_ANALYSIS_ENABLED` está `true`, o backend reutiliza o último relatório armazenado do **mesmo** instrumento e o entrega ao DECISION como bloco de evidência `macroeconomic_news` e como `macro_context` no contexto do DECISION. O relatório gerado para outro instrumento nunca é usado.
 
+A pesquisa web é executada pelo próprio backend: ele declara as ferramentas `web_search` e `web_fetch` como funções comuns, consulta uma instância local do SearXNG e abre as páginas da lista de fontes permitidas, devolvendo o resultado ao modelo. Uma execução que não realizou nenhuma busca web falha com `research_unavailable` e não grava relatório: um relatório sem pesquisa executada nunca é reutilizado pela rota, mesmo que esteja gravado.
+
 O bloco `macroeconomic_news` tem `valid_until` igual ao prazo do mercado e `observed_at` igual ao horário de conclusão do relatório; a validade própria do relatório aparece em `data.report_valid_until`, com `data.age_minutes` e `data.stale`. Um relatório vencido continua sendo reutilizado, marcado como `stale`, e o DECISION o pesa pela idade: ele informa viés e confiança, nunca define entrada, stop ou alvo, e não substitui as validações determinísticas de risco. Sem relatório válido para o instrumento, nenhum bloco macro é emitido e o DECISION decide apenas com as evidências técnicas.
 
 O relatório é estruturado (versão `macroeconomic-report-v8`): `status`, `summary`, `assessment` (viés, confiança, horizonte, atenção, racional e invalidadores), `drivers` (fatores macro e seus canais de transmissão), `events` (calendário econômico) e `sources` (fontes verificadas). As regras de consistência são validadas de forma fechada: viés `unclear` exige confiança `low`; confiança `high` exige viés direcional, pelo menos dois fatores de relevância `high` e nenhum fator na direção oposta; `available` exige ao menos um fator e uma fonte. Apenas o WDO usa o relatório estruturado; o WIN mantém a pesquisa legada de notícias até que o seu prompt seja reescrito, e um relatório legado não alimenta o DECISION.
+
+As fontes citáveis são fontes oficiais e imprensa financeira estabelecida. Redes sociais (X/Twitter) podem ser citadas apenas como `unverified_rumor`, com relevância no máximo média e sem direção; um relatório cujas fontes são só rumores é obrigatoriamente `unclear` com confiança `low`.
 
 ## Fixtures e validação
 

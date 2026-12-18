@@ -203,6 +203,7 @@ class AnalysisApiTests(unittest.TestCase):
                            "valid_until": stamp(completed + timedelta(minutes=90)),
                            "summary": "Fonte de notícias indisponível.", "data": []}],
             as_of=completed, completed_at=completed, prompt_version=prompt_version,
+            research={"searches": 2, "fetches": 1, "turns": 3, "executed": True},
         )
 
     def run_async(self, request, provider=None):

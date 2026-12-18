@@ -20,6 +20,21 @@ O backend SHALL oferecer um comando de linha que execute a pesquisa macroeconôm
 - **WHEN** o comando é executado sem a habilitação explícita do contexto macro
 - **THEN** o comando não pesquisa, não grava nada e orienta como habilitar o recurso
 
+### Requirement: A pesquisa web é executada pelo backend
+O backend SHALL executar a pesquisa web do relatório em nome do agente macro, declarando as ferramentas de busca e de leitura de página, consultando uma fonte de busca local sem chave e abrindo as páginas da lista de fontes permitidas antes de citá-las. Uma execução que não realizou nenhuma busca web SHALL falhar e SHALL NOT gravar relatório utilizável, e a evidência da pesquisa SHALL ser conservada com o registro. O backend SHALL oferecer uma verificação prévia que confirme a fonte de busca e a capacidade do modelo de pedir a execução das ferramentas antes de uma execução completa.
+
+#### Scenario: Pesquisa executada
+- **WHEN** o agente macro pede a busca e o backend a executa
+- **THEN** o relatório é gravado com a evidência da pesquisa e pode alimentar a decisão
+
+#### Scenario: Pesquisa que não aconteceu
+- **WHEN** o agente macro responde sem executar nenhuma busca
+- **THEN** a execução falha, nenhum relatório utilizável é gravado e a rota não reutiliza o registro anterior como pesquisa atual
+
+#### Scenario: Verificação prévia
+- **WHEN** o operador executa a verificação antes da execução completa
+- **THEN** ela informa se a fonte de busca responde e se o modelo emite as chamadas de ferramenta, sem produzir relatório
+
 ### Requirement: O relatório macro é estruturado e validado de forma fechada
 O relatório persistido SHALL conter um resumo executivo, uma avaliação agregada (viés, confiança, horizonte, atenção, justificativa e o que invalidaria a leitura), os fatores macro com seus canais de transmissão, o calendário econômico relevante e as fontes verificadas. O backend SHALL rejeitar relatórios que não correspondam ao esquema, que usem valores fora das enumerações, que apontem fonte fora da lista permitida ou que violem as regras de consistência da avaliação.
 
@@ -34,6 +49,10 @@ O relatório persistido SHALL conter um resumo executivo, uma avaliação agrega
 #### Scenario: Fonte não permitida
 - **WHEN** o relatório cita uma URL fora da lista de fontes permitidas
 - **THEN** o relatório inteiro é rejeitado e nada é persistido
+
+#### Scenario: Fonte de rede social
+- **WHEN** o relatório cita uma fonte de rede social
+- **THEN** ela é aceita somente como `unverified_rumor`, sem direção e com relevância no máximo média, e um relatório cujas fontes são só rumores é `unclear` com confiança `low`
 
 ### Requirement: Contexto persistido é separado por instrumento e rastreável
 Cada resultado macroeconômico válido SHALL conservar instrumento lógico, estado, resumo, relatório estruturado, fontes verificadas, horário de coleta, validade, modelo e versão do prompt, sem segredos. A atualização de um instrumento SHALL ser atômica e não modificar o contexto de outro.

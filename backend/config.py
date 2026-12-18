@@ -17,6 +17,8 @@ DEFAULT_OPENAI_API_BASE_URL = "https://openrouter.ai/api/v1"
 # is the configured prefix followed by a random alphanumeric token.
 DEFAULT_OPENAI_API_SESSION_HEADER = "x-opencode-session"
 DEFAULT_OPENAI_API_SESSION_ID_PREFIX = "ses_"
+# Local SearXNG instance used as the web search source of the macro report.
+DEFAULT_SEARXNG_URL = "http://localhost:8080"
 # Go reasoning models consume most of the completion budget when reasoning is
 # unbounded; a low default keeps enough room for the actual answer.
 DEFAULT_OPENAI_API_REASONING_EFFORT_GO = "low"
@@ -124,6 +126,68 @@ def macro_context_enabled() -> bool:
     if value is None:
         raise ValueError(f"{setting_name} must be a boolean value")
     return value
+
+
+def searxng_url() -> str:
+    """Return the base URL of the local SearXNG instance used for web search."""
+    base_url = os.getenv("SEARXNG_URL", DEFAULT_SEARXNG_URL).strip()
+    if not base_url:
+        raise ValueError("SEARXNG_URL must not be empty")
+    if not base_url.lower().startswith(("http://", "https://")):
+        raise ValueError("SEARXNG_URL must start with http:// or https://")
+    return base_url.rstrip("/")
+
+
+def _bounded_int(setting: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        value = int(os.getenv(setting, str(default)))
+    except ValueError as exc:
+        raise ValueError(f"{setting} must be an integer") from exc
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{setting} must be between {minimum} and {maximum}")
+    return value
+
+
+def macro_research_max_searches() -> int:
+    """Return how many web searches one macro research run may execute."""
+    return _bounded_int("MACRO_RESEARCH_MAX_SEARCHES", 8, 1, 100)
+
+
+def macro_research_max_fetches() -> int:
+    """Return how many pages one macro research run may open."""
+    return _bounded_int("MACRO_RESEARCH_MAX_FETCHES", 6, 1, 100)
+
+
+def macro_research_max_turns() -> int:
+    """Return how many model turns one macro research run may consume."""
+    return _bounded_int("MACRO_RESEARCH_MAX_TURNS", 12, 1, 60)
+
+
+def macro_research_search_timeout_seconds() -> float:
+    """Return the timeout of a single web search."""
+    try:
+        value = float(os.getenv("MACRO_RESEARCH_SEARCH_TIMEOUT_SECONDS", "20"))
+    except ValueError as exc:
+        raise ValueError("MACRO_RESEARCH_SEARCH_TIMEOUT_SECONDS must be a number") from exc
+    if not 1 <= value <= 120:
+        raise ValueError("MACRO_RESEARCH_SEARCH_TIMEOUT_SECONDS must be between 1 and 120")
+    return value
+
+
+def macro_research_fetch_timeout_seconds() -> float:
+    """Return the timeout of a single page download."""
+    try:
+        value = float(os.getenv("MACRO_RESEARCH_FETCH_TIMEOUT_SECONDS", "20"))
+    except ValueError as exc:
+        raise ValueError("MACRO_RESEARCH_FETCH_TIMEOUT_SECONDS must be a number") from exc
+    if not 1 <= value <= 120:
+        raise ValueError("MACRO_RESEARCH_FETCH_TIMEOUT_SECONDS must be between 1 and 120")
+    return value
+
+
+def macro_research_fetch_max_bytes() -> int:
+    """Return the maximum size of a downloaded page."""
+    return _bounded_int("MACRO_RESEARCH_FETCH_MAX_BYTES", 2_000_000, 10_000, 20_000_000)
 
 
 def market_snapshot_max_age_seconds() -> int:

@@ -31,6 +31,7 @@ def macro_report(status="no_relevant_news"):
 class FakeProvider:
     def __init__(self, _key_provider):
         self.calls = 0
+        self.researched = True
 
     async def analyze_news(self, context):
         self.calls += 1
@@ -38,6 +39,14 @@ class FakeProvider:
         if instrument == "WDO":
             return macro_report()
         return {"status": "no_relevant_news", "summary": "No relevant facts.", "items": [], "model_id": "test/news"}
+
+    async def research_macro(self, context, *, source, fetcher, budget):
+        self.calls += 1
+        if self.researched:
+            budget.searches += 1
+            budget.fetches += 1
+        budget.turns += 1
+        return {**macro_report(), "research": budget.evidence(), "model_id": "test/news"}
 
 
 class MacroRefreshTests(unittest.TestCase):
@@ -63,9 +72,10 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertIn("state=no_relevant_news", output.getvalue())
         self.assertIn("valid_until=", output.getvalue())
         self.assertNotIn("secret", output.getvalue())
-        self.assertIn("prompt_version=macroeconomic-news-v8", output.getvalue())
+        self.assertIn("prompt_version=macroeconomic-news-v9", output.getvalue())
+        self.assertIn("searches=1", output.getvalue())
         cached = MacroRepository(self.factory).latest_usable("WDO")
-        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v8")
+        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v9")
         self.assertIsNotNone(cached["report"])
         self.assertEqual(cached["report"]["assessment"]["bias"], "unclear")
 
@@ -114,11 +124,11 @@ class MacroRefreshTests(unittest.TestCase):
 
         with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", UnavailableProvider), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
             rss.return_value.collect.return_value = []
-            success, message = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WDO"))
+            success, message = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WIN"))
         self.assertFalse(success)
         self.assertIn("research_unavailable", message)
         self.assertIn("web_search_requests=1", message)
-        self.assertIsNone(MacroRepository(self.factory).latest_usable("WDO"))
+        self.assertIsNone(MacroRepository(self.factory).latest_usable("WIN"))
 
     def test_zero_search_unavailable_retries_from_rss_evidence(self):
         class ZeroSearchProvider(FakeProvider):
@@ -136,12 +146,12 @@ class MacroRefreshTests(unittest.TestCase):
         ZeroSearchProvider.contexts = []
         with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), patch("backend.macro_refresh.RSSNewsAdapter") as rss:
             rss.return_value.collect.return_value = []
-            success, message = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WDO"))
+            success, message = asyncio.run(__import__("backend.macro_refresh", fromlist=["refresh_macro"]).refresh_macro("WIN"))
         self.assertTrue(success)
         self.assertEqual(provider.calls, 2)
         self.assertNotIn("research_feedback", provider.contexts[0])
         self.assertIn("research_feedback", provider.contexts[1])
-        self.assertEqual(MacroRepository(self.factory).latest_usable("WDO")["status"], "no_relevant_news")
+        self.assertEqual(MacroRepository(self.factory).latest_usable("WIN")["status"], "no_relevant_news")
 
     def test_recorded_provider_response_persists_versions_and_rss_without_secret(self):
         from backend.macro_refresh import refresh_macro
@@ -172,6 +182,17 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertEqual(cached["rss_evidence"][0]["status"], "unavailable")
         self.assertEqual(cached["items"][0]["instrument"], "WIN")
         self.assertNotIn("secret-test-key", json.dumps(cached) + message)
+
+    def test_run_without_executed_research_fails_and_saves_no_usable_report(self):
+        provider = FakeProvider(None)
+        provider.researched = False
+        output = io.StringIO()
+        with patch("backend.macro_refresh.get_session_factory", return_value=self.factory), patch("backend.macro_refresh.OpenAIApiClient", return_value=provider), patch("backend.macro_refresh.RSSNewsAdapter") as rss, redirect_stdout(output):
+            code = main(["refresh-macro", "--instrument", "WDO"])
+        self.assertEqual(code, 1)
+        self.assertIn("research_unavailable", output.getvalue())
+        self.assertIsNone(MacroRepository(self.factory).latest_report("WDO"))
+        self.assertIsNone(MacroRepository(self.factory).latest_usable("WDO"))
 
     def test_command_requires_the_macro_context_flag(self):
         output = io.StringIO()

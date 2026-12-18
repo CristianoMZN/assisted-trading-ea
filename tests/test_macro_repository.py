@@ -71,10 +71,11 @@ class MacroRepositoryTests(unittest.TestCase):
             prompt_version="macro-v1",
         )
 
-    def save_report(self, instrument="WDO", status="available", completed=NOW):
+    def save_report(self, instrument="WDO", status="available", completed=NOW, research="default"):
         return self.repo.save_success(
             instrument, report_result(status), rss_evidence=[], as_of=completed,
             completed_at=completed, prompt_version="macro-v8",
+            research={"searches": 2, "fetches": 1, "executed": True} if research == "default" else research,
         )
 
     def test_success_no_news_failure_expiry_and_instrument_isolation(self):
@@ -137,6 +138,12 @@ class MacroRepositoryTests(unittest.TestCase):
         self.assertIsNotNone(cached)
         self.assertEqual(cached["instrument"], "WIN")
         self.assertIsNotNone(cached["report"])
+
+    def test_report_without_executed_research_is_not_reused(self):
+        self.save_report("WDO", research={"searches": 0, "fetches": 0, "executed": False})
+        self.assertIsNone(self.repo.latest_report("WDO", now=NOW))
+        self.save_report("WIN", research=None)
+        self.assertIsNone(self.repo.latest_report("WIN", now=NOW))
 
     def test_corrupted_report_is_skipped(self):
         from backend.models import MacroExecution

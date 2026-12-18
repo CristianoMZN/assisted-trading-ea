@@ -53,11 +53,27 @@ def _validated_content(instrument: str, state: str, summary: object, items: obje
 
 
 def _validated_report(instrument: str, report: object) -> dict:
-    """Validate a macroeconomic report exactly as the model produced it."""
+    """Validate a macroeconomic report before it is stored.
+
+    The report comes from the client already normalized, so the derived
+    fields are dropped and the strict schema is applied again.
+    """
     if not isinstance(report, dict):
         raise ValueError("Macro report must be an object")
+    fields = set(MACRO_REPORT_SCHEMA["properties"])
+    source_fields = set(MACRO_REPORT_SCHEMA["properties"]["sources"]["items"]["properties"])
+    sources = report.get("sources")
+    if not isinstance(sources, list):
+        raise ValueError("Macro report sources must be a list")
+    stripped = {
+        **{key: report[key] for key in fields if key in report},
+        "sources": [
+            {key: source[key] for key in source_fields if key in source}
+            for source in sources if isinstance(source, dict)
+        ],
+    }
     try:
-        return validate_macro_report(report, instrument)
+        return validate_macro_report(stripped, instrument)
     except OpenAIApiError as exc:
         raise ValueError(exc.message) from exc
 
@@ -100,6 +116,7 @@ class MacroRepository:
         as_of: datetime,
         completed_at: datetime,
         prompt_version: str,
+        research: dict | None = None,
     ) -> int:
         if instrument not in ("WIN", "WDO"):
             raise ValueError("instrument must be WIN or WDO")
@@ -116,7 +133,7 @@ class MacroRepository:
         if "assessment" in result:
             # Structured report (v8): the client adds the model identifier and
             # the tool-use counter, which are not part of the report itself.
-            payload = {key: value for key, value in result.items() if key not in ("tool_use", "model_id")}
+            payload = {key: value for key, value in result.items() if key not in ("tool_use", "model_id", "research")}
             content = _validated_report(instrument, payload)
             report = content
             stored_summary = content["summary"]
@@ -130,8 +147,9 @@ class MacroRepository:
         with self.session_factory() as session:
             record = MacroExecution(
                 logical_symbol=instrument, state=state, summary=stored_summary, items=stored_items,
-                report=report, rss_evidence=rss_evidence, as_of=as_of, completed_at=completed_at,
-                valid_until=valid_until, model_id=model_id, prompt_version=prompt_version,
+                report=report, research=research, rss_evidence=rss_evidence, as_of=as_of,
+                completed_at=completed_at, valid_until=valid_until, model_id=model_id,
+                prompt_version=prompt_version,
             )
             session.add(record)
             session.commit()
@@ -159,6 +177,7 @@ class MacroRepository:
         """Build the reusable payload of a macro record, or None when unusable."""
         if not record.model_id or not record.prompt_version:
             return None
+        research = record.research if isinstance(record.research, dict) else None
         completed_at = _stored_utc(record.completed_at)
         valid_until = _stored_utc(record.valid_until) if record.valid_until else None
         base = {
@@ -173,8 +192,13 @@ class MacroRepository:
             "model_id": record.model_id,
             "prompt_version": record.prompt_version,
             "rss_evidence": record.rss_evidence or [],
+            "research": research,
         }
         if record.report is not None:
+            # A report without executed research would claim a research that
+            # never happened, so it is not usable as decision context.
+            if not research or not research.get("executed"):
+                return None
             try:
                 report = _stored_report(instrument, record.report)
             except ValueError:
