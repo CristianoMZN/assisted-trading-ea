@@ -101,15 +101,31 @@ O relatório persistido SHALL conter um resumo executivo, uma avaliação agrega
 - **THEN** o relatório inteiro é rejeitado, porque redes sociais não são fontes do relatório
 
 ### Requirement: O calendário e o contexto de mercado apoiam o relatório sem virar fonte
-O backend SHALL entregar ao agente macro o calendário econômico com o horário de Brasília, o nível de impacto, a projeção e a leitura anterior de cada evento, e as cotações dos instrumentos que corroboram a leitura macro. Um evento SHALL receber estado de divulgado somente quando o valor atual foi confirmado em uma página aberta. As cotações de mercado SHALL NOT entrar na lista de fontes do relatório e SHALL NOT virar fator macro sozinhas.
+O backend SHALL entregar ao agente macro, na pesquisa, o calendário econômico (horário de Brasília, impacto, projeção e anterior) e as cotações de corroboração em `market_correlations`, lidas pela cadeia `MACRO_CORRELATION_PROVIDERS` com cache curto por configuração. Um evento só é divulgado quando o valor atual é confirmado em página aberta. As cotações nunca entram em `sources` nem viram fator isolado, e sua falha nunca aborta a pesquisa.
 
 #### Scenario: Evento com valor confirmado
 - **WHEN** o agente macro confirmou o valor atual de um evento em uma página aberta
 - **THEN** o evento pode receber o estado de divulgado e a comparação entre anterior, projeção e atual
 
+#### Scenario: Formato e destino das cotações de contexto
+- **WHEN** as leituras de mercado estão disponíveis
+- **THEN** cada item de `market_correlations` traz `symbol` lógico, `name`, `price`, `currency` e `observed_at` em UTC no contexto da pesquisa, e o agente de decisão recebe apenas o relatório persistido resultante, não `market_correlations` separadamente
+
+#### Scenario: Ordem padrão CNBC e Yahoo
+- **WHEN** `MACRO_CORRELATION_PROVIDERS` não foi configurada ou usa o padrão `cnbc,yahoo`
+- **THEN** a CNBC é consultada em uma única chamada em lote e o Yahoo Finance só é consultado para os instrumentos que a CNBC não entregou
+
 #### Scenario: Cotação no relatório
-- **WHEN** o agente macro usa uma leitura de mercado
-- **THEN** ela é levada ao agente de decisão como contexto e nunca é listada como fonte nem como fator isolado
+- **WHEN** o agente macro usa uma leitura de mercado em `rationale` ou `channel`
+- **THEN** o relatório entregue ao agente de decisão traz essa menção como contexto textual, e a cotação nunca é listada em `sources` nem vira um driver isolado
+
+#### Scenario: Fallback entre provedores de cotação
+- **WHEN** o provedor principal não devolve cotação válida para um ou mais instrumentos e há outro provedor configurado depois dele em `MACRO_CORRELATION_PROVIDERS`
+- **THEN** o backend consulta o próximo provedor apenas para os instrumentos que faltam e mantém os que já foram lidos, sem interromper a pesquisa
+
+#### Scenario: Cotações indisponíveis nos provedores
+- **WHEN** nenhum provedor configurado devolve cotação válida para um instrumento ou para todos eles
+- **THEN** os instrumentos sem leitura são omitidos de `market_correlations` com aviso no log e a pesquisa macro continua normalmente
 
 ### Requirement: Uma execução vazia é refeita uma vez
 Quando a execução termina sem fato material e as páginas abertas não confirmaram nada, o backend SHALL refazer a pesquisa uma vez, com o feedback do que falhou e o mesmo orçamento de execução, e SHALL gravar cada tentativa como registro próprio.

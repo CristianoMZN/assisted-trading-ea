@@ -103,7 +103,10 @@ O orçamento de uma execução é configurável e está no `.env`:
 | `MACRO_RESEARCH_USER_AGENT` | navegador | Agente usado para abrir as páginas. |
 | `MACRO_CALENDAR_URL` | feed público | Feed do calendário econômico. |
 | `MACRO_CALENDAR_CURRENCIES` | `USD,EUR,GBP,JPY,CNY` | Moedas mantidas no calendário. |
-| `MACRO_CORRELATION_SYMBOLS` | `DX-Y.NYB,^TNX,BZ=F` | Instrumentos lidos como contexto de mercado. |
+| `MACRO_CORRELATION_SYMBOLS` | `DX-Y.NYB,^TNX,BZ=F` | Instrumentos lidos como contexto de mercado (símbolos lógicos). |
+| `MACRO_CORRELATION_PROVIDERS` | `cnbc,yahoo` | Cadeia ordenada de provedores de cotações (`cnbc` e/ou `yahoo`); vazio ou nome inválido gera `ValueError`. |
+| `MACRO_CORRELATION_CNBC_URL` | endpoint público da CNBC | URL do endpoint de cotações em lote da CNBC. |
+| `MACRO_CORRELATION_URL` | endpoint público do Yahoo | Template com `{symbol}` usado apenas pelo provedor `yahoo`. |
 
 O relatório aceita no máximo seis fontes, três fatores e três eventos; buscas além disso só aumentam a latência, então o orçamento padrão é maior que o necessário e existe para permitir que o modelo percorra o catálogo de temas e faça várias consultas focadas.
 
@@ -124,9 +127,16 @@ O relatório não usa redes sociais como fonte. Perfis públicos do X são rende
 O relatório inclui dois blocos de apoio no contexto da execução:
 
 - `economic_calendar`: os eventos do calendário com horário de Brasília, nível de impacto, projeção e leitura anterior. O feed público não traz eventos do Brasil nem o valor atual: um dado do Copom ou do IPCA vem da fonte oficial aberta com `web_fetch`, e um evento só recebe `state: released` quando o valor atual foi confirmado.
-- `market_correlations`: as cotações do índice do dólar, do treasury americano de dez anos e do petróleo. São **leituras de mercado, não fatos datados**: nunca entram na lista de fontes do relatório e nunca viram fator sozinhas.
+- `market_correlations`: as cotações do índice do dólar, do treasury americano de dez anos e do petróleo. Cada item traz `symbol` (o símbolo lógico configurado: `DX-Y.NYB`, `^TNX`, `BZ=F`), `name` (`dxy`, `us10y`, `brent`), `price`, `currency` e `observed_at` (horário real da cotação em UTC — no Brent, que pode ser negociado com atraso, `observed_at` reflete esse atraso). O juro do `^TNX` vem em pontos percentuais (`5.02` significa 5,02%). São **leituras de mercado, não fatos datados**: nunca entram na lista de fontes do relatório e nunca viram fator sozinhas.
 
-Os dois endpoints são públicos e recusam as chamadas que chegam perto demais. Por isso as leituras ficam em cache por alguns minutos (dez para o calendário, dois para as cotações): rodar o comando duas vezes seguidas não gasta a cota do endpoint. Quando a leitura falha, a execução continua e o relatório sai sem aquele bloco — o calendário e as cotações são apoio, nunca a base do relatório.
+As cotações de `market_correlations` são lidas pela cadeia `MACRO_CORRELATION_PROVIDERS` (padrão `cnbc,yahoo`), buscando em cada provedor apenas os instrumentos ainda não obtidos:
+
+- **CNBC (padrão)**: uma única chamada em lote ao endpoint público de cotações (`MACRO_CORRELATION_CNBC_URL`). O backend traduz internamente `DX-Y.NYB` → `.DXY`, `^TNX` → `US10Y` e `BZ=F` → `@BZ.1`, remove `%` do juro (`"5.02%"` vira `5.02`), usa `USD` quando `currencyCode` vem nulo e converte `last_time` (com fuso, como `-0500`) para UTC. Itens com `code` diferente de `0` ou preço inválido/não positivo não contam como leitura.
+- **Yahoo Finance (fallback ou escolha explícita)**: uma chamada por símbolo usando o template `MACRO_CORRELATION_URL` (marcador `{symbol}`), espaçadas em 1,5 s. O Yahoo pode responder HTTP 429 por faixa de IP independentemente do espaçamento; nesse caso o fallback não resolve e as leituras ausentes são omitidas.
+
+O calendário fica em cache por dez minutos e as cotações por dois minutos **por configuração efetiva** (provedores, símbolos e URLs): rodar o comando duas vezes seguidas com a mesma configuração não gasta a cota dos endpoints. Se um provedor falha, o backend tenta o próximo da cadeia; os instrumentos que nenhum provedor conseguir entregar são omitidos com aviso no log e a execução continua — se nenhum vier, `market_correlations` chega como lista vazia, sem derrubar o relatório.
+
+Esses dois blocos entram no contexto da **pesquisa macro**, antes das buscas. O DECISION não recebe `market_correlations` separadamente: recebe o relatório persistido resultante. Se o agente macro mencionar uma cotação em `rationale` ou `channel`, ela chega ao DECISION como contexto textual do relatório, nunca como fonte verificada nem como fator de direção isolado.
 
 ### Rotina pré-mercado
 
@@ -297,8 +307,10 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `MACRO_RESEARCH_USER_AGENT` | browser agent | User agent used to open pages. |
 | `MACRO_CALENDAR_URL` | public feed | Economic calendar feed used by the report events. |
 | `MACRO_CALENDAR_CURRENCIES` | `USD,EUR,GBP,JPY,CNY` | Currencies kept in the economic calendar. |
-| `MACRO_CORRELATION_SYMBOLS` | `DX-Y.NYB,^TNX,BZ=F` | Market instruments read as macro context. |
-| `MACRO_CORRELATION_URL` | endpoint público | Template da leitura de mercado, com o marcador `{symbol}`. |
+| `MACRO_CORRELATION_SYMBOLS` | `DX-Y.NYB,^TNX,BZ=F` | Logical market instruments read as macro context. |
+| `MACRO_CORRELATION_PROVIDERS` | `cnbc,yahoo` | Ordered market-reading provider chain (`cnbc` and/or `yahoo`); empty or unknown names raise `ValueError`. |
+| `MACRO_CORRELATION_CNBC_URL` | public CNBC endpoint | CNBC batched quote endpoint used by the `cnbc` provider. |
+| `MACRO_CORRELATION_URL` | public Yahoo endpoint | `{symbol}` URL template used only by the `yahoo` provider. |
 | `MARKET_SNAPSHOT_MAX_AGE_SECONDS` | `30` | Maximum age of `sent_at` and quote at arrival and completion (1–300 seconds). |
 | `AGENT_DECISION_ENABLED` | `true` | Run the principal DECISION agent. |
 | `AGENT_DECISION_ENTRY_STRICTNESS` | `50` | Default DECISION entry strictness from 0 to 100 when the request omits the setting. Invalid values prevent startup. |

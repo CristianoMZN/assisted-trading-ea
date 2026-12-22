@@ -31,6 +31,8 @@ DEFAULT_MACRO_CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek
 DEFAULT_MACRO_CALENDAR_CURRENCIES = "USD,EUR,GBP,JPY,CNY"
 # Market context instruments that corroborate the macro reading.
 DEFAULT_MACRO_CORRELATION_SYMBOLS = "DX-Y.NYB,^TNX,BZ=F"
+DEFAULT_MACRO_CORRELATION_PROVIDERS = "cnbc,yahoo"
+DEFAULT_MACRO_CORRELATION_CNBC_URL = "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
 DEFAULT_MACRO_CORRELATION_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=5d"
 DEFAULT_MACRO_CORRELATION_NAMES = {
     "DX-Y.NYB": "dxy",
@@ -276,13 +278,33 @@ def macro_correlation_symbols() -> tuple[str, ...]:
     return tuple(item.strip() for item in raw.split(",") if item.strip())
 
 
+def macro_correlation_providers() -> tuple[str, ...]:
+    """Return the ordered market-reading providers (``cnbc`` and/or ``yahoo``)."""
+    raw = os.getenv("MACRO_CORRELATION_PROVIDERS", DEFAULT_MACRO_CORRELATION_PROVIDERS)
+    parts = [item.strip().lower() for item in raw.split(",")] if raw.strip() else []
+    valid = {"cnbc", "yahoo"}
+    if not parts or any(item not in valid for item in parts):
+        raise ValueError("MACRO_CORRELATION_PROVIDERS must list cnbc and/or yahoo")
+    return tuple(dict.fromkeys(parts))
+
+
+def macro_correlation_cnbc_url() -> str:
+    """Return the CNBC public quote endpoint used for market readings."""
+    value = os.getenv("MACRO_CORRELATION_CNBC_URL", DEFAULT_MACRO_CORRELATION_CNBC_URL).strip()
+    if not value:
+        raise ValueError("MACRO_CORRELATION_CNBC_URL must not be empty")
+    if not value.lower().startswith(("http://", "https://")):
+        raise ValueError("MACRO_CORRELATION_CNBC_URL must start with http:// or https://")
+    return value
+
+
 def macro_correlation_url() -> str:
-    """Return the URL template of the market reading endpoint.
+    """Return the Yahoo URL template used by the ``yahoo`` market-reading provider.
 
     The template carries the ``{symbol}`` placeholder. The default is a
-    public endpoint without a key; it answers with HTTP 429 when the calls
-    arrive too close to each other, and the run continues without the
-    readings.
+    public endpoint without a key, but Yahoo can answer HTTP 429 to an IP
+    range; the default provider chain tries CNBC first and falls back to
+    Yahoo, and the run continues without the missing readings.
     """
     value = os.getenv("MACRO_CORRELATION_URL", DEFAULT_MACRO_CORRELATION_URL).strip()
     if not value:
