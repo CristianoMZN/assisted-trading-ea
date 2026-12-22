@@ -7,7 +7,13 @@ from unittest.mock import patch
 
 import httpx
 
-from backend.openai_api import OpenAIApiClient, OpenAIApiError, validate_candidate, validate_news_analysis, validate_technical_interpretation
+from backend.openai_api import (
+    OpenAIApiClient,
+    OpenAIApiError,
+    validate_candidate,
+    validate_macro_report,
+    validate_technical_interpretation,
+)
 
 
 def candidate(action="BUY"):
@@ -38,6 +44,22 @@ def macro_report(status="no_relevant_news"):
         "events": [],
         "sources": [],
     }
+
+
+def technical_payload(**overrides):
+    base = {
+        "trend": "bullish",
+        "momentum": "positive",
+        "saturation": "none",
+        "structure": "pullback",
+        "support": 5410.0,
+        "resistance": 5450.0,
+        "entry_timing": "favorable",
+        "summary": "Viés comprador em pullback sem saturação.",
+        "rationale": "Preço recuou até suporte com perda de pressão vendedora e RSI recuperando.",
+    }
+    base.update(overrides)
+    return base
 
 
 def provider_response(value):
@@ -120,7 +142,7 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.assertIn("Dados da execução desta análise:", body["messages"][1]["content"])
             self.assertEqual(split_user_prompt(body["messages"][1]["content"])[1], {"snapshot": {}})
             self.assertNotIn("tools", body)
-            return provider_response({"trend": "sideways", "momentum": "mixed", "summary": "Contexto misto."})
+            return provider_response(technical_payload(trend="sideways", momentum="mixed", summary="Contexto misto."))
 
         client = OpenAIApiClient(lambda: "secret-test-key", model="test/decision", technical_model="test/technical", transport=httpx.MockTransport(respond))
         result = self.run_async(client.interpret_technical({"snapshot": {}}))
@@ -188,11 +210,11 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v10")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v11")
         prompt = load_prompt("decision")
         self.assertIn("at most 240 characters", prompt)
         self.assertIn("`entry_strictness`", prompt)
-        self.assertIn("market-decision-v10", prompt)
+        self.assertIn("market-decision-v11", prompt)
         self.assertIn("Brazilian Portuguese", prompt)
         self.assertIn("do not return NO_SIGNAL merely because", prompt)
         self.assertIn("indicators actually supplied", prompt)
@@ -201,10 +223,13 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertIn("MACROECONOMIC CONTEXT", prompt)
         self.assertIn("`macro_context`", prompt)
         self.assertIn("age_minutes", prompt)
-        self.assertIn("it never defines the operation", prompt)
+        self.assertIn("never defines the operation", prompt)
+        self.assertIn("entry_timing", prompt)
+        self.assertIn("stop_distance_points", prompt)
+        self.assertIn("risk_reward", prompt)
 
     def test_technical_summary_diagnostic_does_not_expose_model_text(self):
-        base = {"trend": "sideways", "momentum": "mixed", "summary": "Resumo curto."}
+        base = technical_payload(trend="sideways", momentum="mixed", summary="Resumo curto.")
         for summary, diagnostic in (
             (None, "must be a string"),
             ("   ", "must be non-empty"),
@@ -217,9 +242,9 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_technical_interpretation_retries_one_invalid_summary(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v4")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v5")
         technical_prompt = load_prompt("technical_interpretation")
-        self.assertIn("no máximo 180 caracteres", technical_prompt)
+        self.assertIn("1 a 240 caracteres", technical_prompt)
         self.assertIn("agnóstico aos indicadores", technical_prompt)
         self.assertIn("campos efetivamente fornecidos", technical_prompt)
         prompts = []
@@ -228,7 +253,7 @@ class OpenAIApiClientTests(unittest.TestCase):
             body = json.loads(request.content)
             prompts.append(body["messages"][0]["content"])
             summary = "x" * 241 if len(prompts) == 1 else "Viés indefinido; sinais técnicos mistos."
-            return provider_response({"trend": "unclear", "momentum": "mixed", "summary": summary})
+            return provider_response(technical_payload(trend="unclear", momentum="mixed", summary=summary))
 
         client = OpenAIApiClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
         result = self.run_async(client.interpret_technical({"snapshot": {"candles": []}}))
@@ -241,7 +266,7 @@ class OpenAIApiClientTests(unittest.TestCase):
 
         def respond(_request):
             calls.append(1)
-            return provider_response({"trend": "unclear", "momentum": "mixed", "summary": "private " + "x" * 241})
+            return provider_response(technical_payload(trend="unclear", momentum="mixed", summary="private " + "x" * 241))
 
         client = OpenAIApiClient(lambda: "secret-test-key", technical_model="test/technical", transport=httpx.MockTransport(respond))
         with self.assertRaises(OpenAIApiError) as caught:
@@ -263,66 +288,225 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "provider_timeout")
         self.assertEqual(len(calls), 1)
 
-    def test_news_request_requires_schema_capable_provider(self):
+    def available_macro_report(self, url="https://www.federalreserve.gov/fato"):
+        report = {
+            "status": "available",
+            "summary": "Juros externos sustentam o dólar.",
+            "assessment": {
+                "bias": "supports_upside", "confidence": "medium", "horizon": "intraday", "attention": "medium",
+                "rationale": "Fed mantém juros altos.", "invalidators": "Surpresa dovish do Fed.",
+            },
+            "drivers": [{"factor": "fed_policy", "direction": "supports_upside",
+                         "detail": "Juros altos nos EUA.", "channel": "Diferencial de juros favorece o dólar.",
+                         "relevance": "high"}],
+            "events": [],
+            "sources": [{"title": "Fed", "url": url, "published_at": None,
+                         "confirmation": "official_confirmation", "relevance": "high",
+                         "direction": "supports_upside", "impact": "high", "channel": "Juros americanos."}],
+        }
+        return report
+
+    def test_macro_analysis_sends_no_tools_on_any_openai_compatible_provider(self):
+        from backend.openai_api import MACRO_REPORT_SCHEMA
+
         def respond(request):
             body = json.loads(request.content)
-            self.assertEqual(body["provider"], {"require_parameters": True})
+            self.assertEqual(body["model"], "test/macro-model")
+            self.assertNotIn("tools", body)
+            self.assertNotIn("tool_choice", body)
+            self.assertNotIn("provider", body)
             self.assertEqual(body["response_format"]["type"], "json_schema")
-            self.assertIn("Dados da execução desta análise:", body["messages"][1]["content"])
-            self.assertEqual(len(body["tools"]), 2)
-            self.assertEqual(body["tool_choice"], "required")
+            self.assertTrue(body["response_format"]["json_schema"]["strict"])
+            self.assertEqual(body["response_format"]["json_schema"]["schema"], MACRO_REPORT_SCHEMA)
+            system_prompt = body["messages"][0]["content"]
+            self.assertIn("macroeconomic-analysis-wdo-v1", system_prompt)
+            self.assertNotIn("FASE DE COLETA", system_prompt)
+            _header, user_context = split_user_prompt(body["messages"][1]["content"])
+            self.assertIn("search_results", user_context)
+            self.assertIn("pages", user_context)
+            return provider_response(self.available_macro_report())
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key",
+            macro_model="test/macro-model",
+            base_url="https://llm.example.com/v1",
+            transport=httpx.MockTransport(respond),
+        )
+        report, calls = self.run_async(client.analyze_macro(
+            {"instrument": {"logical_symbol": "WDO"}, "search_results": [],
+             "pages": [{"url": "https://www.federalreserve.gov/fato", "status": "ok", "text": "t", "detail": ""}]},
+            allowed_source_urls={"https://www.federalreserve.gov/fato"},
+        ))
+        self.assertEqual(report["status"], "available")
+        self.assertEqual(calls, 1)
+
+    def test_macro_model_uses_only_new_env_name_with_openai_model_fallback(self):
+        from backend.config import openai_api_model
+
+        keys = (
+            "OPENAI_MODEL_MACRO_ANALYSIS", "OPENAI_MODEL_NEWS_ANALYSIS",
+            "OPENAI_MODEL_MACRO_ANALYST", "OPENAI_MODEL_TECHNICAL_INTERPRETATION", "OPENAI_MODEL",
+        )
+        with patch.dict(os.environ, {key: "" for key in keys}):
+            for key in keys:
+                os.environ.pop(key, None)
+            os.environ["OPENAI_MODEL_MACRO_ANALYSIS"] = "vendor/macro"
+            os.environ["OPENAI_MODEL_NEWS_ANALYSIS"] = "legacy/news"
+            os.environ["OPENAI_MODEL_MACRO_ANALYST"] = "legacy/analyst"
+            os.environ["OPENAI_MODEL_TECHNICAL_INTERPRETATION"] = "vendor/tech"
+            self.assertEqual(openai_api_model("macro_analysis"), "vendor/macro")
+            client = OpenAIApiClient(lambda: "secret")
+            self.assertEqual(client.macro_model, "vendor/macro")
+
+        with patch.dict(os.environ, {key: "" for key in keys}):
+            for key in keys:
+                os.environ.pop(key, None)
+            os.environ["OPENAI_MODEL_NEWS_ANALYSIS"] = "legacy/news"
+            os.environ["OPENAI_MODEL_MACRO_ANALYST"] = "legacy/analyst"
+            os.environ["OPENAI_MODEL_TECHNICAL_INTERPRETATION"] = "vendor/tech"
+            self.assertEqual(openai_api_model("macro_analysis"), "")
+
+            client = OpenAIApiClient(
+                lambda: "secret-test-key",
+                transport=httpx.MockTransport(lambda _r: self.fail("no HTTP request may run without model")),
+            )
+            self.assertEqual(client.macro_model, "")
+            with self.assertRaises(OpenAIApiError) as caught:
+                self.run_async(client.analyze_macro({"instrument": {"logical_symbol": "WDO"}}))
+            self.assertEqual(caught.exception.code, "model_not_configured")
+            self.assertIn("OPENAI_MODEL_MACRO_ANALYSIS", caught.exception.message)
+
+            os.environ["OPENAI_MODEL"] = "vendor/fallback"
+            self.assertEqual(openai_api_model("macro_analysis"), "vendor/fallback")
+
+    def test_macro_analysis_rejects_urls_not_read_and_social_urls(self):
+        from backend.openai_api import validate_macro_report as validate
+
+        report = self.available_macro_report("https://www.federalreserve.gov/not-read")
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate(report, "WDO", allowed_source_urls={"https://www.federalreserve.gov/read-page"})
+        self.assertEqual(caught.exception.code, "invalid_model_output")
+        self.assertIn("not opened and read", caught.exception.message)
+
+        self.assertEqual(
+            validate(self.available_macro_report(), "WDO",
+                     allowed_source_urls={"https://www.federalreserve.gov/fato"})["status"],
+            "available",
+        )
+        # Database reread mode (allowed_source_urls=None) validates domain without run URLs.
+        self.assertEqual(validate(report, "WDO")["status"], "available")
+
+    def test_macro_analysis_retries_once_on_invalid_output_and_counts_calls(self):
+        bodies = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            bodies.append(body)
+            self.assertNotIn("tools", body)
+            if len(bodies) == 1:
+                return provider_response({"status": "available", "private": "not logged"})
+            return provider_response(self.available_macro_report())
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key", macro_model="test/macro-model",
+            base_url="https://llm.example.com/v1", transport=httpx.MockTransport(respond),
+        )
+        report, calls = self.run_async(client.analyze_macro(
+            {"instrument": {"logical_symbol": "WDO"}},
+            allowed_source_urls={"https://www.federalreserve.gov/fato"},
+        ))
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(bodies), 2)
+        self.assertEqual(bodies[0]["model"], bodies[1]["model"])
+        self.assertIn("rejeitada pelo validador", bodies[1]["messages"][0]["content"])
+        self.assertIn("missing fields", bodies[1]["messages"][0]["content"])
+        self.assertNotIn("private", report["status"])
+
+    def test_macro_analysis_stops_after_two_invalid_outputs_and_does_not_retry_provider_errors(self):
+        calls = []
+
+        def always_bad(request):
+            calls.append(json.loads(request.content))
+            return provider_response({"status": "broken"})
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key", macro_model="test/macro-model",
+            transport=httpx.MockTransport(always_bad),
+        )
+        with self.assertRaises(OpenAIApiError) as caught:
+            self.run_async(client.analyze_macro({"instrument": {"logical_symbol": "WDO"}}))
+        self.assertEqual(caught.exception.code, "invalid_model_output")
+        self.assertEqual(len(calls), 2)
+
+        def timeout(_request):
+            raise httpx.ReadTimeout("timeout")
+
+        timeout_client = OpenAIApiClient(
+            lambda: "secret-test-key", macro_model="test/macro-model", transport=httpx.MockTransport(timeout)
+        )
+        with self.assertRaises(OpenAIApiError) as caught:
+            self.run_async(timeout_client.analyze_macro({"instrument": {"logical_symbol": "WDO"}}))
+        self.assertEqual(caught.exception.code, "provider_timeout")
+
+    def test_macro_analysis_retries_when_first_answer_cites_unread_url(self):
+        answers = [
+            self.available_macro_report("https://www.federalreserve.gov/unread"),
+            self.available_macro_report("https://www.federalreserve.gov/read"),
+        ]
+
+        def respond(_request):
+            return provider_response(answers.pop(0))
+
+        client = OpenAIApiClient(
+            lambda: "secret-test-key", macro_model="test/macro-model", transport=httpx.MockTransport(respond)
+        )
+        report, calls = self.run_async(client.analyze_macro(
+            {"instrument": {"logical_symbol": "WDO"}},
+            allowed_source_urls={"https://www.federalreserve.gov/read"},
+        ))
+        self.assertEqual(calls, 2)
+        self.assertEqual(report["sources"][0]["url"], "https://www.federalreserve.gov/read")
+
+    def test_probe_macro_model_checks_structured_output_without_tools(self):
+        def respond(request):
+            body = json.loads(request.content)
+            self.assertNotIn("tools", body)
+            self.assertNotIn("tool_choice", body)
+            self.assertEqual(body["response_format"]["json_schema"]["name"], "macroeconomic_report")
             return provider_response(macro_report())
 
         client = OpenAIApiClient(
-            lambda: "secret-test-key",
-            news_model="test/news-model",
-            transport=httpx.MockTransport(respond),
+            lambda: "secret-test-key", macro_model="test/macro-model", transport=httpx.MockTransport(respond)
         )
-        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}, "as_of": "2026-11-26T12:00:00Z"}))
-        self.assertEqual(result["status"], "no_relevant_news")
+        probe = self.run_async(client.probe_macro_model())
+        self.assertTrue(probe["supported"])
+        self.assertEqual(probe["model"], "test/provider-model")
 
-    def test_news_returns_only_safe_server_tool_counts(self):
-        response = httpx.Response(200, json={
-            "model": "test/news", "choices": [{"message": {"content": json.dumps(
-                macro_report("unavailable")
-            )}}],
-            "usage": {"server_tool_use": {"web_search_requests": 2, "web_fetch_requests": 0, "raw": "private tool output"}},
-        })
-        client = OpenAIApiClient(lambda: "secret", news_model="test/news", transport=httpx.MockTransport(lambda _request: response))
-        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
-        self.assertEqual(result["tool_use"], {"web_search_requests": 2, "web_fetch_requests": 0})
-        self.assertNotIn("private", json.dumps(result))
-
-    def test_news_reads_current_openrouter_tool_usage_shape(self):
-        response = httpx.Response(200, json={
-            "model": "test/news", "choices": [{"message": {"content": json.dumps(
-                macro_report("unavailable")
-            )}}],
-            "usage": {"server_tool_use_details": {
-                "web_search_requests": 1, "tool_calls_requested": 1,
-                "tool_calls_executed": 1, "raw": "private tool output",
-            }},
-        })
-        client = OpenAIApiClient(lambda: "secret", news_model="test/news", transport=httpx.MockTransport(lambda _request: response))
-        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
-        self.assertEqual(result["tool_use"], {"web_search_requests": 1})
-        self.assertNotIn("private", json.dumps(result))
-
-    def test_news_model_without_required_parameters_has_explicit_error(self):
-        def unsupported(_request):
-            return httpx.Response(404, json={
-                "error": {"message": "No endpoints found that can handle the requested parameters"},
-            })
-
-        client = OpenAIApiClient(
-            lambda: "secret-test-key",
-            news_model="test/news-model",
-            transport=httpx.MockTransport(unsupported),
+    def test_technical_v5_fields_are_validated_fail_closed(self):
+        valid = validate_technical_interpretation(technical_payload(support=None, resistance=None))
+        self.assertIsNone(valid["support"])
+        self.assertEqual(
+            validate_technical_interpretation(technical_payload(support=100, resistance=100))["support"],
+            100,
         )
-        with self.assertRaises(OpenAIApiError) as caught:
-            self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
-        self.assertEqual(caught.exception.code, "model_parameters_unsupported")
-        self.assertFalse(caught.exception.retryable)
+        for changes in (
+            {"saturation": "very_high"},
+            {"structure": "triangle"},
+            {"entry_timing": "hold"},
+            {"support": 0},
+            {"support": -10},
+            {"support": True},
+            {"support": float("nan")},
+            {"resistance": float("inf")},
+            {"support": 200, "resistance": 100},
+            {"rationale": ""},
+            {"rationale": None},
+            {"rationale": "x" * 301},
+            {"unexpected": "field"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(OpenAIApiError) as caught:
+                validate_technical_interpretation({**technical_payload(), **changes})
+            self.assertEqual(caught.exception.code, "invalid_model_output")
 
     def test_any_openai_compatible_base_url_is_used_verbatim(self):
         seen = {}
@@ -350,20 +534,7 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertEqual(seen["url"], "https://llm.example.com/v1/chat/completions")
         self.assertEqual(result["action"], "BUY")
 
-    def test_news_agent_fails_closed_without_web_tools(self):
-        client = OpenAIApiClient(
-            lambda: "secret-test-key",
-            news_model="test/news-model",
-            base_url="https://llm.example.com/v1",
-            transport=httpx.MockTransport(lambda _request: self.fail("request must not be sent")),
-        )
-        with self.assertRaises(OpenAIApiError) as caught:
-            self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
-        self.assertEqual(caught.exception.code, "model_parameters_unsupported")
-        self.assertFalse(caught.exception.retryable)
-
-    def test_opencode_go_sends_session_header_and_go_dialect_body(self):
-        from backend.openai_api import OPENCODE_GO_NEWS_TOOLS
+    def test_opencode_go_sends_session_header_and_go_dialect_body_for_macro(self):
         seen = {}
 
         def respond(request):
@@ -372,8 +543,8 @@ class OpenAIApiClientTests(unittest.TestCase):
             seen["body"] = body
             self.assertNotIn("provider", body)
             self.assertNotIn("max_tool_calls", body)
-            self.assertEqual(body["tools"], OPENCODE_GO_NEWS_TOOLS)
-            self.assertEqual(body["tool_choice"], "required")
+            self.assertNotIn("tools", body)
+            self.assertNotIn("tool_choice", body)
             self.assertEqual(body["reasoning_effort"], "low")
             self.assertNotIn("max_tokens", body)
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
@@ -381,15 +552,16 @@ class OpenAIApiClientTests(unittest.TestCase):
 
         client = OpenAIApiClient(
             lambda: "secret-test-key",
-            news_model="test/news-model",
+            macro_model="test/macro-model",
             base_url="https://opencode.ai/inference/go/openai/v1",
             transport=httpx.MockTransport(respond),
         )
         self.assertTrue(client.opencode_go)
         self.assertFalse(client.openrouter_dialect)
         self.assertEqual(client.session_header_name, "x-opencode-session")
-        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
+        result, calls = self.run_async(client.analyze_macro({"instrument": {"logical_symbol": "WDO"}}))
         self.assertEqual(result["status"], "no_relevant_news")
+        self.assertEqual(calls, 1)
         self.assertRegex(seen["session"], r"^ses_[a-z0-9]{14}$")
 
     def test_opencode_go_strips_rejected_reasoning_effort_and_retries(self):
@@ -438,49 +610,6 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertEqual(len(bodies), 2)
         self.assertIn("response_format", bodies[0])
         self.assertNotIn("response_format", bodies[1])
-
-    def test_opencode_go_retries_without_web_tools_when_search_rejected(self):
-        bodies = []
-
-        def respond(request):
-            body = json.loads(request.content)
-            bodies.append(body)
-            if len(bodies) == 1:
-                return httpx.Response(400, json={"error": {
-                    "message": "web_search tool is not supported by this model",
-                }})
-            return provider_response(macro_report())
-
-        client = OpenAIApiClient(
-            lambda: "secret-test-key",
-            news_model="test/news-model",
-            base_url="https://opencode.ai/inference/go/openai/v1",
-            transport=httpx.MockTransport(respond),
-        )
-        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
-        self.assertEqual(result["status"], "no_relevant_news")
-        self.assertEqual(len(bodies), 2)
-        self.assertIn("tools", bodies[0])
-        self.assertNotIn("tools", bodies[1])
-        self.assertNotIn("tool_choice", bodies[1])
-
-    def test_opencode_go_reads_hosted_web_search_usage_counts(self):
-        response = httpx.Response(200, json={
-            "model": "test/news",
-            "choices": [{"message": {"content": json.dumps(
-                macro_report("unavailable")
-            )}}],
-            "usage": {"tool_usage": {"web_search": {"num_requests": 3, "raw": "private search payload"}}},
-        })
-        client = OpenAIApiClient(
-            lambda: "secret",
-            news_model="test/news",
-            base_url="https://opencode.ai/inference/go/openai/v1",
-            transport=httpx.MockTransport(lambda _request: response),
-        )
-        result = self.run_async(client.analyze_news({"instrument": {"logical_symbol": "WDO"}}))
-        self.assertEqual(result["tool_use"], {"web_search_requests": 3})
-        self.assertNotIn("private", json.dumps(result))
 
     def test_optional_generation_settings_reach_the_go_body(self):
         with patch.dict(os.environ, {"OPENAI_API_MAX_TOKENS": "4096", "OPENAI_API_REASONING_EFFORT": "high"}):
@@ -650,84 +779,46 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertIn("limit_source=upstream_provider_shared_pool", caught.exception.message)
         self.assertNotIn("private", caught.exception.message)
 
-    def test_news_schema_error_reports_shape_without_content(self):
+    def test_macro_report_schema_error_reports_shape_without_content(self):
         with self.assertRaises(OpenAIApiError) as caught:
-            validate_news_analysis({"status": "available", "private_value": "do not log"}, "WDO")
+            validate_macro_report({"status": "available", "private_value": "do not log"}, "WDO")
         self.assertEqual(caught.exception.code, "invalid_model_output")
-        self.assertIn("missing fields: items, summary", caught.exception.message)
+        self.assertIn("missing fields:", caught.exception.message)
         self.assertNotIn("private_value", caught.exception.message)
         self.assertNotIn("do not log", caught.exception.message)
 
-    def test_invalid_news_summary_is_rejected_without_fabrication(self):
-        for summary in ("", None, "x" * 601):
-            with self.subTest(summary_type=type(summary).__name__):
-                with self.assertRaises(OpenAIApiError) as caught:
-                    validate_news_analysis({"status": "no_relevant_news", "summary": summary, "items": []}, "WDO")
-                self.assertEqual(caught.exception.code, "invalid_model_output")
-                self.assertIn("summary", caught.exception.message)
+    def test_macro_prompts_are_instrument_specific_and_tool_free(self):
+        from backend.prompts import load_prompt, prompt_version
 
-    def test_news_item_requires_exact_fields_and_allowed_https_url(self):
-        item = {
-            "title": "Comunicado do Banco Central",
-            "url": "https://www.bcb.gov.br/comunicados/teste",
-            "published_at": None,
-            "confirmation": "official_confirmation",
-            "relevance": "high",
-            "instrument_effect": "unclear",
-            "fact_summary": "Comunicado oficial consultado.",
-            "transmission_channel": "Pode afetar expectativas de juros.",
-        }
-        value = {"status": "available", "summary": "Resumo curto.", "items": [item]}
-        result = validate_news_analysis(value, "WDO")
-        self.assertEqual(result["items"][0]["source_name"], "www.bcb.gov.br")
-        self.assertEqual(result["items"][0]["instrument"], "WDO")
-        self.assertIsNone(validate_news_analysis({**value, "items": [{**item, "published_at": "2026-11-26"}]}, "WDO")["items"][0]["published_at"])
-        for changed, diagnostic in (
-            ({k: v for k, v in item.items() if k != "fact_summary"}, "fact_summary"),
-            ({**item, "extra_comment": "private"}, "unexpected field count: 1"),
-            ({**item, "url": "http://evil.example/fato"}, "allowed source"),
-            ({**item, "title": ""}, "title"),
-            ({**item, "instrument_effect": "pressure_up"}, "instrument effect"),
-            ({**item, "transmission_channel": None}, "transmission_channel text (must be a string)"),
-            ({**item, "transmission_channel": "  "}, "transmission_channel text (must be non-empty)"),
-            ({**item, "transmission_channel": "x" * 301}, "transmission_channel text (exceeds 300 characters)"),
-        ):
-            with self.subTest(diagnostic=diagnostic), self.assertRaises(OpenAIApiError) as caught:
-                validate_news_analysis({**value, "items": [changed]}, "WDO")
-            self.assertIn(diagnostic, caught.exception.message)
-            self.assertNotIn("private", caught.exception.message)
+        win_prompt = load_prompt("macro_analysis", instrument="WIN")
+        wdo_prompt = load_prompt("macro_analysis", instrument="WDO")
+        self.assertIn("PREÇO DO WIN", win_prompt)
+        self.assertIn("PREÇO DO WDO", wdo_prompt)
+        self.assertIn("macroeconomic-analysis-win-v1", win_prompt)
+        self.assertIn("macroeconomic-analysis-wdo-v1", wdo_prompt)
+        self.assertEqual(prompt_version("macro_analysis", instrument="WIN"), "macroeconomic-analysis-win-v1")
+        self.assertEqual(prompt_version("macro_analysis", instrument="WDO"), "macroeconomic-analysis-wdo-v1")
+        for prompt in (win_prompt, wdo_prompt):
+            self.assertIn("NÃO FAZ PESQUISA", prompt)
+            self.assertIn("`assessment`", prompt)
+            self.assertIn("`drivers`", prompt)
+            self.assertIn("`events`", prompt)
+            self.assertIn("`invalidators`", prompt)
+            self.assertIn("`supports_upside`", prompt)
+            self.assertIn("`fed_policy`", prompt)
+            self.assertIn("`bcb_policy`", prompt)
+            self.assertIn("Redes sociais", prompt)
+            self.assertIn("unverified_rumor", prompt)
+            self.assertNotIn("web_search", prompt)
+            self.assertNotIn("web_fetch", prompt)
+            self.assertNotIn("FASE DE COLETA", prompt)
+            self.assertNotIn("research_feedback", prompt)
+            self.assertNotIn("Horário de início", prompt)
 
-    def test_win_prompt_and_effect_are_instrument_specific(self):
-        from backend.prompts import load_prompt
-        self.assertIn("PREÇO DO WIN", load_prompt("news_analysis", instrument="WIN"))
-        self.assertIn("PREÇO DO WDO", load_prompt("news_analysis", instrument="WDO"))
-        self.assertIn("`transmission_channel`, 1–300", load_prompt("news_analysis", instrument="WIN"))
-        self.assertNotIn("pressão sobre USD/BRL", load_prompt("news_analysis", instrument="WDO"))
-        self.assertIn("páginas de especificação do contrato", load_prompt("news_analysis", instrument="WDO"))
-        self.assertEqual(validate_news_analysis({"status": "no_relevant_news", "summary": "Nada relevante.", "items": []}, "WIN")["items"], [])
-
-    def test_wdo_prompt_describes_the_structured_macro_report(self):
-        from backend.prompts import load_prompt
-        prompt = load_prompt("news_analysis", instrument="WDO")
-        self.assertIn("macroeconomic-news-v12", prompt)
-        self.assertIn("`assessment`", prompt)
-        self.assertIn("`drivers`", prompt)
-        self.assertIn("`events`", prompt)
-        self.assertIn("`invalidators`", prompt)
-        self.assertIn("`supports_upside`", prompt)
-        self.assertIn("`fed_policy`", prompt)
-        self.assertIn("`bcb_policy`", prompt)
-        # The backend executes the search: the prompt describes its two tools.
-        self.assertIn("web_search", prompt)
-        self.assertIn("web_fetch", prompt)
-        self.assertNotIn("x_timeline", prompt)
-        # Social networks are never a source of the report.
-        self.assertIn("redes sociais", prompt)
-        self.assertIn("REGRA DE OURO", prompt)
-        self.assertIn("research_feedback", prompt)
-        # The schedule belongs to the operator, not to the prompt.
-        self.assertNotIn("Horário de início", prompt)
-        self.assertIn("unverified_rumor", prompt)
+        with self.assertRaises(ValueError):
+            prompt_version("macro_analysis")
+        with self.assertRaises(ValueError):
+            load_prompt("macro_analysis", instrument="INVALID")
 
 
 class UserPromptAssemblyTests(unittest.TestCase):
@@ -764,8 +855,8 @@ class UserPromptAssemblyTests(unittest.TestCase):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
 
         decision = load_prompt("decision")
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v10")
-        self.assertTrue(decision.startswith("VERSION: market-decision-v10"))
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v11")
+        self.assertTrue(decision.startswith("VERSION: market-decision-v11"))
 
 
 if __name__ == "__main__":

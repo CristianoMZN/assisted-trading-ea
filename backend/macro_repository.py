@@ -12,10 +12,8 @@ from backend.config import macro_validity_minutes
 from backend.models import MacroExecution
 from backend.openai_api import (
     MACRO_REPORT_SCHEMA,
-    NEWS_ANALYSIS_SCHEMA,
     OpenAIApiError,
     validate_macro_report,
-    validate_news_analysis,
 )
 
 
@@ -37,19 +35,6 @@ def _iso_utc(value: datetime) -> str:
     stored macro timestamps must never be rendered with a numeric offset.
     """
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _validated_content(instrument: str, state: str, summary: object, items: object) -> dict:
-    if not isinstance(items, list):
-        raise ValueError("Macro items must be a list")
-    fields = set(NEWS_ANALYSIS_SCHEMA["properties"]["items"]["items"]["properties"])
-    if any(not isinstance(item, dict) or item.get("instrument", instrument) != instrument for item in items):
-        raise ValueError("Macro items do not match the instrument")
-    stripped = [{key: item[key] for key in fields if key in item} for item in items]
-    try:
-        return validate_news_analysis({"status": state, "summary": summary, "items": stripped}, instrument)
-    except OpenAIApiError as exc:
-        raise ValueError(exc.message) from exc
 
 
 def _validated_report(instrument: str, report: object) -> dict:
@@ -80,24 +65,7 @@ def _validated_report(instrument: str, report: object) -> dict:
 
 def _stored_report(instrument: str, report: object) -> dict:
     """Re-validate a report read back from the database before reuse."""
-    if not isinstance(report, dict):
-        raise ValueError("Macro report must be an object")
-    fields = set(MACRO_REPORT_SCHEMA["properties"])
-    source_fields = set(MACRO_REPORT_SCHEMA["properties"]["sources"]["items"]["properties"])
-    sources = report.get("sources")
-    if not isinstance(sources, list):
-        raise ValueError("Macro report sources must be a list")
-    stripped = {
-        **{key: report[key] for key in fields if key in report},
-        "sources": [
-            {key: source[key] for key in source_fields if key in source}
-            for source in sources if isinstance(source, dict)
-        ],
-    }
-    try:
-        return validate_macro_report(stripped, instrument)
-    except OpenAIApiError as exc:
-        raise ValueError(exc.message) from exc
+    return _validated_report(instrument, report)
 
 
 class MacroRepository:
@@ -112,7 +80,6 @@ class MacroRepository:
         instrument: str,
         result: dict,
         *,
-        rss_evidence: list[dict],
         as_of: datetime,
         completed_at: datetime,
         prompt_version: str,
@@ -121,33 +88,22 @@ class MacroRepository:
         if instrument not in ("WIN", "WDO"):
             raise ValueError("instrument must be WIN or WDO")
         state = result.get("status")
-        summary = result.get("summary")
         model_id = result.get("model_id")
         if state not in ("available", "no_relevant_news") or not isinstance(model_id, str) or not model_id:
             raise ValueError("A complete, usable macro result is required")
-        if not isinstance(rss_evidence, list) or not prompt_version:
-            raise ValueError("RSS evidence and prompt version are required")
-        report = None
-        stored_items = None
-        stored_summary = summary
-        if "assessment" in result:
-            # Structured report (v9): the client adds the model identifier and
-            # the tool-use counter, which are not part of the report itself.
-            payload = {key: value for key, value in result.items() if key not in ("tool_use", "model_id", "research")}
-            content = _validated_report(instrument, payload)
-            report = content
-            stored_summary = content["summary"]
-        else:
-            content = _validated_content(instrument, state, summary, result.get("items"))
-            stored_items = content["items"]
-            stored_summary = content["summary"]
+        if not prompt_version or "assessment" not in result:
+            raise ValueError("A structured macro report and its prompt version are required")
+        # Structured report (v9): the client adds the model identifier, which
+        # is stored in its own column and is not part of the report itself.
+        payload = {key: value for key, value in result.items() if key not in ("model_id", "research")}
+        content = _validated_report(instrument, payload)
         as_of = _utc(as_of)
         completed_at = _utc(completed_at)
         valid_until = completed_at + timedelta(minutes=self.validity_minutes)
         with self.session_factory() as session:
             record = MacroExecution(
-                logical_symbol=instrument, state=state, summary=stored_summary, items=stored_items,
-                report=report, research=research, rss_evidence=rss_evidence, as_of=as_of,
+                logical_symbol=instrument, state=state, summary=content["summary"], items=None,
+                report=content, research=research, rss_evidence=None, as_of=as_of,
                 completed_at=completed_at, valid_until=valid_until, model_id=model_id,
                 prompt_version=prompt_version,
             )
@@ -158,7 +114,7 @@ class MacroRepository:
     def save_failure(
         self, instrument: str, *, as_of: datetime, completed_at: datetime,
         error_code: str, error_detail: str | None = None,
-        rss_evidence: list[dict] | None = None,
+        research: dict | None = None,
     ) -> int:
         if instrument not in ("WIN", "WDO"):
             raise ValueError("instrument must be WIN or WDO")
@@ -167,7 +123,7 @@ class MacroRepository:
             record = MacroExecution(
                 logical_symbol=instrument, state="unavailable", as_of=_utc(as_of),
                 completed_at=_utc(completed_at), error_code=error_code,
-                error_detail=error_detail, rss_evidence=rss_evidence,
+                error_detail=error_detail, research=research, rss_evidence=None,
             )
             session.add(record)
             session.commit()
@@ -180,6 +136,12 @@ class MacroRepository:
         research = record.research if isinstance(record.research, dict) else None
         completed_at = _stored_utc(record.completed_at)
         valid_until = _stored_utc(record.valid_until) if record.valid_until else None
+        if record.report is None:
+            return None
+        # A report without executed research would claim a research that
+        # never happened, so it is not usable as decision context.
+        if not research or not research.get("executed"):
+            return None
         base = {
             "id": record.id,
             "instrument": record.logical_symbol,
@@ -191,24 +153,13 @@ class MacroRepository:
             "stale": bool(valid_until is not None and current > valid_until),
             "model_id": record.model_id,
             "prompt_version": record.prompt_version,
-            "rss_evidence": record.rss_evidence or [],
             "research": research,
         }
-        if record.report is not None:
-            # A report without executed research would claim a research that
-            # never happened, so it is not usable as decision context.
-            if not research or not research.get("executed"):
-                return None
-            try:
-                report = _stored_report(instrument, record.report)
-            except ValueError:
-                return None
-            return {**base, "summary": report["summary"], "items": [], "report": report}
         try:
-            content = _validated_content(instrument, record.state, record.summary, record.items)
+            report = _stored_report(instrument, record.report)
         except ValueError:
             return None
-        return {**base, "summary": content["summary"], "items": content["items"], "report": None}
+        return {**base, "summary": report["summary"], "report": report}
 
     def latest_report(self, instrument: str, *, now: datetime | None = None) -> dict | None:
         """Return the most recent stored macroeconomic report of an instrument.
@@ -226,27 +177,6 @@ class MacroRepository:
                     MacroExecution.logical_symbol == instrument,
                     MacroExecution.state.in_(("available", "no_relevant_news")),
                     MacroExecution.report.is_not(None),
-                    MacroExecution.completed_at <= current,
-                ).order_by(MacroExecution.completed_at.desc(), MacroExecution.id.desc())
-            )
-            for record in records:
-                payload = self._payload(record, instrument, current)
-                if payload is None or payload["report"] is None:
-                    continue
-                return payload
-        return None
-
-    def latest_usable(self, instrument: str, *, now: datetime | None = None) -> dict | None:
-        if instrument not in ("WIN", "WDO"):
-            raise ValueError("instrument must be WIN or WDO")
-        current = _utc(now or datetime.now(timezone.utc))
-        with self.session_factory() as session:
-            # A later failure never masks an earlier success within its original validity.
-            records = session.scalars(
-                select(MacroExecution).where(
-                    MacroExecution.logical_symbol == instrument,
-                    MacroExecution.state.in_(("available", "no_relevant_news")),
-                    MacroExecution.valid_until > current,
                     MacroExecution.completed_at <= current,
                 ).order_by(MacroExecution.completed_at.desc(), MacroExecution.id.desc())
             )

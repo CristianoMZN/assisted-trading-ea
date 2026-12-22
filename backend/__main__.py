@@ -1,4 +1,4 @@
-"""Run the local API or update instrument-specific macro research."""
+"""Run the local API or run instrument-specific macroeconomic analysis."""
 
 import argparse
 import json

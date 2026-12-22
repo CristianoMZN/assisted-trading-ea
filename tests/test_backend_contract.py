@@ -36,6 +36,29 @@ class BackendContractTests(unittest.TestCase):
         validate_request(self.request)
         self.validate_response()
 
+    def test_examples_match_current_health_and_graphical_model_shapes(self):
+        from backend.main import health
+        from backend.openai_api import validate_technical_interpretation
+
+        example_health = fixture("health.json")
+        self.assertEqual(set(example_health), set(health()))
+        self.assertEqual(set(example_health["agents"]), set(health()["agents"]))
+        self.assertEqual(
+            set(example_health["agents"]),
+            {"decision", "technical_interpretation", "macro_context"},
+        )
+
+        for name in ("response-valid.json", "response-no-signal.json"):
+            with self.subTest(example=name):
+                body = fixture(name)
+                self.assertEqual(body["sources"][0]["type"], "technical")
+                interpretation = body["sources"][0]["data"]["model_interpretation"]
+                model_id = interpretation["model_id"]
+                payload = {k: v for k, v in interpretation.items() if k != "model_id"}
+                validated = validate_technical_interpretation(payload)
+                self.assertEqual(validated, payload)
+                self.assertIsInstance(model_id, str)
+
     def test_window_accepts_24_hours_intermediate_duration_and_seven_days(self):
         for start in ("2026-11-24T14:05:00Z", "2026-11-22T14:05:00Z", "2026-11-18T14:05:00Z"):
             with self.subTest(start=start):

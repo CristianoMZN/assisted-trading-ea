@@ -25,10 +25,10 @@ class OnlineFlowTests(unittest.TestCase):
         self.stack = [
             patch.dict("os.environ", {"AGENT_DECISION_ENABLED": "true",
                                       "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true",
-                                      "AGENT_NEWS_ANALYSIS_ENABLED": "false",
+                                      "AGENT_MACRO_CONTEXT_ENABLED": "false",
                                       "MARKET_SNAPSHOT_MAX_AGE_SECONDS": "30"}),
             patch("backend.main.get_session_factory", return_value=self.factory),
-            patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS called")),
+            patch("backend.macro_research.collect_macro_research", side_effect=AssertionError("Macro collection called online")),
             # The stored macroeconomic context is opt-in: without the flag the
             # online route never reads it.
             patch("backend.macro_repository.MacroRepository.latest_report",

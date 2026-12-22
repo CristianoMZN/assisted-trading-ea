@@ -1,14 +1,12 @@
 # multi-agent-market-analysis Specification
 
 ## Purpose
-Define the conditional execution of news and technical subagents and the consolidation of their available outputs into an operational decision validated before reaching the EA.
+Define a execução condicional do agente de análise gráfica online e o uso opcional do relatório do agente macro persistido, consolidados pelo agente de decisão e validados deterministicamente antes de chegar ao EA.
 
 ## Requirements
 
-### Requirement: Análise técnica usa somente dados recebidos
-A análise técnica SHALL derivar indicadores e condições do snapshot recebido, identificar dados insuficientes e manter cálculos observáveis reproduzíveis fora da geração de texto do modelo.
-
-Com cinco a 19 candles M5 válidos, SHALL calcular somente os indicadores possíveis e identificar os demais como indisponíveis; a interpretação técnica e a decisão SHALL receber essa limitação e nenhuma decisão SHALL ser acionável. Com menos de cinco candles, SHALL retornar dados insuficientes sem chamar os modelos.
+### Requirement: Análise técnica determinística usa somente dados recebidos
+A análise técnica determinística SHALL derivar indicadores do snapshot recebido fora do modelo e identificar dados insuficientes. Com 5 a 19 candles M5 válidos, SHALL calcular apenas os indicadores possíveis e impedir decisão acionável; com menos de 5 candles, SHALL retornar dados insuficientes sem chamar os modelos.
 
 #### Scenario: Snapshot contém dados suficientes
 - **WHEN** o snapshot contém candles e campos necessários para os indicadores configurados
@@ -18,35 +16,62 @@ Com cinco a 19 candles M5 válidos, SHALL calcular somente os indicadores possí
 - **WHEN** os candles ou campos não permitem calcular a análise configurada
 - **THEN** o resultado identifica os dados ausentes e não inventa indicadores
 
+#### Scenario: Snapshot parcial de cinco a dezenove candles
+- **WHEN** há de 5 a 19 candles M5 válidos
+- **THEN** o backend calcula os indicadores possíveis, marca os demais ausentes (`partial`) e nenhuma resposta é acionável
+
+### Requirement: O agente de análise gráfica avalia picos, saturação e timing da entrada
+Quando habilitado, o agente de análise gráfica (`technical_interpretation`) SHALL receber os candles M5 do MT5, cotação, indicadores do backend e indicadores do terminal, e SHALL responder JSON validado localmente com trend, momentum, saturation, structure, support, resistance, entry_timing, summary e rationale, sem definir ordem, entrada, stop ou alvo e sem usar notícias.
+
+#### Scenario: Estrutura, saturação e timing chegam ao DECISION
+- **WHEN** a análise gráfica está habilitada e o modelo responde conforme o schema
+- **THEN** `subagent_outputs.technical_interpretation` leva todos esses campos ao DECISION, `model_interpretation` aparece em `data` da evidência `technical` e o bloco mantém `type: "technical"` e `status` `valid` ou `insufficient`
+
+#### Scenario: Níveis e textos são validados de forma fechada
+- **WHEN** `support` ou `resistance` não é número finito positivo nem `null`, `support > resistance`, falta chave obrigatória ou `summary`/`rationale` saem de 1–240/1–300 caracteres ou de seus enums
+- **THEN** o backend rejeita a saída com `invalid_model_output` e faz no máximo 1 retry com feedback; persistindo o erro, responde erro de aplicação sem recomendação
+
+#### Scenario: Resumo curto preserva o painel do EA
+- **WHEN** a análise gráfica é aceita
+- **THEN** `summary` tem de 1 a 240 caracteres em uma frase em português e atualiza o `summary` do bloco `technical`, enquanto `rationale` (1–300 caracteres) traz a explicação mais completa para o DECISION
+
 ### Requirement: Decisão de modelo usa provedor compatível com a API OpenAI
-A etapa de decisão SHALL usar a chave do provedor compatível com a API OpenAI fornecida pelo próprio operador, apontada pela base configurada em `OPENAI_API_BASE_URL`, e um modelo configurado, produzindo apenas uma decisão estruturada, confiança calibrada e justificativa curta a partir do snapshot, dos indicadores determinísticos e das evidências técnicas disponíveis. Os agentes de interpretação técnica e decisão SHALL aceitar configurações de modelo independentes. Quando a interpretação técnica estiver habilitada, ela SHALL ser executada antes da decisão e fornecida como evidência contextual, sem substituir os indicadores ou as validações determinísticas.
-
-O agente que pesquisa notícias SHALL permanecer desativado no fluxo online, independentemente do valor de configurações legadas. O backend não SHALL chamar RSS nem pesquisa web durante a requisição e SHALL reportar `news_analysis: false` em `/health`. Uma configuração legada não SHALL ser representada como análise executada. `AGENT_NEWS_ANALYSIS_ENABLED` SHALL controlar exclusivamente o contexto macro persistido: quando habilitada, a rota reutiliza o relatório armazenado do mesmo instrumento, sem pesquisar, e o entrega ao agente de decisão; quando ausente ou desabilitada, a rota não lê o contexto macro e o agente de decisão decide apenas com as evidências técnicas.
-
-DECISION SHALL ser o agente principal e receber a lista e saídas dos agentes ativos. Se a interpretação técnica estiver desabilitada, DECISION SHALL receber o snapshot e os indicadores determinísticos sem saída de interpretação de modelo. DECISION SHALL receber o rigor de entrada efetivo de `preferences.entry_strictness` (inteiro 0–100) ou, se omitido, de `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50). O rigor SHALL orientar o limiar de evidências; validações determinísticas de risco aplicam-se em todos os níveis.
+Os agentes `decision` e `technical_interpretation` SHALL usar o provedor de `OPENAI_API_BASE_URL` e a chave do operador, com modelos independentes, e responder JSON validado localmente. A análise gráfica roda antes da decisão como evidência consultiva, sem substituir indicadores nem regras determinísticas; a rota nunca executa coleta ou síntese macro.
 
 #### Scenario: Decision reviews enabled subagents
-- **WHEN** há dados técnicos suficientes, DECISION e interpretação técnica estão habilitados e os modelos respondem validamente
-- **THEN** a interpretação técnica é chamada primeiro e DECISION recebe o snapshot, os indicadores e sua interpretação para propor `BUY`, `SELL` ou `NO_SIGNAL`
+- **WHEN** há dados técnicos suficientes, DECISION e análise gráfica estão habilitados e os modelos respondem validamente
+- **THEN** a análise gráfica é chamada primeiro e DECISION recebe o snapshot, os indicadores e sua interpretação para propor `BUY`, `SELL` ou `NO_SIGNAL`
 
-#### Scenario: News agent is disabled
-- **WHEN** uma requisição é processada
-- **THEN** o backend não coleta RSS, não faz pesquisa web e não inclui o agente de notícias como agente ativo
+#### Scenario: Rota sem pesquisa macro e health com três flags
+- **WHEN** uma requisição é processada ou `GET /health` é consultado
+- **THEN** a rota não coleta RSS, não consulta SearXNG nem chama o agente macro, e `/health` traz em `agents` exatamente `decision`, `technical_interpretation` e `macro_context` (sem `news_analysis`, ignorando `AGENT_NEWS_ANALYSIS_ENABLED`)
 
 #### Scenario: Contexto macro desabilitado
-- **WHEN** `AGENT_NEWS_ANALYSIS_ENABLED` está ausente ou é falso
-- **THEN** o backend não consulta o contexto macro armazenado, não emite evidência macroeconômica e o agente de decisão recebe somente as evidências técnicas
+- **WHEN** `AGENT_MACRO_CONTEXT_ENABLED` está ausente ou é falso
+- **THEN** o backend não consulta o contexto macro armazenado, não emite evidência macroeconômica e o agente de decisão recebe `macro_context.available` falso
 
 #### Scenario: Technical interpretation is disabled
 - **WHEN** `AGENT_TECHNICAL_INTERPRETATION_ENABLED` é falso
-- **THEN** o backend não chama esse modelo e DECISION recebe o snapshot e os indicadores determinísticos sem saída de interpretação técnica
+- **THEN** o backend não chama esse modelo e DECISION recebe o snapshot e os indicadores determinísticos sem saída de interpretação gráfica
+
+#### Scenario: DECISION desligado gera no_signal sem chamar subagentes
+- **WHEN** `AGENT_DECISION_ENABLED` é falso
+- **THEN** a análise gráfica não é executada e a resposta é `no_signal` com `reason_code` `decision_agent_disabled`
+
+#### Scenario: Rigor de entrada efetivo
+- **WHEN** a requisição envia `preferences.entry_strictness` inteiro de 0 a 100, ou o omite
+- **THEN** DECISION recebe esse valor em `entry_strictness` ou, quando omitido, `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50); valores fora de 0–100 são rejeitados com HTTP 422 antes de chamar modelos
+
+#### Scenario: DECISION recebe stop e RR da requisição sem devolver preços
+- **WHEN** `decision_context` é montado
+- **THEN** ele contém `stop_distance_points` e `risk_reward` de `preferences` (também espelhados no topo) e DECISION responde apenas `action`, `confidence` e `scenario`, sem preços
 
 #### Scenario: Decisão recebida do modelo
 - **WHEN** o provedor retorna uma resposta que corresponde ao formato de decisão
 - **THEN** o backend valida e associa a resposta às versões do modelo e dos prompts usados
 
-#### Scenario: Cada agente tem um modelo configurado
-- **WHEN** o operador define modelos para interpretação técnica e decisão
+#### Scenario: Cada agente online tem um modelo configurado
+- **WHEN** o operador define `OPENAI_MODEL_DECISION` e `OPENAI_MODEL_TECHNICAL_INTERPRETATION`
 - **THEN** cada chamada usa o modelo do respectivo agente e registra seus identificadores no resultado persistido
 
 #### Scenario: Chave ausente ou provedor indisponível
@@ -55,11 +80,15 @@ DECISION SHALL ser o agente principal e receber a lista e saídas dos agentes at
 
 #### Scenario: Provedor alternativo compatível com a API OpenAI
 - **WHEN** o operador aponta `OPENAI_API_BASE_URL` para a base de um provedor diferente do padrão
-- **THEN** o backend envia a mesma chamada de chat completions para a base configurada, sem campos exclusivos de outro provedor, e mantém a validação fail-closed da saída
+- **THEN** o backend envia a mesma chamada de chat completions para a base configurada, sem campos exclusivos de outro provedor e sem ferramentas de busca, e mantém a validação fail-closed da saída
 
-#### Scenario: Provedor recusa a saída estruturada
-- **WHEN** o provedor recusa `response_format` ou as ferramentas exigidas
+#### Scenario: Provedor recusa a saída estruturada fora do dialeto Go
+- **WHEN** um provedor fora do dialeto Go recusa `response_format` por não suportar o parâmetro
 - **THEN** o backend classifica a falha como `model_parameters_unsupported` e não reaproveita uma saída não validada
+
+#### Scenario: Provedor Go recusa response_format
+- **WHEN** a base configurada é do dialeto OpenCode Go e o provedor responde 400/404/422 citando `response_format` ou `json_schema`
+- **THEN** o backend repete uma vez sem `response_format` e valida o JSON extraído pelos mesmos validadores locais fail-closed
 
 ### Requirement: Mensagens do modelo separadas em system e user
 O backend SHALL enviar a cada agente um system prompt definido em arquivo versionado em `backend/prompts/` e um user prompt montado em código, contendo o cabeçalho de execução (data/hora UTC e de Brasília, fuso e `request_id` quando disponível) e o payload JSON íntegro do snapshot, dos indicadores e das evidências.
@@ -73,7 +102,7 @@ O backend SHALL enviar a cada agente um system prompt definido em arquivo versio
 - **THEN** o arquivo versionado e `PROMPT_VERSIONS` são atualizados juntos e a versão persistida na análise identifica o prompt usado
 
 ### Requirement: Decisão final é validada deterministicamente
-Antes de responder ao EA, o backend SHALL derivar o plano de execução a partir de `preferences.stop_distance_points` e `preferences.risk_reward` na cotação de referência, e validar direção, tick size, distância mínima do broker, custo e retorno líquido esperado. Um ponto de mercado equivale a 1,0 unidade de preço; a distância de stop é comparada em pontos de mercado, enquanto `stops_level_points` é convertido usando `symbol_properties.point`. SHALL arredondar a distância efetiva para baixo ao tick (mínimo 1 tick), calcular o alvo como múltiplo inteiro da relação 1:2 ou 1:3 e validar os limites do instrumento. Custos SHALL compor a perda estimada e o retorno líquido esperado SHALL permanecer positivo.
+Antes de responder ao EA, o backend SHALL derivar o plano em `preferences.stop_distance_points` e `preferences.risk_reward` na cotação de referência e validar direção, tick, `stops_level_points` (convertido por `symbol_properties.point`), custo e retorno líquido positivo. Um ponto de mercado vale 1,0 unidade de preço; a distância efetiva é arredondada para baixo ao tick (mínimo 1 tick).
 
 #### Scenario: Sinal passa pelas regras operacionais
 - **WHEN** a direção proposta e a distância de stop configurada respeitam as regras de tick/stops level do instrumento
@@ -87,6 +116,10 @@ Antes de responder ao EA, o backend SHALL derivar o plano de execução a partir
 - **WHEN** o modelo devolve apenas direção, confiança e cenário
 - **THEN** o backend deriva entrada, stop e alvo do plano configurado sem depender de preços propostos pelo modelo
 
+#### Scenario: Alvo deriva do múltiplo de RR configurado
+- **WHEN** o plano é validado com `risk_reward` `1:2` ou `1:3`
+- **THEN** o alvo é o múltiplo correspondente da distância de stop derivada, e os custos entram na perda estimada e devem deixar o retorno líquido esperado positivo
+
 #### Scenario: Distância de stop em pontos de mercado com ponto MT5 diferente
 - **WHEN** `point=0.001`, `tick_size=0.5` e a distância de stop é 5 pontos de mercado
 - **THEN** uma distância de preço de 5,0 é respeitada, desde que entrada, stop e alvo derivados respeitem o tick e o stops level do broker
@@ -98,8 +131,12 @@ Cada análise SHALL identificar as versões dos prompts e configurações de mod
 - **WHEN** uma análise é concluída ou falha após iniciar
 - **THEN** o registro contém identificadores de versão, resultado operacional e estado das etapas sem conter chaves secretas
 
-### Requirement: Pesquisa macroeconômica fica fora do caminho da decisão online
-Para snapshots com dados técnicos suficientes, o backend SHALL obter o contexto macroeconômico persistido do mesmo instrumento quando o recurso estiver habilitado, SHALL executar a interpretação técnica sobre o snapshot recebido e SHALL fornecer ambos ao agente de decisão nessa ordem. A requisição HTTP SHALL não executar pesquisa web macroeconômica nem atualizar o cache. O contexto macro SHALL ser produzido por uma pesquisa web executada pelo backend, e um relatório sem pesquisa executada SHALL NOT ser reutilizado como contexto da decisão. O contexto macro SHALL ser apresentado ao agente de decisão com sua avaliação, idade e estado de validade, para que o agente o pese como viés e confiança e nunca como origem de entrada, stop ou alvo. O subagente de interpretação técnica SHALL interpretar somente o snapshot recebido. O contexto entregue ao agente de decisão SHALL distinguir o que é fato verificado e o que é leitura de mercado, de modo que a decisão pese cada um pelo seu próprio valor.
+### Requirement: Contexto macroeconômico é reutilizado fora do caminho online
+Com dados técnicos suficientes, o backend SHALL rodar a análise gráfica antes do DECISION e, com contexto macro habilitado, reutilizar o último relatório persistido do mesmo instrumento sem pesquisar nem atualizar cache. Relatório sem `report` ou sem `research.executed` SHALL NOT ser reutilizado. O macro é dado com avaliação, idade e validade como viés/confiança, nunca como entrada, stop ou alvo; a análise gráfica usa só dados técnicos.
+
+#### Scenario: Requisição usa somente relatório estruturado com coleta executada
+- **WHEN** o último registro do instrumento é legado (`report` nulo) ou tem `research.executed` falso
+- **THEN** o backend o ignora e busca o último relatório reutilizável do mesmo instrumento, sem emitir macro se não houver nenhum
 
 #### Scenario: Contexto atual e snapshot suficiente
 - **WHEN** a requisição contém dados técnicos suficientes e existe contexto macro válido para o instrumento

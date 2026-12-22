@@ -209,7 +209,6 @@ def health() -> dict[str, Any]:
         "contract_version": CONTRACT_VERSION,
         "agents": {
             "decision": agent_enabled("decision"),
-            "news_analysis": agent_enabled("news_analysis"),
             "technical_interpretation": agent_enabled("technical_interpretation"),
             "macro_context": macro_context_enabled(),
         },
@@ -267,12 +266,10 @@ async def _analyze(payload: Any) -> JSONResponse:
     symbol = payload["instrument"]["logical_symbol"]
     configured_agents = {
         "decision": agent_enabled("decision"),
-        "news_analysis": agent_enabled("news_analysis"),
         "technical_interpretation": agent_enabled("technical_interpretation"),
     }
     agents = {
         "decision": configured_agents["decision"],
-        "news_analysis": configured_agents["news_analysis"] and configured_agents["decision"],
         "technical_interpretation": configured_agents["technical_interpretation"] and configured_agents["decision"],
     }
     macro_context_active = macro_context_enabled() and agents["decision"]
@@ -489,6 +486,8 @@ async def _analyze(payload: Any) -> JSONResponse:
             decision_context = {
                 **context,
                 "entry_strictness": entry_strictness,
+                "stop_distance_points": payload["preferences"]["stop_distance_points"],
+                "risk_reward": payload["preferences"]["risk_reward"],
                 "active_subagents": active_subagents,
                 "subagent_outputs": subagent_outputs,
                 "macro_context": macro_decision_context,

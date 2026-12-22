@@ -16,7 +16,7 @@ help:
 	  '  make snapshot     Generate a synthetic request for Hoppscotch (set INSTRUMENT, BROKER_SYMBOL, BID, ASK).' \
 	  '  make macro-analysis  Run the macroeconomic report for an instrument (set INSTRUMENT=WIN or WDO).' \
 	  '                   The report is researched, validated and stored in the local SQLite database.' \
-	  '  make macro-check  Verify the web research setup (SearXNG and model tool calls) without a full run.' \
+	  '  make macro-check  Verify SearXNG and the macro model structured JSON output without a full run.' \
 	  '  make searxng      Start the local SearXNG instance (docker compose) and wait until it is healthy.' \
 	  '  make searxng-down Stop and remove the local SearXNG instance.' \
 	  '  make deploy-mt5  Back up the current MT5 Experts folder, then replace its contents with this project’s EA sources.' \

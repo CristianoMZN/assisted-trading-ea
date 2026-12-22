@@ -71,7 +71,7 @@ class AnalysisVersionPersistenceTests(unittest.TestCase):
         }
         initial_versions = [
             {"component": "technical_indicators", "version": "v1"},
-            {"component": "news_analysis", "version": "v1"},
+            {"component": "macro_analysis", "version": "v1"},
         ]
         repository.save(request, response, versions=initial_versions)
         repository.save(request, response, versions=initial_versions)

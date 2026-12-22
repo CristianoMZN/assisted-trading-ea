@@ -1,104 +1,123 @@
 # macroeconomic-context-cache Specification
 
 ## Purpose
-Permitir que o backend mantenha análises macroeconômicas verificadas e recentes por instrumento, prontas para uso em decisões de mercado sem pesquisa web durante a requisição HTTP.
+Permitir que o backend mantenha análises macroeconômicas verificadas por instrumento, produzidas manualmente pelo agente de análise macroeconômica sem pesquisa do LLM, prontas para uso no agente de decisão sem coleta web durante a requisição HTTP.
 
 ## Requirements
 
 ### Requirement: Contexto macroeconômico é atualizado por comando separado
-O backend SHALL oferecer um comando de linha que execute a pesquisa macroeconômica para `WIN` ou `WDO` antes das requisições de análise e informe sucesso ou falha sem expor credenciais. O comando SHALL exigir habilitação explícita do recurso e SHALL ser executado manualmente, sem agendamento próprio.
+O backend SHALL oferecer o comando manual `refresh-macro` (`make macro-analysis INSTRUMENT=...`) para `WIN` ou `WDO`, sem agendamento próprio e exigindo `AGENT_MACRO_CONTEXT_ENABLED=TRUE`. O comando coleta dados no backend, executa o agente macro e grava no máximo um relatório por execução com validade configurável, informando o resultado sem expor credenciais.
 
 #### Scenario: Atualização bem-sucedida
-- **WHEN** o operador executa o comando para um instrumento suportado e a pesquisa retorna dados válidos
-- **THEN** o comando persiste o resultado e informa instrumento, estado, identificador do registro, validade, idade e versão do prompt
+- **WHEN** o operador executa o comando para `WIN` ou `WDO` com `AGENT_MACRO_CONTEXT_ENABLED=TRUE` e a síntese produz relatório válido
+- **THEN** grava um único registro com `report` estruturado e informa instrumento, estado, `cache_id`, `valid_until`, `age_minutes`, `prompt_version`, `format=report`, `searches`, `fetches` e `llm_calls`
 
 #### Scenario: Atualização falha
-- **WHEN** o provedor, a pesquisa web ou a validação do resultado falha
-- **THEN** o comando sai com falha identificável, não grava contexto parcial e não prolonga a validade do resultado anterior
+- **WHEN** a coleta no SearXNG, o provedor/modelo ou a validação do relatório falha
+- **THEN** o comando sai com código 1, não grava relatório parcial nem prolonga a validade de relatório anterior, e grava registro de falha com `error_code`, `error_detail` seguro e a evidência `research` da coleta
 
 #### Scenario: Recurso não habilitado
-- **WHEN** o comando é executado sem a habilitação explícita do contexto macro
-- **THEN** o comando não pesquisa, não grava nada e orienta como habilitar o recurso
+- **WHEN** o comando é executado sem `AGENT_MACRO_CONTEXT_ENABLED=TRUE` (inclusive se apenas a variável antiga `AGENT_NEWS_ANALYSIS_ENABLED` estiver definida)
+- **THEN** o comando não coleta, não chama LLM, não grava nada e orienta habilitar `AGENT_MACRO_CONTEXT_ENABLED`
 
-### Requirement: A pesquisa web é executada pelo backend
-O backend SHALL executar a pesquisa web do relatório em nome do agente macro, declarando as ferramentas de busca, de leitura de página e de leitura de publicações, consultando uma fonte de busca local sem chave e abrindo as páginas da lista de fontes permitidas antes de citá-las. A busca SHALL aceitar, por consulta, um idioma opcional (`pt-BR` ou `en`) e uma janela de recência opcional (`day` ou `week`), validados de forma fechada, e SHALL separar a execução em duas fases na mesma conversa: uma fase de coleta guiada pelas ferramentas e uma fase de consolidação sem ferramentas, executada no modelo de pesquisa ou em um modelo dedicado configurável, que produz o relatório final a partir do material coletado. Uma execução que não realizou nenhuma busca web com resultado SHALL falhar e SHALL NOT gravar relatório utilizável, e a evidência da pesquisa SHALL ser conservada com o registro, incluindo o que cada chamada pediu, o idioma e a janela usados, o que respondeu e quanto texto a página entregou. O backend SHALL oferecer uma verificação prévia que confirme a fonte de busca e a capacidade do modelo de pedir a execução das ferramentas antes de uma execução completa.
+### Requirement: Coleta web executada pelo backend e síntese LLM sem ferramentas
+O backend SHALL montar consultas de um catálogo próprio de `WDO` ou `WIN` mais até 3 de eventos `high` do calendário, buscar em SearXNG local e abrir páginas da lista permitida, entregando resultados brutos e textos ao LLM. O agente macro SHALL ser chamado uma vez sem `tools` em `OPENAI_MODEL_MACRO_ANALYSIS` (fallback `OPENAI_MODEL`), com no máximo 1 retry de formato por `invalid_model_output`.
 
-#### Scenario: Pesquisa executada
-- **WHEN** o agente macro pede a busca e o backend a executa
-- **THEN** o relatório é gravado com a evidência da pesquisa e pode alimentar a decisão
+#### Scenario: O LLM não recebe ferramentas nem dirige a coleta
+- **WHEN** o agente macro é chamado para sintetizar o relatório
+- **THEN** o corpo enviado ao provedor não contém `tools` nem `tool_choice`, contém `response_format` `json_schema` `macroeconomic_report` e traz no contexto JSON `search_results`, `pages`, `economic_calendar` e `market_correlations`
 
-#### Scenario: Consolidação separada da coleta
-- **WHEN** a fase de coleta termina
-- **THEN** o backend abre uma fase de consolidação sem ferramentas, no modelo dedicado quando configurado, e o relatório é validado na saída dessa fase
+#### Scenario: Ordem das consultas e orçamento de busca
+- **WHEN** o backend planeja as consultas da coleta
+- **THEN** coloca primeiro até 3 consultas de eventos `high` do calendário (`en`, `day`) e completa até `MACRO_RESEARCH_MAX_SEARCHES` com o catálogo do instrumento sem repetir consultas, usando `language` `pt-BR` ou `en` e `time_range` `day` ou `week`
 
-#### Scenario: Consulta com idioma ou janela inválidos
-- **WHEN** o agente macro pede uma busca com idioma ou janela fora das enumerações aceitas
-- **THEN** a chamada é recusada sem consumir orçamento e o motivo volta ao modelo
+#### Scenario: Consulta com idioma ou janela fora do conjunto aceito
+- **WHEN** uma consulta a `SearXNGSearchSource.search` informa `language` diferente de `pt-BR`/`en` ou `time_range` diferente de `day`/`week`
+- **THEN** a chamada é recusada com `SearchError` antes de qualquer requisição HTTP
 
-#### Scenario: Pesquisa que não aconteceu
-- **WHEN** o agente macro responde sem executar nenhuma busca
-- **THEN** a execução falha, nenhum relatório utilizável é gravado e a rota não reutiliza o registro anterior como pesquisa atual
+#### Scenario: Síntese com retry apenas de formato
+- **WHEN** a primeira resposta do modelo macro falha em `validate_macro_report`
+- **THEN** o backend faz exatamente uma nova chamada sem tools com o diagnóstico do erro (`llm_calls` e `research.turns` ficam em 2); se também falhar, registra falha `invalid_model_output` sem relatório. Se a primeira passar, `llm_calls` e `turns` são 1
 
-#### Scenario: Busca sem resultado
-- **WHEN** toda consulta da execução falha ou não devolve resultado
-- **THEN** a execução é tratada como pesquisa que não aconteceu e não grava relatório vazio
+#### Scenario: Modelo macro configurável sem exigência de tool calls
+- **WHEN** `OPENAI_MODEL_MACRO_ANALYSIS` está configurada, mesmo em provedor OpenAI-compatível que não seja OpenRouter nem OpenCode Go
+- **THEN** a síntese usa esse modelo sem exigir emissão de tool calls; variáveis antigas `OPENAI_MODEL_NEWS_ANALYSIS` e `OPENAI_MODEL_MACRO_ANALYST` são ignoradas, e ausência de modelo macro e de `OPENAI_MODEL` falha com `model_not_configured` citando `OPENAI_MODEL_MACRO_ANALYSIS`
 
-#### Scenario: Verificação prévia
-- **WHEN** o operador executa a verificação antes da execução completa
-- **THEN** ela informa se a fonte de busca responde, se o modelo emite as chamadas de ferramenta e qual modelo faz a consolidação, sem produzir relatório
+#### Scenario: Verificação prévia real do modelo macro
+- **WHEN** o operador executa `make macro-check`
+- **THEN** verifica que o SearXNG responde JSON e faz uma mini-chamada real sem tools para validar uma saída `MACRO_REPORT_SCHEMA` com `validate_macro_report`, sem gravar relatório, falhando se o SearXNG ou o modelo não atendem
+
+### Requirement: Tetos de coleta e evidência persistida
+O backend SHALL limitar buscas solicitadas por `MACRO_RESEARCH_MAX_SEARCHES` (padrão 12) e downloads de página tentados por `MACRO_RESEARCH_MAX_FETCHES` (padrão 10), contando tentativas bloqueadas ou ilegíveis como consumo de cota de download. A evidência `research` do registro SHALL registrar contadores e cada chamada em `calls`.
+
+#### Scenario: Teto de tentativas de download
+- **WHEN** as primeiras páginas abertas respondem bloqueadas, com erro HTTP ou ilegíveis e há mais URLs candidatas
+- **THEN** o backend para de abrir novas páginas ao atingir `MACRO_RESEARCH_MAX_FETCHES` tentativas (`fetches`), sem loop indefinido
+
+#### Scenario: Evidência de auditoria sem ferramentas LLM
+- **WHEN** o backend executa buscas e downloads na coleta
+- **THEN** `research` guarda `searches`, `searched`, `fetches`, `readable_fetches`, `turns`, `max_searches`, `max_fetches`, `executed` e `calls` (com `operation` `search` ou `fetch`, consulta ou URL, `status`, quantidades e tamanhos), sem segredos
 
 ### Requirement: A pesquisa confirma fato somente por página lida
-Uma página que responde sem texto legível, por ser renderizada por JavaScript, SHALL NOT confirmar fato algum. O backend SHALL reportar essa página como ilegível ao agente macro e SHALL NOT consumir o orçamento de download com ela. A busca SHALL manter uma janela de resultados mais larga que a ordem do motor entrega e ordená-la, trouxendo primeiro as fontes citáveis, depois as páginas de cotação e por último as páginas educacionais e de glossário, que não carregam fato atual.
+Uma página que responde sem texto legível (`unreadable`) ou falha (`error`/`blocked`) SHALL NOT confirmar fato e chega ao LLM com `text` vazio. Só `status == "ok"` confirma fato, e o relatório só pode citar URLs exatas dessas páginas lidas na execução.
 
 #### Scenario: Página sem texto legível
-- **WHEN** o agente macro abre uma página que responde apenas com o esqueleto do site
-- **THEN** a página é reportada como ilegível, não confirma o fato e o orçamento de download permanece disponível
+- **WHEN** uma página permitida responde com menos de `MACRO_RESEARCH_MIN_PAGE_CHARS` caracteres legíveis
+- **THEN** o backend a marca `unreadable`, a envia ao modelo com `text` vazio e ela não entra em `readable_urls`
 
-#### Scenario: Página educacional ou de glossário
-- **WHEN** a busca devolve uma página educacional ou de glossário (por exemplo, "o que é PTAX" ou "como operar WDO")
-- **THEN** a página é posicionada no fim do ranking e só chega ao modelo quando a lista é curta, porque não carrega fato atual
+#### Scenario: Ordenação das fontes e seleção para abertura
+- **WHEN** o SearXNG devolve artigos citáveis, páginas de cotação, páginas educacionais e domínios fora da allowlist
+- **THEN** o resultado é ordenado com citáveis primeiro, páginas de cotação depois e educacionais/glossário por último, e o backend só tenta abrir URLs `citable` e aceitas por `PageFetcher`, sem repetição
 
-#### Scenario: Fontes permitidas respondem com texto
-- **WHEN** a pesquisa abre uma fonte da lista permitida
-- **THEN** o texto legível da página é entregue ao agente macro e a fonte pode ser citada
+#### Scenario: Limites de tamanho no contexto do LLM
+- **WHEN** as buscas devolvem muitos resultados ou uma página é muito longa
+- **THEN** cada consulta leva ao modelo até 10 resultados com snippets de até 500 caracteres (mantendo `results_count` total) e cada página lida tem `text` truncado em 12.000 caracteres
+
+#### Scenario: Fonte citada precisa ter sido lida na execução
+- **WHEN** o relatório cita em `sources` uma URL fora do conjunto de URLs abertas com `status == "ok"` naquela coleta, ainda que de domínio permitido
+- **THEN** `validate_macro_report` com `allowed_source_urls` rejeita o relatório inteiro (`invalid_model_output`); na releitura do banco, a URL já verificada na gravação não precisa ser reconferida contra a coleta atual
 
 ### Requirement: Redes sociais não são fonte do relatório
-O relatório SHALL NOT usar redes sociais como fonte. O backend SHALL NOT declarar ferramenta que leia publicações do X (ou de outra rede social), e o validador SHALL rejeitar qualquer fonte de domínio `x.com`/`twitter.com`, descartando o relatório inteiro. Um fato que circule em rede social só entra no relatório quando uma página da lista permitida o confirmar.
+O backend SHALL NOT ler publicações de redes sociais nem abrir páginas fora da lista permitida, e o validador SHALL rejeitar qualquer fonte fora da lista (incluindo `x.com`/`twitter.com`), descartando o relatório inteiro. Um fato social só entra quando uma página permitida lida o confirmar.
 
 #### Scenario: Fonte de domínio social
 - **WHEN** o relatório cita uma fonte de domínio `x.com` ou `twitter.com`
-- **THEN** o relatório inteiro é rejeitado e nada é persistido
+- **THEN** o relatório inteiro é rejeitado e nada é persistido como relatório
 
-#### Scenario: Pesquisa sem leitura de redes
-- **WHEN** a execução pesquisa a web
-- **THEN** somente as ferramentas de busca e de abertura de página participam, sem leitura de contas de rede social
+#### Scenario: Coleta sem leitura de redes sociais
+- **WHEN** o backend executa a coleta macro
+- **THEN** consulta apenas o SearXNG e páginas HTTPS da lista `MACRO_CITABLE_DOMAINS`, sem buscar ou abrir perfis de rede social
 
 ### Requirement: O relatório macro é estruturado e validado de forma fechada
-O relatório persistido SHALL conter um resumo executivo, uma avaliação agregada (viés, confiança, horizonte, atenção, justificativa e o que invalidaria a leitura), os fatores macro com seus canais de transmissão, o calendário econômico relevante e as fontes verificadas, cada uma com a sua leitura individual: direção do efeito no preço do instrumento, força do impacto e canal de transmissão. O backend SHALL rejeitar relatórios que não correspondam ao esquema, que usem valores fora das enumerações, que apontem fonte fora da lista permitida ou que violem as regras de consistência da avaliação. O viés SHALL distinguir estagnação (`neutral`: leitura convergente de ausência de pressão direcional) de conflito de sinais (`unclear`: leituras opostas de peso comparável), e SHALL NOT ser direcional quando fatores de relevância alta apontarem em direções opostas.
+WDO e WIN SHALL usar o relatório estruturado `macroeconomic-report-v9` (`status`, `summary`, `assessment`, `drivers`, `events`, `sources`), cada um com seu prompt `macroeconomic-analysis-wdo-v1` ou `macroeconomic-analysis-win-v1`. O formato legado `items` não é gravado nem reutilizado; validações de schema, enums, limites e consistência são fail-closed.
 
-#### Scenario: Avaliação coerente
-- **WHEN** o relatório declara confiança alta
-- **THEN** ele declara um viés direcional, apresenta pelo menos dois fatores de relevância alta e nenhum fator na direção oposta
+#### Scenario: Ambos os instrumentos no formato estruturado
+- **WHEN** `refresh-macro` roda para `WDO` ou para `WIN`
+- **THEN** grava `report` validado e `items` nulo, e `latest_report` pode reutilizá-lo para o respectivo instrumento com `prompt_version` correspondente
 
-#### Scenario: Viés incerto
-- **WHEN** o relatório declara viés incerto
-- **THEN** a confiança declarada é baixa
+#### Scenario: Registro legado sem `report` é ignorado
+- **WHEN** no banco existe um registro antigo apenas com `items` e `report` nulo
+- **THEN** o repositório o ignora e não o entrega ao DECISION, sem exigir migração destrutiva de banco
+
+#### Scenario: Avaliação coerente e confiança alta
+- **WHEN** o relatório declara `confidence: high`
+- **THEN** exige `bias` direcional (`supports_upside` ou `supports_downside`), pelo menos dois drivers `relevance: "high"` e nenhum driver com `direction` oposta ao `bias`
+
+#### Scenario: Viés incerto exige confiança baixa
+- **WHEN** o relatório declara `bias: unclear`
+- **THEN** `confidence` é obrigatoriamente `low`
 
 #### Scenario: Fatores de relevância alta em direções opostas
-- **WHEN** o relatório declara fatores de relevância alta apontando em direções opostas
-- **THEN** o viés não pode ser direcional: o relatório é rejeitado ou declara `neutral` (estagnação) ou `unclear` (conflito de sinais)
+- **WHEN** há driver `supports_upside` e driver `supports_downside`, ambos `relevance: "high"`
+- **THEN** `bias` direcional é rejeitado: o relatório deve usar `neutral` ou `unclear` (com `confidence: low`)
 
-#### Scenario: Leitura individual por fonte
-- **WHEN** o relatório cita uma fonte
-- **THEN** a fonte carrega direção, força de impacto e canal de transmissão próprios, que podem divergir do viés agregado
+#### Scenario: Leitura individual por fonte e limites de listas
+- **WHEN** o relatório é válido
+- **THEN** `drivers` tem no máximo 3 itens com `factor` permitido, `direction`, `detail` (1–300), `channel` (1–300) e `relevance` `high`/`medium`; `events` tem no máximo 3 com `state` `upcoming`/`released` e `impact` em `MACRO_EFFECT_VALUES`; `sources` tem no máximo 6 com `direction` em `MACRO_EFFECT_VALUES`, `impact` `low`/`medium`/`high` e `channel` (1–300), podendo divergir do `bias` agregado
 
-#### Scenario: Fonte não permitida
-- **WHEN** o relatório cita uma URL fora da lista de fontes permitidas
-- **THEN** o relatório inteiro é rejeitado e nada é persistido
-
-#### Scenario: Fonte de rede social
-- **WHEN** o relatório cita uma fonte de rede social
-- **THEN** o relatório inteiro é rejeitado, porque redes sociais não são fontes do relatório
+#### Scenario: Desfecho `available` versus `no_relevant_news`
+- **WHEN** o relatório é `available` ou `no_relevant_news`
+- **THEN** `available` exige ao menos 1 driver e 1 fonte; `no_relevant_news` exige `bias: unclear`, `confidence: low` e `drivers`, `events` e `sources` vazios, e é gravado uma única vez sem disparar nova pesquisa automática
 
 ### Requirement: O calendário e o contexto de mercado apoiam o relatório sem virar fonte
 O backend SHALL entregar ao agente macro, na pesquisa, o calendário econômico (horário de Brasília, impacto, projeção e anterior) e as cotações de corroboração em `market_correlations`, lidas pela cadeia `MACRO_CORRELATION_PROVIDERS` com cache curto por configuração. Um evento só é divulgado quando o valor atual é confirmado em página aberta. As cotações nunca entram em `sources` nem viram fator isolado, e sua falha nunca aborta a pesquisa.
@@ -127,46 +146,54 @@ O backend SHALL entregar ao agente macro, na pesquisa, o calendário econômico 
 - **WHEN** nenhum provedor configurado devolve cotação válida para um instrumento ou para todos eles
 - **THEN** os instrumentos sem leitura são omitidos de `market_correlations` com aviso no log e a pesquisa macro continua normalmente
 
-### Requirement: Uma execução vazia é refeita uma vez
-Quando a execução termina sem fato material e as páginas abertas não confirmaram nada, o backend SHALL refazer a pesquisa uma vez, com o feedback do que falhou e o mesmo orçamento de execução, e SHALL gravar cada tentativa como registro próprio.
+### Requirement: Falha honesta quando a coleta não produz base
+A execução SHALL falhar com `research_unavailable` e não gravar relatório quando nenhuma busca devolve resultados (`searched == 0`) ou quando nenhuma página permitida é lida (`readable_fetches == 0`), persistindo um registro de falha com a evidência `research` disponível.
 
-#### Scenario: Primeira tentativa sem confirmação
-- **WHEN** a execução termina com `no_relevant_news` e nenhuma página lida
-- **THEN** o backend refaz a pesquisa uma vez e os dois registros ficam disponíveis para auditoria
+#### Scenario: Nenhuma busca com resultado
+- **WHEN** todas as consultas ao SearXNG falham ou devolvem listas vazias (`searched == 0`, `executed` falso)
+- **THEN** o comando falha com `research_unavailable`, não chama o LLM de síntese e grava registro de falha com `research`
 
-#### Scenario: Reutilização pela rota
-- **WHEN** existem dois registros de tentativas do mesmo instrumento
-- **THEN** a rota reutiliza o último e o anterior continua auditável
+#### Scenario: Nenhuma página permitida legível
+- **WHEN** houve resultados de busca mas nenhuma página aberta atingiu `status: "ok"`
+- **THEN** o comando falha com `research_unavailable` antes de chamar o LLM e grava registro de falha com `research`
+
+#### Scenario: Registro anterior continua preservado após falha
+- **WHEN** uma atualização falha após já existir relatório anterior reutilizável
+- **THEN** o relatório anterior continua em `macro_executions` para auditoria e reutilização com sua validade e idade originais, sem ser estendido
 
 ### Requirement: Contexto persistido é separado por instrumento e rastreável
-Cada resultado macroeconômico válido SHALL conservar instrumento lógico, estado, resumo, relatório estruturado, fontes verificadas, horário de coleta, validade, modelo e versão do prompt, sem segredos. A atualização de um instrumento SHALL ser atômica e não modificar o contexto de outro.
+Cada resultado macroeconômico válido SHALL conservar instrumento lógico, estado, resumo, `report` estruturado com fontes, horário de coleta, validade, modelo e versão do prompt, sem segredos. A gravação de um instrumento SHALL ser atômica, append-only e não modificar registros de outro instrumento.
 
 #### Scenario: Leitura do instrumento correspondente
-- **WHEN** existe contexto válido para `WDO` e a análise solicitada é para `WIN`
-- **THEN** o contexto de `WDO` não é tratado como evidência de `WIN`
+- **WHEN** existe contexto válido para `WDO` e a análise solicitada é para `WIN` (ou vice-versa)
+- **THEN** o contexto de um instrumento nunca é usado como evidência do outro
 
-#### Scenario: Pesquisa sem notícia pertinente
-- **WHEN** a pesquisa foi concluída e validada com `no_relevant_news` e lista vazia
-- **THEN** esse resultado pode ser armazenado como contexto válido até expirar, distinguindo ausência de notícia de falha de pesquisa
+#### Scenario: Registro sem coleta executada não é reutilizado
+- **WHEN** um registro gravado tem `report` estruturado, mas `research` ausente ou `research.executed` falso
+- **THEN** `_payload` o descarta e a rota não o reutiliza como contexto macro
 
 ### Requirement: Somente contexto utilizável alimenta decisões
-O contexto macroeconômico SHALL ter validade configurável, inicialmente de 90 minutos contados da conclusão da pesquisa; resultados ausentes, incompletos ou `unavailable` SHALL ser identificados como indisponíveis para recomendação acionável. Um contexto vencido SHALL continuar armazenado para auditoria e PODER ser reutilizado pela decisão, desde que seja marcado como vencido e acompanhado da idade em minutos.
+O contexto macroeconômico SHALL ter validade configurável (`MACRO_VALIDITY_MINUTES`, padrão 90 minutos contados de `completed_at`). Resultados `unavailable` são registros de falha e SHALL NOT virar relatório de decisão. Um relatório vencido PODE ser reutilizado pela decisão, desde que marcado `stale` e acompanhado de `age_minutes` em minutos.
 
 #### Scenario: Contexto vence
-- **WHEN** o horário atual alcança `valid_until` do contexto
-- **THEN** o backend deixa de tratá-lo como contexto atual e o marca como vencido, informs a idade em minutos e orienta o agente de decisão a pesá-lo como histórico
-
-#### Scenario: Pesquisa posterior falha
-- **WHEN** a última atualização falha e existe um resultado anterior
-- **THEN** o resultado anterior continua auditável e utilizável apenas com sua validade original registrada
+- **WHEN** o horário atual ultrapassa `valid_until` do último relatório reutilizável
+- **THEN** o backend ainda pode reutilizá-lo marcado `stale: true` com a idade em minutos, informando ao DECISION que deve pesá-lo como histórico
 
 ### Requirement: A decisão recebe o contexto macro sem definir a operação
-Quando o contexto macro estiver habilitado, o backend SHALL entregar ao agente de decisão o relatório armazenado do mesmo instrumento, com sua avaliação, seus fatores, seu calendário e suas fontes, e SHALL registrar no resultado da análise o identificador do relatório utilizado. O contexto macro SHALL informar viés e confiança e SHALL NOT estabelecer entrada, stop ou alvo, nem substituir as validações determinísticas de risco.
+Quando `AGENT_MACRO_CONTEXT_ENABLED` está habilitada e `decision` ativo, o backend SHALL entregar ao agente de decisão o último relatório armazenado do mesmo instrumento (WDO ou WIN), com `macro_context` e o bloco `macroeconomic_news` em `sources`, registrando `macro_execution_id` e versão `macro_context` na auditoria. O macro informa viés e confiança e nunca estabelece entrada, stop ou alvo.
 
 #### Scenario: Decisão com contexto disponível
-- **WHEN** existe relatório do instrumento e o contexto macro está habilitado
-- **THEN** a resposta inclui a evidência macroeconômica correspondente e o registro da análise referencia o relatório utilizado
+- **WHEN** existe relatório reutilizável do instrumento e o contexto macro está habilitado
+- **THEN** a resposta inclui o bloco `type: "macroeconomic_news"` (status `available` ou `no_relevant_news`, timestamps UTC com `Z`) e `macro_context` chega ao DECISION junto com a análise gráfica, e a análise gráfica recebe somente evidência `technical`
 
 #### Scenario: Contexto indisponível
-- **WHEN** não existe relatório do instrumento ou o contexto macro está desabilitado
-- **THEN** a decisão recebe apenas as evidências técnicas e nenhuma evidência macroeconômica é emitida
+- **WHEN** não existe relatório reutilizável do instrumento ou `AGENT_MACRO_CONTEXT_ENABLED` está desabilitada/ausente
+- **THEN** a rota não lê o relatório como contexto ativo, nenhum bloco macro é emitido e o DECISION decide apenas com as evidências técnicas
+
+#### Scenario: DECISION desligado não emite contexto macro
+- **WHEN** `AGENT_DECISION_ENABLED` é falso
+- **THEN** a rota não reutiliza contexto macro, nenhum bloco `macroeconomic_news` é emitido e responde `no_signal` com `reason_code` `decision_agent_disabled` sem chamar os modelos online
+
+#### Scenario: Chave legada do contexto macro não liga a reutilização
+- **WHEN** `AGENT_NEWS_ANALYSIS_ENABLED` está `true` mas `AGENT_MACRO_CONTEXT_ENABLED` está ausente ou `false`
+- **THEN** `macro_context` em `/health` é `false` e a rota não consulta o relatório armazenado

@@ -51,15 +51,25 @@ class HopscotchSnapshotTests(unittest.TestCase):
                 with self.subTest(instrument=instrument):
                     now = datetime.now(timezone.utc)
                     MacroRepository(factory).save_success(instrument, {
-                        "status": "no_relevant_news", "summary": "Nada relevante.", "items": [], "model_id": "test/macro",
-                    }, rss_evidence=[], as_of=now, completed_at=now, prompt_version="macroeconomic-news-v6")
+                        "status": "no_relevant_news", "summary": "Nada relevante.",
+                        "assessment": {
+                            "bias": "unclear", "confidence": "low", "horizon": "intraday", "attention": "low",
+                            "rationale": "Sem fato material.", "invalidators": "Dado surpresa.",
+                        },
+                        "drivers": [], "events": [], "sources": [], "model_id": "test/macro",
+                    }, as_of=now, completed_at=now,
+                        prompt_version=f"macroeconomic-analysis-{instrument.lower()}-v1",
+                        research={"searches": 2, "fetches": 1, "turns": 1, "executed": True})
                     body = make_snapshot(instrument, symbol, bid, ask)
                     provider = FakeProvider({"action": "NO_SIGNAL", "confidence": "low",
                                              "scenario": "Sem sinal.", "model_id": "test/decision"})
-                    with patch("backend.main.get_session_factory", return_value=factory), patch("backend.main.OpenAIApiClient", return_value=provider):
+                    with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true"}), \
+                         patch("backend.main.get_session_factory", return_value=factory), \
+                         patch("backend.main.OpenAIApiClient", return_value=provider):
                         response = asyncio.run(analyze(body))
                     result = json.loads(response.body)
                     self.assertEqual(response.status_code, 200)
+                    self.assertIn("macroeconomic_news", [source["type"] for source in result["sources"]])
                     validate_response(result, now=datetime.now(timezone.utc), expected_request_id=body["request_id"],
                                       expected_instrument=body["instrument"], tick_size=body["symbol_properties"]["tick_size"])
         finally:

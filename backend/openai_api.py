@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import secrets
 import string
+from collections.abc import Collection
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from typing import Any, Callable
@@ -21,7 +23,6 @@ import httpx
 from backend.config import (
     DEFAULT_OPENAI_API_BASE_URL,
     openai_api_base_url,
-    openai_api_macro_analyst_model,
     openai_api_max_tokens,
     openai_api_model,
     openai_api_reasoning_effort,
@@ -30,12 +31,6 @@ from backend.config import (
     openai_api_timeout_seconds,
 )
 from backend.prompts import build_user_prompt, load_prompt
-from backend.research import (
-    RESEARCH_TOOLS,
-    SEARCH_LANGUAGES,
-    SEARCH_TIME_RANGES,
-    SearchError,
-)
 from backend.sources import (
     MACRO_CITABLE_DOMAINS,
     MACRO_NEWS_DOMAINS,
@@ -108,37 +103,18 @@ TECHNICAL_INTERPRETATION_SCHEMA = {
     "properties": {
         "trend": {"type": "string", "enum": ["bullish", "bearish", "sideways", "unclear"]},
         "momentum": {"type": "string", "enum": ["positive", "negative", "mixed", "unclear"]},
+        "saturation": {"type": "string", "enum": ["none", "overbought", "oversold", "exhaustion_up", "exhaustion_down"]},
+        "structure": {"type": "string", "enum": ["top_formation", "bottom_formation", "breakout", "breakdown", "pullback", "range", "unclear"]},
+        "support": {"type": ["number", "null"]},
+        "resistance": {"type": ["number", "null"]},
+        "entry_timing": {"type": "string", "enum": ["favorable", "wait_pullback", "extended", "avoid"]},
         "summary": {"type": "string", "maxLength": 240},
+        "rationale": {"type": "string", "maxLength": 300},
     },
-    "required": ["trend", "momentum", "summary"],
-}
-NEWS_ANALYSIS_SCHEMA = {
-    "type": "object",
-    "additionalProperties": False,
-    "properties": {
-        "status": {"type": "string", "enum": ["available", "no_relevant_news", "unavailable"], "description": "Use exactly one enum value: available with items, no_relevant_news after a completed empty search, unavailable if research failed."},
-        "summary": {"type": "string", "maxLength": 600},
-        "items": {
-            "type": "array",
-            "maxItems": 4,
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "properties": {
-                    "title": {"type": "string", "maxLength": 240},
-                    "url": {"type": "string", "maxLength": 1000},
-                    "published_at": {"type": ["string", "null"]},
-                    "confirmation": {"type": "string", "enum": ["official_confirmation", "independently_reported", "single_report", "unverified_rumor"], "description": "Use exactly one enum value. Official primary source, independent corroboration, one attributed report, or unverified rumor respectively."},
-                    "relevance": {"type": "string", "enum": ["high", "medium"]},
-                    "instrument_effect": {"type": "string", "enum": ["supports_upside", "supports_downside", "mixed", "unclear"]},
-                    "fact_summary": {"type": "string", "maxLength": 500},
-                    "transmission_channel": {"type": "string", "maxLength": 300},
-                },
-                "required": ["title", "url", "published_at", "confirmation", "relevance", "instrument_effect", "fact_summary", "transmission_channel"],
-            },
-        },
-    },
-    "required": ["status", "summary", "items"],
+    "required": [
+        "trend", "momentum", "saturation", "structure",
+        "support", "resistance", "entry_timing", "summary", "rationale",
+    ],
 }
 
 # The allowed source lists live in backend.sources; they are re-exported here
@@ -152,7 +128,6 @@ __all__ = [
     "OpenAIApiClient",
     "OpenAIApiError",
     "validate_macro_report",
-    "validate_news_analysis",
 ]
 # Structured macroeconomic report (v9). The report carries one aggregate
 # assessment for the decision agent, the macro factors behind it, the
@@ -240,34 +215,6 @@ MACRO_REPORT_SCHEMA = {
     },
     "required": ["status", "summary", "assessment", "drivers", "events", "sources"],
 }
-MACRO_NEWS_TOOLS = [
-    {
-        "type": "openrouter:web_search",
-        "parameters": {
-            "engine": "exa",
-            "mode": "fast",
-            "max_results": 4,
-            "max_uses": 3,
-            "max_total_results": 8,
-            "search_context_size": "low",
-            "allowed_domains": MACRO_NEWS_DOMAINS,
-        },
-    },
-    {
-        "type": "openrouter:web_fetch",
-        "parameters": {
-            "engine": "openrouter",
-            "max_uses": 4,
-            "max_content_tokens": 3500,
-            "allowed_domains": MACRO_NEWS_DOMAINS,
-        },
-    },
-]
-
-# OpenCode Go exposes hosted web search as a bare tool type; it does not
-# understand the OpenRouter tool dialect or its parameter envelope.
-OPENCODE_GO_NEWS_TOOLS = [{"type": "web_search"}]
-
 # Keywords that identify a provider rejecting the requested parameters instead
 # of a generic request failure. Only the classification is reported; the raw
 # provider body is never echoed to logs or API responses.
@@ -287,43 +234,6 @@ class OpenAIApiError(RuntimeError):
         self.code = code
         self.message = message
         self.retryable = retryable
-
-
-def _safe_tool_counts(source: dict, names: tuple[str, ...]) -> dict:
-    return {
-        name: count for name in names
-        if isinstance((count := source.get(name)), int) and not isinstance(count, bool) and count >= 0
-    }
-
-
-def _extract_tool_use_counts(usage: Any) -> dict | None:
-    """Return safe hosted web-research counts from a usage payload, or None.
-
-    OpenRouter reports server tool usage under ``server_tool_use(_details)``;
-    OpenCode Go reports hosted search under ``tool_usage.web_search.num_requests``
-    (with the same shape at the usage root on some gateways). Absence means the
-    provider did not report counts — never a fabricated zero.
-    """
-    if not isinstance(usage, dict):
-        return None
-    # Current OpenRouter responses use server_tool_use_details; keep the older
-    # field for responses recorded by previous versions.
-    for key in ("server_tool_use_details", "server_tool_use"):
-        legacy = usage.get(key)
-        if isinstance(legacy, dict):
-            counts = _safe_tool_counts(legacy, ("web_search_requests", "web_fetch_requests"))
-            if counts:
-                return counts
-    candidates = [usage.get("web_search")]
-    tool_usage = usage.get("tool_usage")
-    if isinstance(tool_usage, dict):
-        candidates.insert(0, tool_usage.get("web_search"))
-    for candidate in candidates:
-        if isinstance(candidate, dict):
-            count = candidate.get("num_requests")
-            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
-                return {"web_search_requests": count}
-    return None
 
 
 def validate_candidate(value: Any) -> dict:
@@ -378,22 +288,20 @@ def _model_json(content: Any) -> Any:
     return None
 
 
-# Closes the collection phase and opens the consolidation turn: the model
-# stops using the web tools and turns the collected evidence into the final
-# report.
-CONSOLIDATION_INSTRUCTION = (
-    "FASE DE CONSOLIDAÇÃO: a coleta terminou. Nenhuma ferramenta está disponível. "
-    "Produza agora o relatório final a partir exclusivamente das buscas e das "
-    "páginas abertas nesta conversa, além do contexto anexado. Retorne somente o "
-    "objeto JSON do relatório estruturado, com a leitura individual de cada fonte "
-    "(direction, impact e channel) e o assessment agregado do conjunto. Não invente "
-    "fato, fonte, horário ou URL que não tenha aparecido em uma página aberta."
+# Sent once when a synthesized macro report fails the local validator: asks
+# only for a corrected JSON answer from the same collected context.
+MACRO_FORMAT_FEEDBACK = (
+    "\n\nA resposta anterior foi rejeitada pelo validador do relatório: {diagnostic}. "
+    "Corrija e retorne somente o objeto JSON exigido, respeitando todas as regras de "
+    "consistência do schema e citando apenas URLs de páginas com status \"ok\"."
 )
 
-# Instructs the consolidation retry when its answer failed the report schema.
-CONSOLIDATION_FORMAT_FEEDBACK = (
-    "A consolidação anterior foi rejeitada por formato: {diagnostic}. Retorne "
-    "somente o objeto JSON exigido pelo relatório estruturado, sem reabrir a coleta."
+MACRO_PROBE_INSTRUCTION = (
+    "Verificação de formato do agente macro. Não pesquise e não use ferramentas. "
+    "Responda somente um JSON válido do relatório macro com status \"no_relevant_news\", "
+    "summary curto em português, assessment com bias \"unclear\", confidence \"low\", "
+    "horizon \"intraday\", attention \"low\" e rationale e invalidators não vazios, e "
+    "drivers, events e sources como listas vazias []."
 )
 
 
@@ -403,28 +311,20 @@ class OpenAIApiClient:
         api_key_provider: Callable[[], str | None],
         *,
         model: str | None = None,
-        news_model: str | None = None,
+        macro_model: str | None = None,
         technical_model: str | None = None,
-        analyst_model: str | None = None,
         timeout_seconds: float | None = None,
         base_url: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ):
         self.api_key_provider = api_key_provider
         self.model = model if model is not None else openai_api_model("decision")
-        self.news_model = news_model if news_model is not None else openai_api_model("news_analysis")
+        self.macro_model = macro_model if macro_model is not None else openai_api_model("macro_analysis")
         self.technical_model = (
             technical_model
             if technical_model is not None
             else (model if model is not None else openai_api_model("technical_interpretation"))
         )
-        # Consolidation model of the macro research: empty follows the research
-        # model, so a single-model installation keeps working unchanged.
-        self.macro_analyst_model = (
-            analyst_model
-            if analyst_model is not None
-            else openai_api_macro_analyst_model()
-        ) or self.news_model
         self.timeout_seconds = timeout_seconds if timeout_seconds is not None else openai_api_timeout_seconds()
         self.base_url = (base_url if base_url is not None else openai_api_base_url()).strip().rstrip("/")
         self.transport = transport
@@ -457,24 +357,18 @@ class OpenAIApiClient:
             )
 
     async def _complete(self, context: dict, *, agent: str, model: str, schema: dict, prompt: str, schema_name: str,
-                        validator: Callable[[Any, str | None], dict] | None = None) -> dict:
+                        validator: Callable[[Any], dict] | None = None) -> dict:
         api_key = self.api_key_provider()
         if not api_key:
             raise OpenAIApiError("provider_key_missing", "The provider API key is not configured.", retryable=False)
         if not model:
             setting_by_agent = {
-                "news_analysis": "OPENAI_MODEL_NEWS_ANALYSIS",
+                "macro_analysis": "OPENAI_MODEL_MACRO_ANALYSIS",
                 "technical_interpretation": "OPENAI_MODEL_TECHNICAL_INTERPRETATION",
                 "decision": "OPENAI_MODEL_DECISION",
             }
             setting_name = setting_by_agent[agent]
             raise OpenAIApiError("model_not_configured", f"{setting_name} is not configured.", retryable=False)
-        if agent == "news_analysis" and not (self.openrouter_dialect or self.opencode_go):
-            raise OpenAIApiError(
-                "model_parameters_unsupported",
-                "The news agent requires a provider exposing web research tools (OpenRouter or OpenCode Go dialect).",
-                retryable=False,
-            )
         body = {
             "model": model,
             "temperature": 0,
@@ -496,14 +390,8 @@ class OpenAIApiClient:
             body["max_tokens"] = self.max_tokens
         if self.openrouter_dialect:
             # OpenRouter-only routing hint: refuse endpoints that cannot honour
-            # the requested structured output and tools.
+            # the requested structured output parameters.
             body["provider"] = {"require_parameters": True}
-        if agent == "news_analysis":
-            body["tools"] = MACRO_NEWS_TOOLS if self.openrouter_dialect else list(OPENCODE_GO_NEWS_TOOLS)
-            body["tool_choice"] = "required"
-            if self.openrouter_dialect:
-                # OpenRouter-only budget for server-side tool rounds.
-                body["max_tool_calls"] = 7
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
         if self.session_header_name:
             headers[self.session_header_name] = session_id()
@@ -511,22 +399,17 @@ class OpenAIApiClient:
         try:
             payload = response.json()
             content = payload["choices"][0]["message"]["content"]
-            candidate = json.loads(content) if isinstance(content, str) else content
         except (ValueError, TypeError, KeyError, IndexError):
             raise OpenAIApiError("invalid_model_output", "The LLM provider response did not contain structured JSON.", retryable=False) from None
+        candidate = _model_json(content)
         if agent == "decision":
             result = validate_candidate(candidate)
         elif agent == "technical_interpretation":
             result = validate_technical_interpretation(candidate)
+        elif validator is not None:
+            result = validator(candidate)
         else:
-            instrument = context.get("instrument", {}).get("logical_symbol")
-            if validator is not None:
-                result = validator(candidate, instrument)
-            else:
-                result = validate_news_analysis(candidate, instrument=instrument)
-            counts = _extract_tool_use_counts(payload.get("usage") if isinstance(payload, dict) else None)
-            if counts:
-                result["tool_use"] = counts
+            raise OpenAIApiError("invalid_model_output", "Model output validator is missing.", retryable=False)
         result["model_id"] = payload.get("model", model)
         return result
 
@@ -535,9 +418,9 @@ class OpenAIApiClient:
 
         Each 400/404/422 names the parameters or features the provider refused;
         those are removed from the body and the request is retried. On the
-        OpenCode Go dialect this also covers the structured-output and web-tool
-        fallbacks (prompt-enforced JSON, RSS-only research); every fallback
-        output still passes the local fail-closed validators.
+        OpenCode Go dialect this also covers the structured-output fallback
+        (prompt-enforced JSON); every fallback output still passes the local
+        fail-closed validators.
         """
         while True:
             try:
@@ -580,252 +463,63 @@ class OpenAIApiClient:
         ):
             body.pop("response_format")
             stripped = True
-        if self.opencode_go and agent == "news_analysis" and "tools" in body and (
-            "tool" in message or "web_search" in message
-        ):
-            body.pop("tools")
-            body.pop("tool_choice", None)
-            body.pop("max_tool_calls", None)
-            stripped = True
         return stripped
 
-    async def analyze_news(self, context: dict) -> dict:
-        instrument = context.get("instrument", {}).get("logical_symbol")
-        if instrument == "WDO":
-            # WDO already runs the structured macroeconomic report (v9).
-            return await self._complete(
-                context,
-                agent="news_analysis",
-                model=self.news_model,
-                schema=MACRO_REPORT_SCHEMA,
-                prompt=load_prompt("news_analysis", instrument="WDO"),
-                schema_name="macroeconomic_report",
-                validator=validate_macro_report,
-            )
-        # WIN keeps the legacy news research until its own prompt is rewritten.
-        return await self._complete(
-            context,
-            agent="news_analysis",
-            model=self.news_model,
-            schema=NEWS_ANALYSIS_SCHEMA,
-            prompt=load_prompt("news_analysis", instrument="WIN"),
-            schema_name="macroeconomic_news_analysis",
-            validator=validate_news_analysis,
-        )
-
-    async def probe_research_tools(self) -> dict:
-        """Return whether the configured macro model emits web tool calls."""
-        api_key = self.api_key_provider()
-        if not api_key:
-            raise OpenAIApiError("provider_key_missing", "The provider API key is not configured.", retryable=False)
-        if not self.news_model:
-            raise OpenAIApiError("model_not_configured", "OPENAI_MODEL_NEWS_ANALYSIS is not configured.", retryable=False)
-        body = {
-            "model": self.news_model,
-            "temperature": 0,
-            "stream": False,
-            "messages": [{"role": "user", "content": "Pesquise na web usando a ferramenta web_search."}],
-            "tools": RESEARCH_TOOLS,
-            "tool_choice": "required",
-        }
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        if self.session_header_name:
-            headers[self.session_header_name] = session_id()
-        response = await self._post(headers, body, agent="news_analysis")
-        try:
-            payload = response.json()
-            message = payload["choices"][0]["message"]
-        except (ValueError, TypeError, KeyError, IndexError):
-            return {"supported": False, "detail": "A resposta do provedor não pôde ser interpretada."}
-        tool_calls = message.get("tool_calls") or []
-        model = payload.get("model", self.news_model)
-        if tool_calls:
-            return {"supported": True, "model": model, "detail": f"O modelo {model} emitiu chamada de ferramenta."}
-        return {
-            "supported": False,
-            "model": model,
-            "detail": f"O modelo {model} não emitiu chamadas de ferramenta; este provedor não executa a pesquisa web.",
-        }
-
-    async def research_macro(
+    async def analyze_macro(
         self,
         context: dict,
         *,
-        source,
-        fetcher,
-        budget,
-    ) -> dict:
-        """Run the macro research in two phases on one conversation.
+        allowed_source_urls: Collection[str] | None = None,
+    ) -> tuple[dict, int]:
+        """Synthesize one macro report from backend-collected data, without tools.
 
-        The collection phase lets the model drive the backend-executed web
-        tools (``web_search`` and ``web_fetch`` answered locally by the
-        backend) until it stops calling them; the consolidation turn then
-        produces the final report from the collected evidence without any
-        tool, optionally on a dedicated model. The run only succeeds when at
-        least one search really happened; otherwise the report would claim a
-        research that never ran.
+        Returns ``(report, llm_calls)``: one synthesis call plus at most one
+        retry when the model output fails the fail-closed report validator.
         """
         instrument = context.get("instrument", {}).get("logical_symbol")
         if instrument not in ("WIN", "WDO"):
-            raise OpenAIApiError("invalid_model_output", "A WIN or WDO instrument is required for macro research.", retryable=False)
-        api_key = self.api_key_provider()
-        if not api_key:
-            raise OpenAIApiError("provider_key_missing", "The provider API key is not configured.", retryable=False)
-        if not self.news_model:
-            raise OpenAIApiError("model_not_configured", "OPENAI_MODEL_NEWS_ANALYSIS is not configured.", retryable=False)
-        messages = [
-            {"role": "system", "content": load_prompt("news_analysis", instrument=instrument)},
-            {"role": "user", "content": build_user_prompt(context)},
-        ]
-        body = {
-            "model": self.news_model,
-            "temperature": 0,
-            "stream": False,
-            "messages": messages,
-            "tools": self._research_tools(),
-            "tool_choice": "auto",
-        }
-        if self.reasoning_effort:
-            body["reasoning_effort"] = self.reasoning_effort
-        if self.max_tokens is not None:
-            body["max_tokens"] = self.max_tokens
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-        if self.session_header_name:
-            headers[self.session_header_name] = session_id()
-        # Collection phase: the model drives the backend-executed web tools.
-        collector_content = ""
-        while budget.allow_turn():
-            budget.turns += 1
-            response = await self._post(headers, body, agent="news_analysis")
-            try:
-                payload = response.json()
-                message = payload["choices"][0]["message"]
-            except (ValueError, TypeError, KeyError, IndexError):
-                raise OpenAIApiError("invalid_model_output", "The LLM provider response did not contain a usable message.", retryable=False) from None
-            tool_calls = message.get("tool_calls") or []
-            if not tool_calls:
-                collector_content = message.get("content") if isinstance(message.get("content"), str) else ""
-                break
-            messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls})
-            for call in tool_calls:
-                answer = await self._execute_research_tool(
-                    call, source=source, fetcher=fetcher, budget=budget
-                )
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": call.get("id") or "",
-                    "content": json.dumps(answer, ensure_ascii=False),
-                })
-            body["messages"] = messages
-        else:
-            raise OpenAIApiError(
-                "research_unavailable",
-                "The macro research did not finish within the configured budget.",
-                retryable=True,
-            )
-        if not budget.allow_turn():
-            raise OpenAIApiError(
-                "research_unavailable",
-                "The macro research left no budget for the consolidation turn.",
-                retryable=True,
-            )
-        # Consolidation phase: the collected evidence becomes the final report on
-        # a tool-free call, optionally on a dedicated model.
-        messages.append({"role": "assistant", "content": collector_content})
-        messages.append({"role": "user", "content": CONSOLIDATION_INSTRUCTION})
-        analyst_body = {
-            "model": self.macro_analyst_model,
-            "temperature": 0,
-            "stream": False,
-            "messages": messages,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {"name": "macroeconomic_report", "strict": True, "schema": MACRO_REPORT_SCHEMA},
-            },
-        }
-        if self.reasoning_effort:
-            analyst_body["reasoning_effort"] = self.reasoning_effort
-        if self.max_tokens is not None:
-            analyst_body["max_tokens"] = self.max_tokens
-        invalid_attempts = 0
-        while budget.allow_turn():
-            budget.turns += 1
-            response = await self._post(headers, analyst_body, agent="news_analysis")
-            try:
-                payload = response.json()
-                content = payload["choices"][0]["message"]["content"]
-            except (ValueError, TypeError, KeyError, IndexError):
-                raise OpenAIApiError("invalid_model_output", "The LLM provider response did not contain a usable message.", retryable=False) from None
-            candidate = _model_json(content)
-            try:
-                result = validate_macro_report(candidate, instrument)
-            except OpenAIApiError as exc:
-                if exc.code != "invalid_model_output" or invalid_attempts:
-                    raise
-                invalid_attempts += 1
-                logger.warning("Macro consolidation invalid output; retrying once instrument=%s diagnostic=%s", instrument, exc.message)
-                messages.append({"role": "assistant", "content": content if isinstance(content, str) else ""})
-                messages.append({"role": "user", "content": CONSOLIDATION_FORMAT_FEEDBACK.format(diagnostic=exc.message)})
-                analyst_body["messages"] = messages
-                continue
-            result["research"] = budget.evidence()
-            result["model_id"] = payload.get("model", self.macro_analyst_model)
-            return result
-        raise OpenAIApiError(
-            "research_unavailable",
-            "The macro consolidation did not finish within the configured budget.",
-            retryable=True,
-        )
+            raise OpenAIApiError("invalid_model_output", "A WIN or WDO instrument is required for macro analysis.", retryable=False)
+        base_prompt = load_prompt("macro_analysis", instrument=instrument)
 
-    def _research_tools(self) -> list[dict]:
-        """Return the tools the model may call."""
-        return list(RESEARCH_TOOLS)
+        def validate(candidate: Any) -> dict:
+            return validate_macro_report(candidate, instrument, allowed_source_urls=allowed_source_urls)
 
-    async def _execute_research_tool(self, call: dict, *, source, fetcher, budget) -> dict:
-        """Execute one research tool requested by the model."""
-        function = call.get("function") if isinstance(call, dict) else None
-        name = function.get("name") if isinstance(function, dict) else None
-        raw_arguments = function.get("arguments") if isinstance(function, dict) else None
+        async def run(prompt: str) -> dict:
+            return await self._complete(
+                context,
+                agent="macro_analysis",
+                model=self.macro_model,
+                schema=MACRO_REPORT_SCHEMA,
+                prompt=prompt,
+                schema_name="macroeconomic_report",
+                validator=validate,
+            )
+
         try:
-            arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else dict(raw_arguments or {})
-        except (ValueError, TypeError):
-            return {"error": "The tool arguments are not valid JSON."}
-        if name == "web_search":
-            query = str(arguments.get("query") or "").strip()
-            if not query:
-                return {"error": "The web_search tool requires a non-empty query."}
-            language = arguments.get("language")
-            if language is not None and language not in SEARCH_LANGUAGES:
-                return {"error": "The web_search language must be pt-BR or en.", "query": query}
-            time_range = arguments.get("time_range")
-            if time_range is not None and time_range not in SEARCH_TIME_RANGES:
-                return {"error": "The web_search time_range must be day or week.", "query": query}
-            if not budget.allow_search():
-                return {"error": "The web search budget of this run is exhausted."}
-            budget.searches += 1
-            try:
-                results = await source.search(query, language=language, time_range=time_range)
-            except SearchError as exc:
-                budget.record_search(query, results=0, error=str(exc),
-                                     language=language or "", time_range=time_range or "")
-                return {"error": str(exc), "query": query}
-            budget.searched += 1
-            budget.record_search(query, results=len(results),
-                                 language=language or "pt-BR", time_range=time_range or "default")
-            return {"query": query, "results": [result.as_tool_payload() for result in results]}
-        if name == "web_fetch":
-            url = str(arguments.get("url") or "").strip()
-            if not url:
-                return {"error": "The web_fetch tool requires a URL."}
-            if not budget.allow_fetch():
-                return {"error": "The page download budget of this run is exhausted."}
-            budget.fetches += 1
-            page = await fetcher.fetch(url)
-            if page.status == "ok":
-                budget.readable_fetches += 1
-            budget.record_fetch(url, status=page.status, text_length=len(page.text), detail=page.detail)
-            return page.as_tool_payload()
-        return {"error": f"Unknown research tool: {name}"}
+            return await run(base_prompt), 1
+        except OpenAIApiError as exc:
+            if exc.code != "invalid_model_output":
+                raise
+            logger.warning(
+                "Macro analysis invalid output; retrying once instrument=%s diagnostic=%s",
+                instrument, exc.message,
+            )
+            retry_prompt = base_prompt + MACRO_FORMAT_FEEDBACK.format(diagnostic=exc.message)
+        result = await run(retry_prompt)
+        return result, 2
+
+    async def probe_macro_model(self) -> dict:
+        """Verify the macro model answers valid report JSON without tools."""
+        result = await self._complete(
+            {"instrument": {"logical_symbol": "WDO"}, "preflight": True},
+            agent="macro_analysis",
+            model=self.macro_model,
+            schema=MACRO_REPORT_SCHEMA,
+            prompt=MACRO_PROBE_INSTRUCTION,
+            schema_name="macroeconomic_report",
+            validator=lambda candidate: validate_macro_report(candidate, "WDO", allowed_source_urls=set()),
+        )
+        return {"supported": True, "model": result["model_id"], "detail": f"O modelo {result['model_id']} respondeu JSON válido no schema do relatório macro (sem ferramentas)."}
 
     async def interpret_technical(self, context: dict) -> dict:
         prompt = load_prompt("technical_interpretation")
@@ -847,8 +541,8 @@ class OpenAIApiClient:
                 raise
             corrected_prompt = (
                 prompt + "\n\nA resposta anterior foi rejeitada por formato: " + exc.message +
-                " Retorne novamente apenas o JSON exigido. O campo summary deve ser "
-                "uma frase em português com 1 a 180 caracteres."
+                " Retorne novamente apenas o JSON exigido, com summary de 1 a 240 caracteres "
+                "e rationale de 1 a 300 caracteres, ambos em português."
             )
             return await complete_with_prompt(corrected_prompt)
 
@@ -870,6 +564,23 @@ def validate_technical_interpretation(value: Any) -> dict:
         raise OpenAIApiError("invalid_model_output", "Technical interpretation contains an unsupported trend.", retryable=False)
     if value.get("momentum") not in ("positive", "negative", "mixed", "unclear"):
         raise OpenAIApiError("invalid_model_output", "Technical interpretation contains unsupported momentum.", retryable=False)
+    if value.get("saturation") not in ("none", "overbought", "oversold", "exhaustion_up", "exhaustion_down"):
+        raise OpenAIApiError("invalid_model_output", "Technical interpretation contains unsupported saturation.", retryable=False)
+    if value.get("structure") not in ("top_formation", "bottom_formation", "breakout", "breakdown", "pullback", "range", "unclear"):
+        raise OpenAIApiError("invalid_model_output", "Technical interpretation contains unsupported structure.", retryable=False)
+    if value.get("entry_timing") not in ("favorable", "wait_pullback", "extended", "avoid"):
+        raise OpenAIApiError("invalid_model_output", "Technical interpretation contains unsupported entry_timing.", retryable=False)
+    for field in ("support", "resistance"):
+        level = value.get(field)
+        if level is not None and (
+            isinstance(level, bool)
+            or not isinstance(level, (int, float))
+            or not math.isfinite(level)
+            or level <= 0
+        ):
+            raise OpenAIApiError("invalid_model_output", f"Technical interpretation {field} must be a positive finite number or null.", retryable=False)
+    if value["support"] is not None and value["resistance"] is not None and value["support"] > value["resistance"]:
+        raise OpenAIApiError("invalid_model_output", "Technical interpretation support must not exceed resistance.", retryable=False)
     summary = value.get("summary")
     if not isinstance(summary, str):
         raise OpenAIApiError("invalid_model_output", "Technical interpretation summary must be a string.", retryable=False)
@@ -877,6 +588,11 @@ def validate_technical_interpretation(value: Any) -> dict:
         raise OpenAIApiError("invalid_model_output", "Technical interpretation summary must be non-empty.", retryable=False)
     if len(summary) > 240:
         raise OpenAIApiError("invalid_model_output", "Technical interpretation summary exceeds 240 characters.", retryable=False)
+    rationale = value.get("rationale")
+    if not isinstance(rationale, str) or not rationale.strip():
+        raise OpenAIApiError("invalid_model_output", "Technical interpretation rationale must be a non-empty string.", retryable=False)
+    if len(rationale) > 300:
+        raise OpenAIApiError("invalid_model_output", "Technical interpretation rationale exceeds 300 characters.", retryable=False)
     return value
 
 
@@ -925,7 +641,12 @@ def _macro_timestamp(value: object) -> str | None:
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def validate_macro_report(value: Any, instrument: str | None = None) -> dict:
+def validate_macro_report(
+    value: Any,
+    instrument: str | None = None,
+    *,
+    allowed_source_urls: Collection[str] | None = None,
+) -> dict:
     """Validate the structured macroeconomic report (v9) fail-closed."""
     if instrument not in ("WIN", "WDO"):
         raise OpenAIApiError("invalid_model_output", "A WIN or WDO instrument is required for macro research.", retryable=False)
@@ -1007,6 +728,12 @@ def validate_macro_report(value: Any, instrument: str | None = None) -> dict:
         if isinstance(source["url"], str) and len(source["url"]) > 1000:
             raise OpenAIApiError("invalid_model_output", "A macroeconomic source URL exceeds 1000 characters.", retryable=False)
         host, is_primary = _macro_source_host(source["url"])
+        if allowed_source_urls is not None and source["url"] not in allowed_source_urls:
+            raise OpenAIApiError(
+                "invalid_model_output",
+                f"Macroeconomic report source {index} cites a URL that was not opened and read in this run.",
+                retryable=False,
+            )
         if source["confirmation"] not in MACRO_CONFIRMATION_VALUES:
             raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} has an unsupported confirmation level.", retryable=False)
         if source["relevance"] not in ("high", "medium"):
@@ -1063,78 +790,3 @@ def validate_macro_report(value: Any, instrument: str | None = None) -> dict:
         "events": normalized_events,
         "sources": normalized_sources,
     }
-
-
-def validate_news_analysis(value: Any, instrument: str | None = None) -> dict:
-    if instrument not in ("WIN", "WDO"):
-        raise OpenAIApiError("invalid_model_output", "A WIN or WDO instrument is required for macro research.", retryable=False)
-    expected = set(NEWS_ANALYSIS_SCHEMA["properties"])
-    if not isinstance(value, dict) or set(value) != expected:
-        if isinstance(value, dict):
-            missing = ", ".join(sorted(expected - set(value))) or "none"
-            extra_count = len(set(value) - expected)
-            detail = f"missing fields: {missing}; unexpected field count: {extra_count}"
-        else:
-            detail = f"output type: {type(value).__name__}"
-        raise OpenAIApiError("invalid_model_output", f"Macroeconomic news output does not match the required schema ({detail}).", retryable=False)
-    if value["status"] not in ("available", "no_relevant_news", "unavailable"):
-        raise OpenAIApiError("invalid_model_output", "Macroeconomic news output contains an unsupported status.", retryable=False)
-    items = value["items"]
-    if not isinstance(items, list) or len(items) > 4:
-        raise OpenAIApiError("invalid_model_output", "Macroeconomic news items are invalid.", retryable=False)
-    item_keys = set(NEWS_ANALYSIS_SCHEMA["properties"]["items"]["items"]["properties"])
-    allowed_hosts = tuple(MACRO_NEWS_DOMAINS)
-    normalized_items = []
-    for index, item in enumerate(items):
-        if not isinstance(item, dict):
-            raise OpenAIApiError("invalid_model_output", f"Macroeconomic news item {index} has an invalid type.", retryable=False)
-        if set(item) != item_keys:
-            detail = f"missing fields: {', '.join(sorted(item_keys - set(item))) or 'none'}; unexpected field count: {len(set(item) - item_keys)}"
-            raise OpenAIApiError("invalid_model_output", f"Macroeconomic news item {index} does not match the required schema ({detail}).", retryable=False)
-        try:
-            parsed_url = urlsplit(item["url"] if isinstance(item["url"], str) else "")
-        except ValueError:
-            parsed_url = urlsplit("")
-        host = (parsed_url.hostname or "").lower()
-        if parsed_url.scheme != "https" or parsed_url.username or parsed_url.password or not any(host == domain or host.endswith("." + domain) for domain in allowed_hosts) or len(item["url"]) > 1000:
-            raise OpenAIApiError("invalid_model_output", "A macroeconomic news URL is outside the allowed source list.", retryable=False)
-        is_primary = any(host == domain or host.endswith("." + domain) for domain in MACRO_PRIMARY_DOMAINS)
-        if item["confirmation"] not in ("official_confirmation", "independently_reported", "single_report", "unverified_rumor"):
-            raise OpenAIApiError("invalid_model_output", "A macroeconomic news item has an unsupported confirmation level.", retryable=False)
-        if item["relevance"] not in ("high", "medium"):
-            raise OpenAIApiError("invalid_model_output", "A macroeconomic news item has an unsupported assessment.", retryable=False)
-        if item["instrument_effect"] not in ("supports_upside", "supports_downside", "mixed", "unclear"):
-            raise OpenAIApiError("invalid_model_output", "A macroeconomic news item has an unsupported instrument effect.", retryable=False)
-        if item["confirmation"] == "unverified_rumor" and item["instrument_effect"] != "unclear":
-            raise OpenAIApiError("invalid_model_output", "An unverified rumor cannot carry a directional instrument assessment.", retryable=False)
-        published_at_value = item["published_at"]
-        if published_at_value is not None:
-            if not isinstance(published_at_value, str):
-                raise OpenAIApiError("invalid_model_output", "A macroeconomic news item has an invalid publication time type.", retryable=False)
-            try:
-                published_at = datetime.fromisoformat(published_at_value.replace("Z", "+00:00"))
-            except ValueError:
-                published_at = None
-            if published_at is None or published_at.tzinfo is None:
-                published_at_value = None
-        for field, limit in (("title", 240), ("fact_summary", 500), ("transmission_channel", 300)):
-            field_value = item[field]
-            if not isinstance(field_value, str):
-                problem = "must be a string"
-            elif not field_value.strip():
-                problem = "must be non-empty"
-            elif len(field_value) > limit:
-                problem = f"exceeds {limit} characters"
-            else:
-                continue
-            raise OpenAIApiError("invalid_model_output", f"A macroeconomic news item has invalid {field} text ({problem}).", retryable=False)
-        normalized_items.append({**item, "published_at": published_at_value, "source_name": host, "source_type": "primary_official" if is_primary else "financial_news", "instrument": instrument})
-    if value["status"] == "available" and not items:
-        raise OpenAIApiError("invalid_model_output", "Available macroeconomic news must include at least one item.", retryable=False)
-    if value["status"] != "available" and items:
-        raise OpenAIApiError("invalid_model_output", "Non-available macroeconomic news must not include items.", retryable=False)
-    value = {**value, "items": normalized_items}
-    summary = value["summary"]
-    if not isinstance(summary, str) or not summary.strip() or len(summary) > 600:
-        raise OpenAIApiError("invalid_model_output", "Macroeconomic news summary is missing or invalid.", retryable=False)
-    return value

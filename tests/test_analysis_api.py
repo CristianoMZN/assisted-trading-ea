@@ -102,12 +102,19 @@ class FakeProvider:
         }
         self.calls = []
 
-    async def analyze_news(self, _context):
-        raise AssertionError("HTTP endpoint must not perform macro research")
+    async def analyze_macro(self, _context, **_kwargs):
+        raise AssertionError("HTTP endpoint must not run macro synthesis")
 
     async def interpret_technical(self, context):
         self.calls.append(("technical", context))
-        return {"trend": "bullish", "momentum": "positive", "summary": "Current indicators.", "model_id": "test/technical"}
+        return {
+            "trend": "bullish", "momentum": "positive",
+            "saturation": "none", "structure": "pullback",
+            "support": 99.0, "resistance": 125.0,
+            "entry_timing": "favorable", "summary": "Current indicators.",
+            "rationale": "Tendência de alta em pullback sem saturação.",
+            "model_id": "test/technical",
+        }
 
     async def decide(self, context):
         self.calls.append(("decision", context))
@@ -131,7 +138,7 @@ class HealthNewsConfigurationTests(unittest.TestCase):
                 self.assertEqual(response.json()["error"]["code"], "unsupported_schema_version")
                 self.assertEqual(response.json()["schema_version"], "1.5")
 
-    def test_news_is_disabled_for_legacy_settings(self):
+    def test_health_exposes_only_current_agent_flags_and_ignores_legacy_news_switch(self):
         async def get_health():
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.get("/health")
@@ -144,7 +151,9 @@ class HealthNewsConfigurationTests(unittest.TestCase):
                 else:
                     response = asyncio.run(get_health())
                 self.assertEqual(response.status_code, 200)
-                self.assertIs(response.json()["agents"]["news_analysis"], False)
+                agents = response.json()["agents"]
+                self.assertEqual(set(agents), {"decision", "technical_interpretation", "macro_context"})
+                self.assertIs(agents["macro_context"], False)
 
     def test_health_reports_the_macro_context_switch(self):
         async def get_health():
@@ -156,7 +165,7 @@ class HealthNewsConfigurationTests(unittest.TestCase):
                 if value is None:
                     response = asyncio.run(get_health())
                 else:
-                    with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": value}):
+                    with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": value}):
                         response = asyncio.run(get_health())
                 self.assertEqual(response.status_code, 200)
                 self.assertIs(response.json()["agents"]["macro_context"], expected)
@@ -167,7 +176,7 @@ class AnalysisApiTests(unittest.TestCase):
         # The macro switch is pinned so the operator's local .env cannot leak
         # into the route behaviour under test.
         self.snapshot_age_patch = patch.dict("os.environ", {"MARKET_SNAPSHOT_MAX_AGE_SECONDS": "30",
-                                                            "AGENT_NEWS_ANALYSIS_ENABLED": "false"})
+                                                            "AGENT_MACRO_CONTEXT_ENABLED": "false"})
         self.snapshot_age_patch.start()
         self.engine = create_engine("sqlite://")
         Base.metadata.create_all(self.engine)
@@ -182,34 +191,32 @@ class AnalysisApiTests(unittest.TestCase):
         self.engine.dispose()
 
     def seed(self, instrument="WDO", status="available", completed=None):
-        completed = completed or datetime.now(timezone.utc)
-        return self.repository.save_success(
-            instrument, {"status": status, "summary": "Contexto verificado.",
-                         "items": [{"title": "Fato", "url": "https://www.bcb.gov.br/fato", "published_at": None,
-                                    "confirmation": "official_confirmation", "relevance": "high", "instrument_effect": "unclear",
-                                    "fact_summary": "Fato.", "transmission_channel": "Expectativas de juros."}] if status == "available" else [],
-                         "model_id": "test/macro"},
-            rss_evidence=[{"type": "news", "status": "unavailable", "source": "feed.example",
-                           "observed_at": stamp(completed), "valid_until": stamp(completed + timedelta(minutes=15)),
-                           "summary": "Fonte de notícias indisponível.", "data": []}],
-            as_of=completed, completed_at=completed, prompt_version="macroeconomic-news-v6",
-        )
+        return self.seed_report(instrument, status=status, completed=completed)
 
-    def seed_report(self, instrument="WDO", status="available", completed=None, prompt_version="macroeconomic-news-v8"):
+    def seed_legacy_row(self, instrument="WDO"):
+        completed = datetime.now(timezone.utc)
+        with self.factory() as session:
+            record = MacroExecution(
+                logical_symbol=instrument, state="no_relevant_news", summary="Legado.",
+                items=[], report=None, research={"executed": True}, rss_evidence=None,
+                as_of=completed, completed_at=completed,
+                model_id="test/legacy", prompt_version="macroeconomic-news-v6",
+            )
+            session.add(record)
+            session.commit()
+
+    def seed_report(self, instrument="WDO", status="available", completed=None, prompt_version=None):
         completed = completed or datetime.now(timezone.utc)
+        prompt_version = prompt_version or f"macroeconomic-analysis-{instrument.lower()}-v1"
         return self.repository.save_success(
             instrument, macro_report(status),
-            rss_evidence=[{"type": "news", "status": "unavailable", "source": "feed.example",
-                           "observed_at": stamp(completed),
-                           "valid_until": stamp(completed + timedelta(minutes=90)),
-                           "summary": "Fonte de notícias indisponível.", "data": []}],
             as_of=completed, completed_at=completed, prompt_version=prompt_version,
-            research={"searches": 2, "fetches": 1, "turns": 3, "executed": True},
+            research={"searches": 2, "fetches": 1, "turns": 1, "executed": True},
         )
 
     def run_async(self, request, provider=None):
         provider = provider or FakeProvider()
-        with patch("backend.main.OpenAIApiClient", return_value=provider), patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS must not run during POST")):
+        with patch("backend.main.OpenAIApiClient", return_value=provider), patch("backend.macro_research.collect_macro_research", side_effect=AssertionError("Macro collection must not run during POST")):
             response = asyncio.run(analyze(request))
         return response, json.loads(response.body), provider
 
@@ -221,11 +228,11 @@ class AnalysisApiTests(unittest.TestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                 return await client.post("/v1/analyze", json=request)
 
-        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true",
+        with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true",
                                        "AGENT_DECISION_ENABLED": "true",
                                        "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true"}), \
              patch("backend.main.OpenAIApiClient", return_value=provider), \
-             patch("backend.news.RSSNewsAdapter.collect", side_effect=AssertionError("RSS called")):
+             patch("backend.macro_research.collect_macro_research", side_effect=AssertionError("Macro collection called")):
             response = asyncio.run(send())
 
         self.assertEqual(response.status_code, 200)
@@ -256,7 +263,7 @@ class AnalysisApiTests(unittest.TestCase):
     def test_stored_report_is_reused_by_the_decision_agent(self):
         report_id = self.seed_report()
         request = market_request()
-        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+        with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true"}):
             response, body, provider = self.run_async(request)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([source["type"] for source in body["sources"]], ["technical", "macroeconomic_news"])
@@ -279,10 +286,27 @@ class AnalysisApiTests(unittest.TestCase):
         self.assertIn("macro_context", components)
         self.assertEqual(len(audited["evidence"]), 2)
 
+    def test_macro_report_is_reused_for_win_and_decision_receives_stop_and_rr(self):
+        self.seed_report("WIN")
+        request = market_request(instrument="WIN")
+        with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true"}):
+            response, body, provider = self.run_async(request)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([source["type"] for source in body["sources"]], ["technical", "macroeconomic_news"])
+        decision_context = provider.calls[1][1]
+        self.assertTrue(decision_context["macro_context"]["available"])
+        self.assertEqual(decision_context["macro_context"]["instrument"], "WIN")
+        self.assertEqual(decision_context["stop_distance_points"], request["preferences"]["stop_distance_points"])
+        self.assertEqual(decision_context["risk_reward"], request["preferences"]["risk_reward"])
+        self.assertEqual(
+            decision_context["subagent_outputs"]["technical_interpretation"]["entry_timing"],
+            "favorable",
+        )
+
     def test_macro_source_block_matches_the_terminal_source_rules(self):
         self.seed_report()
         request = market_request()
-        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+        with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true"}):
             response, body, provider = self.run_async(request)
         macro = body["sources"][1]
         # The MetaTrader client only accepts UTC timestamps with the Z suffix.
@@ -300,7 +324,7 @@ class AnalysisApiTests(unittest.TestCase):
     def test_expired_report_is_reused_and_marked_as_stale(self):
         report_id = self.seed_report(completed=datetime.now(timezone.utc) - timedelta(minutes=120))
         request = market_request()
-        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+        with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true"}):
             response, body, provider = self.run_async(request)
         self.assertEqual(response.status_code, 200)
         macro = body["sources"][1]
@@ -311,9 +335,9 @@ class AnalysisApiTests(unittest.TestCase):
 
     def test_report_of_another_instrument_and_legacy_record_are_not_reused(self):
         self.seed_report("WIN")
-        self.seed("WDO")
+        self.seed_legacy_row("WDO")
         request = market_request(instrument="WDO")
-        with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+        with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true"}):
             response, body, provider = self.run_async(request)
         self.assertEqual(response.status_code, 200)
         self.assertEqual([source["type"] for source in body["sources"]], ["technical"])
@@ -336,7 +360,7 @@ class AnalysisApiTests(unittest.TestCase):
             self.assertEqual(len(audited["evidence"]), len(body["sources"]))
             components = {item["component"] for item in audited["versions"]}
             self.assertTrue({"technical_interpretation_model", "decision_model"} <= components)
-            self.assertNotIn("news_analysis_model", components)
+            self.assertNotIn("macro_analysis_model", components)
             self.assertNotIn("cached_news_prompt", components)
             self.assertNotIn("secret-test-key", json.dumps(body) + json.dumps(audited))
             validate_response(body, now=datetime.now(timezone.utc), expected_request_id=request["request_id"], expected_instrument=request["instrument"], tick_size=request["symbol_properties"]["tick_size"])
@@ -353,7 +377,7 @@ class AnalysisApiTests(unittest.TestCase):
                     with self.factory() as session:
                         session.get(MacroExecution, record_id).report = {"status": "available"}
                         session.commit()
-                with patch.dict("os.environ", {"AGENT_NEWS_ANALYSIS_ENABLED": "true"}):
+                with patch.dict("os.environ", {"AGENT_MACRO_CONTEXT_ENABLED": "true"}):
                     response, body, provider = self.run_async(request)
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(body["status"], "actionable")
@@ -408,7 +432,7 @@ class AnalysisApiTests(unittest.TestCase):
 
     def test_entry_strictness_prefers_request_value_including_zero(self):
         with patch.dict("os.environ", {"AGENT_DECISION_ENTRY_STRICTNESS": "65",
-                                      "AGENT_DECISION_ENABLED": "true", "AGENT_NEWS_ANALYSIS_ENABLED": "false",
+                                      "AGENT_DECISION_ENABLED": "true", "AGENT_MACRO_CONTEXT_ENABLED": "false",
                                       "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true"}):
             for override, expected in ((None, 65), (0, 0), (100, 100)):
                 with self.subTest(override=override):

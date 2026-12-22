@@ -46,7 +46,13 @@
         "model_interpretation": {
           "trend": "bullish",
           "momentum": "positive",
-          "summary": "Indicadores mostram tendência de alta.",
+          "saturation": "none",
+          "structure": "pullback",
+          "support": 5420.0,
+          "resistance": 5428.0,
+          "entry_timing": "favorable",
+          "summary": "Tendência compradora em recuo sem saturação.",
+          "rationale": "Preço recuou acima do suporte recente com RSI em 60 e sem exaustão compradora.",
           "model_id": "example/technical-model"
         }
       }

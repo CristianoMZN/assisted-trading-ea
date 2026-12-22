@@ -1,9 +1,8 @@
 """Backend-executed web research for the macroeconomic report.
 
-The configured LLM provider has no hosted search tool, so the backend
-declares ordinary function tools (``web_search`` and ``web_fetch``), executes
-them locally and feeds the results back to the model. The search source is a
-local SearXNG instance; it is free and needs no provider key.
+The backend itself searches a local SearXNG instance and opens pages from the
+allowed source list, then hands the collected data to the macro agent in one
+prompt without any LLM tool calls. SearXNG is free and needs no provider key.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from backend.config import (
     macro_research_fetch_timeout_seconds,
     macro_research_max_fetches,
     macro_research_max_searches,
-    macro_research_max_turns,
     macro_research_min_page_chars,
     macro_research_search_limit,
     macro_research_search_timeout_seconds,
@@ -31,66 +29,6 @@ from backend.config import (
     searxng_url,
 )
 from backend.sources import MACRO_CITABLE_DOMAINS
-
-
-# Function tools handed to the model. The names and parameters match the
-# hosted-search contract of the provider, so the prompt describes them once.
-RESEARCH_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "web_search",
-            "description": (
-                "Search the public web and return up to eight results, each with a "
-                "URL, a title and matching passages. Use focused queries about "
-                "macroeconomic facts: rates, policy decisions, official data, "
-                "balance of payments, prices and the economic calendar."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "minLength": 1, "maxLength": 500},
-                    "language": {
-                        "type": "string",
-                        "enum": ["pt-BR", "en"],
-                        "description": (
-                            "Optional query language: pt-BR for the Brazilian "
-                            "press and official sources, en for the American "
-                            "and global press. Default pt-BR."
-                        ),
-                    },
-                    "time_range": {
-                        "type": "string",
-                        "enum": ["day", "week"],
-                        "description": (
-                            "Optional recency window: day for intraday themes "
-                            "and week for weekly data and positioning. When "
-                            "omitted the run default (week) applies."
-                        ),
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "web_fetch",
-            "description": (
-                "Open one web page and return its readable text. Only pages from "
-                "the allowed source list can be opened; every other URL is refused."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "minLength": 8, "maxLength": 1000},
-                },
-                "required": ["url"],
-            },
-        },
-    },
-]
 
 
 @dataclass(frozen=True)
@@ -104,7 +42,7 @@ class SearchResult:
     engines: tuple[str, ...]
     citable: bool = False
 
-    def as_tool_payload(self) -> dict:
+    def as_dict(self) -> dict:
         return {
             "title": self.title,
             "url": self.url,
@@ -124,7 +62,7 @@ class FetchedPage:
     text: str
     detail: str
 
-    def as_tool_payload(self) -> dict:
+    def as_dict(self) -> dict:
         return {"url": self.url, "status": self.status, "text": self.text, "detail": self.detail}
 
 
@@ -235,7 +173,7 @@ class SearXNGSearchSource:
         ``language`` and ``time_range`` narrow one query: an English query
         reaches the American press and an intraday theme uses a one-day
         window. Invalid values are rejected instead of silently falling
-        back, so a malformed tool call never turns into a wrong search.
+        back, so an invalid parameter never turns into a different search.
         """
         cleaned = (query or "").strip()
         if not cleaned:
@@ -379,9 +317,10 @@ def extract_text(markup: str) -> str:
 class ResearchBudget:
     """Track how much research one macro run may consume.
 
-    The budget counts what the run really achieved, not what it attempted: a
-    blocked or unreadable page does not consume the download budget, and only
-    a search that returned results marks the research as executed.
+    Search and page download budgets cap what the backend attempts. ``turns``
+    counts the LLM synthesis calls made on top of the collected material (one
+    call plus at most one format retry). ``searched`` counts searches that
+    returned at least one result and marks the research as executed.
     """
 
     def __init__(
@@ -389,11 +328,9 @@ class ResearchBudget:
         *,
         max_searches: int | None = None,
         max_fetches: int | None = None,
-        max_turns: int | None = None,
     ):
         self.max_searches = max_searches if max_searches is not None else macro_research_max_searches()
         self.max_fetches = max_fetches if max_fetches is not None else macro_research_max_fetches()
-        self.max_turns = max_turns if max_turns is not None else macro_research_max_turns()
         self.searches = 0
         self.searched = 0
         self.fetches = 0
@@ -405,16 +342,13 @@ class ResearchBudget:
         return self.searches < self.max_searches
 
     def allow_fetch(self) -> bool:
-        return self.readable_fetches < self.max_fetches
-
-    def allow_turn(self) -> bool:
-        return self.turns < self.max_turns
+        return self.fetches < self.max_fetches
 
     def record_search(self, query: str, *, results: int, error: str | None = None,
                       language: str = "", time_range: str = "") -> None:
-        """Record one web search attempt and its outcome."""
+        """Record one backend web search and its outcome."""
         self.calls.append({
-            "tool": "web_search",
+            "operation": "search",
             "query": query[:200],
             "status": "error" if error else "ok",
             "results": results,
@@ -424,9 +358,9 @@ class ResearchBudget:
         })
 
     def record_fetch(self, url: str, *, status: str, text_length: int, detail: str = "") -> None:
-        """Record one page download and its outcome."""
+        """Record one backend page download attempt and its outcome."""
         self.calls.append({
-            "tool": "web_fetch",
+            "operation": "fetch",
             "url": url[:300],
             "status": status,
             "text_length": text_length,
@@ -443,7 +377,6 @@ class ResearchBudget:
             "turns": self.turns,
             "max_searches": self.max_searches,
             "max_fetches": self.max_fetches,
-            "max_turns": self.max_turns,
             "executed": self.searched > 0,
             "calls": self.calls,
         }

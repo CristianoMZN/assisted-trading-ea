@@ -45,12 +45,10 @@ DEFAULT_OPENAI_API_REASONING_EFFORT_GO = "low"
 
 _AGENT_SETTINGS = {
     "decision": "AGENT_DECISION_ENABLED",
-    "news_analysis": "AGENT_NEWS_ANALYSIS_ENABLED",
     "technical_interpretation": "AGENT_TECHNICAL_INTERPRETATION_ENABLED",
 }
 _LEGACY_AGENT_SWITCHES = {
     "decision": (),
-    "news_analysis": (),
     "technical_interpretation": (
         "TECHNICAL_INTERPRETATION",
     ),
@@ -86,8 +84,6 @@ def agent_enabled(agent: str) -> bool:
 
 def online_agent_enabled(agent: str) -> bool:
     """Return the effective agent setting for the HTTP analysis flow."""
-    if agent == "news_analysis":
-        return False
     return agent_enabled(agent)
 
 
@@ -132,13 +128,13 @@ def macro_validity_minutes() -> int:
 def macro_context_enabled() -> bool:
     """Return whether the persisted macroeconomic context is enabled.
 
-    The legacy ``AGENT_NEWS_ANALYSIS_ENABLED`` switch now controls the
-    persisted macroeconomic context: the manual refresh command and the
-    online route that reuses the stored report in the decision context.
-    The switch is opt-in: when the variable is absent the feature stays
-    off, and the live news agent never runs inside the HTTP request.
+    ``AGENT_MACRO_CONTEXT_ENABLED`` controls the persisted macroeconomic
+    context: the manual refresh command and the online route that reuses the
+    stored report in the decision context. The switch is opt-in: when the
+    variable is absent the feature stays off, and macro collection never runs
+    inside the HTTP request.
     """
-    setting_name = "AGENT_NEWS_ANALYSIS_ENABLED"
+    setting_name = "AGENT_MACRO_CONTEXT_ENABLED"
     configured = os.getenv(setting_name)
     if configured is None:
         return False
@@ -174,21 +170,13 @@ def macro_research_max_searches() -> int:
 
 
 def macro_research_max_fetches() -> int:
-    """Return how many pages one macro research run may open.
+    """Return how many page downloads one macro research run may attempt.
 
-    The default leaves room for the six citable sources a report may carry
-    plus the pages that answer blocked or unreadable and confirm nothing.
+    Attempts are capped so blocked or unreadable pages cannot stretch the run
+    indefinitely; the default leaves room for the six citable sources a report
+    may carry plus pages that fail to confirm anything.
     """
     return _bounded_int("MACRO_RESEARCH_MAX_FETCHES", 10, 1, 100)
-
-
-def macro_research_max_turns() -> int:
-    """Return how many model turns one macro research run may consume.
-
-    The budget covers the collection loop with the web tools plus the
-    consolidation turn that produces the final report.
-    """
-    return _bounded_int("MACRO_RESEARCH_MAX_TURNS", 16, 1, 60)
 
 
 def macro_research_search_timeout_seconds() -> float:
@@ -358,7 +346,7 @@ def openai_api_model(agent: str = "decision") -> str:
     single model for every agent.
     """
     setting_by_agent = {
-        "news_analysis": "OPENAI_MODEL_NEWS_ANALYSIS",
+        "macro_analysis": "OPENAI_MODEL_MACRO_ANALYSIS",
         "technical_interpretation": "OPENAI_MODEL_TECHNICAL_INTERPRETATION",
         "decision": "OPENAI_MODEL_DECISION",
     }
@@ -369,27 +357,9 @@ def openai_api_model(agent: str = "decision") -> str:
     configured = os.getenv(setting_name, "").strip()
     if configured.lower() in _BOOLEAN_VALUES:
         configured = ""
-    if agent == "news_analysis" and not configured:
-        configured = os.getenv("OPENAI_MODEL_TECHNICAL_INTERPRETATION", "").strip()
-        if configured.lower() in _BOOLEAN_VALUES:
-            configured = ""
     if configured:
         return configured
-    return configured or os.getenv("OPENAI_MODEL", "").strip()
-
-
-def openai_api_macro_analyst_model() -> str:
-    """Return the model that consolidates the collected macro pages.
-
-    The consolidation phase of the macro research can run on a dedicated
-    model; when ``OPENAI_MODEL_MACRO_ANALYST`` is unset it falls back to the
-    research model, which keeps a single-model installation unchanged.
-    """
-    setting = "OPENAI_MODEL_MACRO_ANALYST"
-    configured = os.getenv(setting, "").strip()
-    if configured.lower() in _BOOLEAN_VALUES:
-        return ""
-    return configured
+    return os.getenv("OPENAI_MODEL", "").strip()
 
 
 def openai_api_timeout_seconds() -> float:

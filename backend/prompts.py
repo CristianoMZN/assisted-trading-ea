@@ -14,16 +14,21 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 
-PROMPT_VERSIONS = {
-    "news_analysis": "macroeconomic-news-v12",
-    "technical_interpretation": "technical-interpretation-v4",
-    "decision": "market-decision-v10",
+# Both instruments run the structured macroeconomic report (schema v9); each
+# has its own prompt focused on the instrument it analyzes.
+MACRO_ANALYSIS_PROMPT_VERSIONS = {
+    "WIN": "macroeconomic-analysis-win-v1",
+    "WDO": "macroeconomic-analysis-wdo-v1",
 }
-# The macro report prompt is versioned per instrument: WDO runs the structured
-# report v9, while WIN keeps the legacy news prompt v7 until its own prompt is
-# rewritten. Each instrument records the version it used.
-NEWS_ANALYSIS_PROMPT_VERSIONS = {"WIN": "macroeconomic-news-v7", "WDO": "macroeconomic-news-v12"}
-NEWS_ANALYSIS_PROMPT_FILES = {"WIN": "news_analysis_win_v7.txt", "WDO": "news_analysis_wdo_v12.txt"}
+MACRO_ANALYSIS_PROMPT_FILES = {
+    "WIN": "macro_analysis_win_v1.txt",
+    "WDO": "macro_analysis_wdo_v1.txt",
+}
+PROMPT_VERSIONS = {
+    "macro_analysis": MACRO_ANALYSIS_PROMPT_VERSIONS["WDO"],
+    "technical_interpretation": "technical-interpretation-v5",
+    "decision": "market-decision-v11",
+}
 ANALYSIS_VERSIONS = {"technical_indicators": "technical-indicators-v2", **PROMPT_VERSIONS}
 PROMPT_DIR = Path(__file__).with_name("prompts")
 
@@ -36,24 +41,24 @@ def prompt_version(component: str, *, instrument: str | None = None) -> str:
     """Return the version of a prompt, resolving the instrument when needed."""
     if component not in PROMPT_VERSIONS:
         raise ValueError(f"Unknown prompt component: {component}")
-    if component == "news_analysis":
-        if instrument not in NEWS_ANALYSIS_PROMPT_VERSIONS:
-            raise ValueError("news_analysis requires instrument WIN or WDO")
-        return NEWS_ANALYSIS_PROMPT_VERSIONS[instrument]
+    if component == "macro_analysis":
+        if instrument not in MACRO_ANALYSIS_PROMPT_VERSIONS:
+            raise ValueError("macro_analysis requires instrument WIN or WDO")
+        return MACRO_ANALYSIS_PROMPT_VERSIONS[instrument]
     return PROMPT_VERSIONS[component]
 
 
 def load_prompt(component: str, *, instrument: str | None = None) -> str:
     if component not in PROMPT_VERSIONS:
         raise ValueError(f"Unknown prompt component: {component}")
-    if component == "news_analysis":
-        if instrument not in NEWS_ANALYSIS_PROMPT_FILES:
-            raise ValueError("news_analysis requires instrument WIN or WDO")
-        filename = NEWS_ANALYSIS_PROMPT_FILES[instrument]
+    if component == "macro_analysis":
+        if instrument not in MACRO_ANALYSIS_PROMPT_FILES:
+            raise ValueError("macro_analysis requires instrument WIN or WDO")
+        filename = MACRO_ANALYSIS_PROMPT_FILES[instrument]
     elif component == "decision":
-        filename = "decision_v10.txt"
+        filename = "decision_v11.txt"
     elif component == "technical_interpretation":
-        filename = "technical_interpretation_v4.txt"
+        filename = "technical_interpretation_v5.txt"
     else:
         filename = f"{component}_v1.txt"
     path = PROMPT_DIR / filename

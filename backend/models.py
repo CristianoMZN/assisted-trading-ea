@@ -81,9 +81,10 @@ class MacroExecution(Base):
     logical_symbol: Mapped[str] = mapped_column(String(16), nullable=False)
     state: Mapped[str] = mapped_column(String(32), nullable=False)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Legacy columns kept nullable for existing databases without migration;
+    # new records store only `report` and never populate items/rss_evidence.
     items: Mapped[list | None] = mapped_column(JSON, nullable=True)
-    # Structured macroeconomic report (current schema, v9); null for legacy
-    # records.
+    # Structured macroeconomic report (schema v9).
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Evidence of the web research that produced the report.
     research: Mapped[dict | None] = mapped_column(JSON, nullable=True)
