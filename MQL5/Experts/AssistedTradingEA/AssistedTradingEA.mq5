@@ -27,7 +27,7 @@ ulong g_pending_deal_ticket = 0;
 string g_execution_lock_name = "";
 double g_execution_lock_token = 0.0;
 double g_contracts = 0.0;
-int g_poll_interval_minutes = 1;
+int g_poll_interval_seconds = 60;
 string g_risk_reward_preference = "1:2";
 double g_stop_distance_points = 0.0;
 double g_round_trip_cost_per_contract = 0.0;
@@ -52,7 +52,7 @@ void ExportTesterSnapshot()
       return;
    g_tester_last_attempt = now;
    string request_id, body, error;
-   if(!BuildMarketSnapshot(g_symbol, InpPollingIntervalMinutes, InpSnapshotWindowHours,
+   if(!BuildMarketSnapshot(g_symbol, InpPollingIntervalSeconds, InpSnapshotWindowHours,
                             InpInitialContracts, InpRiskRewardPreference, InpStopDistancePoints,
                            InpRoundTripCostPerContract, request_id, body, error))
      {
@@ -377,11 +377,8 @@ bool CanEnableAutomation(string &error)
       error = "Configure a URL da REST API FastAPI";
       return false;
      }
-   if(g_poll_interval_minutes < 1 || g_poll_interval_minutes > 5)
-     {
-      error = "Intervalo de polling deve ser de 1 a 5 minutos";
+   if(!ValidatePollIntervalSeconds(g_poll_interval_seconds, error))
       return false;
-     }
    if(!ValidateSnapshotWindowHours(InpSnapshotWindowHours, error))
       return false;
    if(InpHttpTimeoutMs < 250 || InpHttpTimeoutMs > 30000)
@@ -426,13 +423,13 @@ void UpdatePanel()
       g_status = "Análise expirada · solicite uma nova análise";
      }
    bool position_open = (StringLen(g_symbol) > 0 && (HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol)));
-   PanelUpdate(g_symbol, g_status, g_analysis, g_automation_enabled, g_poll_interval_minutes,
+   PanelUpdate(g_symbol, g_status, g_analysis, g_automation_enabled, g_poll_interval_seconds,
                g_contracts, position_open, (g_execution_blocked || !g_history_confirmed),
                g_daily_realized_pnl, g_daily_floating_pnl, g_daily_total_pnl,
                g_daily_loss_limit, g_daily_limit_reached, g_daily_close_failure,
                g_analysis_in_progress, g_execution_pending,
                (!InpUseFixture && StringLen(InpBackendUrl) > 0 && !g_daily_limit_reached),
-               g_stop_distance_points, g_risk_reward_preference);
+               g_stop_distance_points, g_risk_reward_preference, g_history_confirmed);
   }
 
 void InvalidateAnalysisForChangedSettings()
@@ -578,7 +575,7 @@ bool ApplyCurrentAnalysis(const bool manual)
    int rr_multiple = (g_risk_reward_preference == "1:3" ? 3 : 2);
    bool sent = ValidateAndSendMarketOrder(g_analysis, g_symbol, g_contracts, g_stop_distance_points,
                                           rr_multiple, g_round_trip_cost_per_contract,
-                                          InpMagicNumber, InpDeviationPoints, g_poll_interval_minutes * 60,
+                                          InpMagicNumber, InpDeviationPoints, (g_poll_interval_seconds > 60 ? g_poll_interval_seconds : 60),
                                           result, ambiguous, execution_error,
                                           g_analysis.execution_entry, g_analysis.execution_sl, g_analysis.execution_tp);
    if(!sent)
@@ -703,7 +700,7 @@ void RunAnalysis(const bool manual)
    UpdatePanel();
    string body;
    string build_error;
-   if(!BuildMarketSnapshot(g_symbol, g_poll_interval_minutes, InpSnapshotWindowHours, g_contracts,
+   if(!BuildMarketSnapshot(g_symbol, g_poll_interval_seconds, InpSnapshotWindowHours, g_contracts,
                            g_risk_reward_preference, g_stop_distance_points, g_round_trip_cost_per_contract,
                            g_last_request_id, body, build_error))
      {
@@ -804,9 +801,10 @@ int OnInit()
          Print("Exportação de snapshot requer teste individual, sem otimização");
          return INIT_FAILED;
         }
-      if(InpPollingIntervalMinutes < 1 || InpPollingIntervalMinutes > 5)
+      string tester_interval_error;
+      if(!ValidatePollIntervalSeconds(InpPollingIntervalSeconds, tester_interval_error))
         {
-         Print("Snapshot de teste: intervalo deve ser de 1 a 5 minutos");
+         Print("Snapshot de teste: intervalo deve ser de 30 a 300 segundos");
          return INIT_FAILED;
         }
       string tester_symbol_error;
@@ -826,7 +824,7 @@ int OnInit()
    g_pending_order_ticket = 0;
    g_pending_deal_ticket = 0;
    g_contracts = InpInitialContracts;
-   g_poll_interval_minutes = InpPollingIntervalMinutes;
+   g_poll_interval_seconds = InpPollingIntervalSeconds;
    g_risk_reward_preference = InpRiskRewardPreference;
    g_stop_distance_points = InpStopDistancePoints;
    g_round_trip_cost_per_contract = InpRoundTripCostPerContract;
@@ -841,9 +839,10 @@ int OnInit()
       g_execution_blocked = true;
       g_status = "Ordem ativa detectada na inicialização; confira o estado antes de reiniciar automação";
      }
-   if(InpPollingIntervalMinutes < 1 || InpPollingIntervalMinutes > 5)
-      g_status = "Intervalo inválido: configure entre 1 e 5 minutos";
-   PanelCreate(g_contracts, g_poll_interval_minutes, g_automation_enabled,
+   string interval_init_error;
+   if(!ValidatePollIntervalSeconds(g_poll_interval_seconds, interval_init_error))
+      g_status = interval_init_error;
+   PanelCreate(g_contracts, g_poll_interval_seconds, g_automation_enabled,
                 g_risk_reward_preference, g_stop_distance_points,
                 g_round_trip_cost_per_contract, g_daily_loss_limit);
     string daily_name = DailyBlockGlobalName();
@@ -870,7 +869,7 @@ int OnInit()
       }
    UpdateDailyRisk();
    UpdatePanel();
-   if(!EventSetTimer(MathMax(60, MathMin(300, g_poll_interval_minutes * 60))))
+   if(!EventSetTimer(g_poll_interval_seconds < 30 ? 30 : (g_poll_interval_seconds > 300 ? 300 : g_poll_interval_seconds)))
      {
       g_status = "Não foi possível iniciar o timer";
       UpdatePanel();
@@ -931,7 +930,12 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
   {
    if(MQLInfoInteger(MQL_TESTER))
       return;
-    if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")
+   if(PanelHandleNavigationEvent(id, lparam, dparam, sparam))
+     {
+      UpdatePanel();
+      return;
+     }
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")
       {
        ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
        string name = DailyBlockGlobalName();
@@ -993,7 +997,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       return;
      }
    double requested_volume = g_contracts;
-   int requested_interval = g_poll_interval_minutes;
+   int requested_interval = g_poll_interval_seconds;
    string requested_risk_reward = g_risk_reward_preference;
    double requested_stop_distance = g_stop_distance_points;
    double requested_cost = g_round_trip_cost_per_contract;
@@ -1001,16 +1005,11 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    bool was_enabled = g_automation_enabled;
    bool manual_analysis_requested = false;
    bool manual_apply_requested = false;
-   bool manual_poll_requested = false;
-    if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
-                              requested_risk_reward, requested_stop_distance,
-                              requested_cost, requested_daily_loss,
-                              manual_analysis_requested, manual_apply_requested,
-                              manual_poll_requested))
-       return;
-    if(id == CHARTEVENT_OBJECT_CLICK &&
-       (sparam == "ATEA_HISTORY_HELP" || sparam == "ATEA_HISTORY_HELP_CLOSE"))
-       return;
+   if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
+                             requested_risk_reward, requested_stop_distance,
+                             requested_cost, requested_daily_loss,
+                             manual_analysis_requested, manual_apply_requested))
+      return;
    if(manual_analysis_requested)
      {
       if(g_automation_enabled)
@@ -1031,35 +1030,6 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(manual_apply_requested)
      {
       ApplyCurrentAnalysis(true);
-      return;
-     }
-   if(manual_poll_requested)
-     {
-      // Forces the automatic cycle now and restarts the interval countdown from
-      // this consultation instead of the previous timer phase.
-      string poll_block = "";
-      if(!g_automation_enabled)
-         poll_block = "automação desligada";
-      else if(InpUseFixture || StringLen(InpBackendUrl) == 0)
-         poll_block = "backend não configurado";
-      else if(g_analysis_in_progress)
-         poll_block = "consulta já em andamento";
-      else if(g_execution_pending)
-         poll_block = "execução pendente";
-      else if(g_execution_blocked || g_daily_limit_reached)
-         poll_block = "execução bloqueada ou limite diário atingido";
-      else if(HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
-         poll_block = "posição ou ordem ativa no símbolo";
-      if(StringLen(poll_block) > 0)
-        {
-         g_status = "Polling manual indisponível: " + poll_block;
-         UpdatePanel();
-         return;
-        }
-      RunAnalysis(false);
-      EventKillTimer();
-      if(!EventSetTimer(g_poll_interval_minutes * 60))
-         Print("Não foi possível reposicionar o timer de polling: ", GetLastError());
       return;
      }
    bool risk_setting_changed = (id == CHARTEVENT_OBJECT_ENDEDIT &&
@@ -1095,9 +1065,9 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
                      "; daily_loss=" + DoubleToString(g_daily_loss_limit, 2));
         }
      }
-   if(id == CHARTEVENT_OBJECT_ENDEDIT)
+   if(id == CHARTEVENT_OBJECT_ENDEDIT && sparam == "ATEA_VOLUME")
      {
-      bool volume_changed = (sparam == "ATEA_VOLUME" && requested_volume != g_contracts);
+      bool volume_changed = (requested_volume != g_contracts);
       if(volume_changed)
          InvalidateAnalysisForChangedSettings();
       g_contracts = requested_volume;
@@ -1117,19 +1087,26 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      }
    if(id == CHARTEVENT_OBJECT_ENDEDIT && sparam == "ATEA_INTERVAL")
      {
-      g_poll_interval_minutes = requested_interval;
-      if(g_poll_interval_minutes < 1 || g_poll_interval_minutes > 5)
+      g_poll_interval_seconds = requested_interval;
+      string interval_error;
+      if(!ValidatePollIntervalSeconds(g_poll_interval_seconds, interval_error))
         {
-         g_status = "Intervalo inválido: escolha de 1 a 5 minutos";
+         g_status = interval_error;
          g_automation_enabled = false;
          PanelSetAutomation(false);
         }
       else
         {
          EventKillTimer();
-         EventSetTimer(g_poll_interval_minutes * 60);
-         g_status = "Intervalo de polling definido para " + IntegerToString(g_poll_interval_minutes) + " minuto(s)";
-         RecordEvent("poll_interval_changed", "", IntegerToString(g_poll_interval_minutes));
+         if(!EventSetTimer(g_poll_interval_seconds))
+           {
+            g_poll_interval_seconds = 60;
+            EventSetTimer(g_poll_interval_seconds);
+            g_status = "Falha ao reposicionar o timer de polling; intervalo revertido para 60 s";
+           }
+         else
+            g_status = "Intervalo de polling definido para " + IntegerToString(g_poll_interval_seconds) + " segundo(s)";
+         RecordEvent("poll_interval_changed", "", "interval_seconds=" + IntegerToString(g_poll_interval_seconds));
         }
      }
    if(g_automation_enabled && !was_enabled)
@@ -1178,7 +1155,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
               }
            }
          g_status = "Automação ativa · primeira consulta no próximo intervalo";
-         RecordEvent("automation_enabled", "", "interval_minutes=" + IntegerToString(g_poll_interval_minutes));
+         RecordEvent("automation_enabled", "", "interval_seconds=" + IntegerToString(g_poll_interval_seconds));
         }
      }
    else if(!g_automation_enabled && was_enabled)

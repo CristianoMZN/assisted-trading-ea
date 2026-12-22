@@ -69,7 +69,7 @@ Campos obrigatórios do objeto raiz:
 | `server_utc_offset_seconds` | Inteiro. |
 | `history_first_available_at` | Timestamp com fuso, igual ou anterior a `window.from`. |
 | `current_quote` | Última cotação, descrita abaixo. |
-| `tick_flow` | Fluxo agregado de 1 a 5 minutos, terminando exatamente em `sent_at`. |
+| `tick_flow` | Fluxo agregado de 1 a 5 minutos, terminando exatamente em `sent_at` (o EA usa janela de 60 s quando o polling configurado for menor que 60 s). |
 | `candles` | Array não vazio de candles M5 em ordem temporal estrita, dentro da janela e com OHLC válido. |
 | `unavailable_fields` | Array de strings; use para campos que o terminal/broker não fornece, sem inventar zeros. |
 | `preferences` | Configuração de análise e risco descrita abaixo. |
@@ -140,18 +140,22 @@ A boleta é o EA em `MQL5/Experts/AssistedTradingEA/`. O backend apenas analisa;
 - Não implementar nem documentar `BUY_LIMIT`, `SELL_LIMIT`, `BUY_STOP`, `SELL_STOP` ou `STOP_LIMIT`: não fazem parte do escopo atual. Não converter recomendação a mercado em ordem pendente.
 - O backend devolve apenas a direção e o contexto. O EA deriva entrada, stop e alvo da cotação viva no momento do envio (entrada = ask/bid, SL = entrada ∓ distância de stop, TP = entrada ± RR × distância) e verifica validade, símbolo, volume, cotação/tick, exposição, limites de risco, custo e regras do broker antes do envio; não envia a decisão de volta ao backend para executá-la.
 
-### Controles editáveis na boleta
+### Interface por abas e controles editáveis na boleta
 
-Os campos editáveis no painel em tempo de execução são:
+A interface do EA (`Include/Panel.mqh`) tem três abas fixas no topo: **Início**, **Configurações** e **Ajuda**. O conteúdo de cada aba fica numa área rolável cujo topo e altura se ajustam à altura da janela do gráfico (`CHART_HEIGHT_IN_PIXELS`, recalculada em `CHARTEVENT_CHART_CHANGE`), evitando corte da parte inferior da boleta. A rolagem usa roda do mouse sobre o conteúdo, botões `^`/`v`, clique no trilho ou arraste do polegar; cada aba guarda sua posição de rolagem limitada. Itens de abas inativas ou fora do viewport ficam com `OBJPROP_TIMEFRAMES = OBJ_NO_PERIODS` (não apenas `OBJPROP_HIDDEN`, que só esconde da lista de objetos) e não recebem cliques. Trocar de aba ou rolar nunca confirma histórico, não altera automação, não invalida análise, não chama o backend e não envia ordens.
+
+A aba **Início** mostra status/posição/resultado diário, o bloco de segurança com **CONFIRMAR** (confirmação inicial do histórico), a recomendação e os três botões principais: **LIGAR AUTOMAÇÃO** (texto alterna para **DESLIGAR AUTOMAÇÃO** quando ligada), **ANÁLISE MANUAL** e **APLICAR ANÁLISE**. A aba **Ajuda** contém as instruções de uso e configuração (substitui o antigo popover de ajuda, que não existe mais). O botão **POLLING AGORA** também foi removido: não há ciclo de polling manual forçado.
+
+Os campos editáveis em tempo de execução ficam na aba **Configurações**:
 
 | Campo da boleta | Regra/efeito |
 | --- | --- |
-| Relação risco-retorno | `1:2` ou `1:3`; enviada em `preferences.risk_reward`. |
-| Stop Loss | Distância da entrada até o SL em pontos de mercado (1 ponto = 1,0 unidade de preço); enviada em `preferences.stop_distance_points`. O TP é derivado dela pelo RR. Deve ser positivo. |
-| Custo por contrato | Custo total de entrada e saída por contrato na moeda da conta; pode ser zero. |
-| Limite de perda diária | Valor positivo em pontos-contrato. Ao atingir, bloqueia novas operações e desliga automação, preservando posições e proteções. |
-| Contratos/volume | Deve respeitar mínimo, máximo e passo do símbolo negociável. |
-| Intervalo de polling | De 1 a 5 minutos. |
+| Relação risco-retorno (`RR`) | `1:2` ou `1:3`; enviada em `preferences.risk_reward`. |
+| Stop máximo (pontos) (`STOP_LOSS`) | Distância da entrada até o SL em pontos de mercado (1 ponto = 1,0 unidade de preço); enviada em `preferences.stop_distance_points` (não é o antigo `max_stop_points`). O TP é derivado dela pelo RR. Deve ser positivo. |
+| Custo por contrato (ida e volta) (`ROUND_TRIP_COST`) | Custo total de entrada e saída por contrato na moeda da conta (`preferences.round_trip_cost_per_contract`); pode ser zero. |
+| Contratos/volume (`VOLUME`) | Deve respeitar mínimo, máximo e passo do símbolo negociável; enviado em `preferences.contracts`. |
+| Intervalo de polling (`INTERVAL`) | Número inteiro de 30 a 300 segundos (padrão 60 s). Controle local do EA (não vai em `preferences`); altera o timer do EA sem invalidar a recomendação atual. Valor inválido desliga a automação e informa o motivo. Para polling menor que 60 s, `tick_flow` usa janela de 60 s (`flow_seconds = max(60, polling)`). |
+| Limite de perda diária (`DAILY_LOSS`) | Valor positivo em pontos-contrato. Ao atingir, bloqueia novas operações e desliga automação, preservando posições e proteções. |
 
 Entradas disponíveis nas propriedades do EA antes da inicialização:
 
@@ -160,14 +164,14 @@ Entradas disponíveis nas propriedades do EA antes da inicialização:
 | `InpLogicalInstrument` | `WIN` ou `WDO`. | `WDO` |
 | `InpBrokerSymbol` | Símbolo exato do broker; vazio usa `_Symbol`. | `""` |
 | `InpBackendUrl` | URL completa do backend, terminando em `/v1/analyze`. | `http://127.0.0.1:9000/v1/analyze` |
-| `InpPollingIntervalMinutes` | 1–5 minutos; também editável no painel. | `2` |
+| `InpPollingIntervalSeconds` | 30–300 segundos inteiros; também editável na aba Configurações. Substitui o antigo `InpPollingIntervalMinutes`. | `60` |
 | `InpSnapshotWindowHours` | 24–168 horas inteiras para candles M5. | `24` |
 | `InpHttpTimeoutMs` | 250–30000 ms. | `30000` |
-| `InpRiskRewardPreference` | `1:2` ou `1:3`; também editável no painel. | `1:2` |
-| `InpStopDistancePoints` | Distância do stop loss em pontos de mercado; também editável no painel. | `10.0` |
-| `InpRoundTripCostPerContract` | Custo total entrada + saída por contrato, moeda da conta; também editável. | `6.0` |
-| `InpDailyLossLimit` | Limite diário positivo em pontos-contrato; também editável. | `15.0` |
-| `InpInitialContracts` | Volume inicial dentro do mínimo/máximo/passo do símbolo; também editável. | `1.0` |
+| `InpRiskRewardPreference` | `1:2` ou `1:3`; também editável na aba Configurações. | `1:2` |
+| `InpStopDistancePoints` | Distância do stop loss em pontos de mercado (rótulo "Stop máximo (pontos)" na boleta); também editável na aba Configurações. | `10.0` |
+| `InpRoundTripCostPerContract` | Custo total entrada + saída por contrato, moeda da conta; também editável na aba Configurações. | `6.0` |
+| `InpDailyLossLimit` | Limite diário positivo em pontos-contrato; também editável na aba Configurações. | `15.0` |
+| `InpInitialContracts` | Volume inicial dentro do mínimo/máximo/passo do símbolo; também editável na aba Configurações. | `1.0` |
 | `InpMagicNumber` | Identificador das operações gerenciadas por esta instância. | `72511025` |
 | `InpDeviationPoints` | Desvio de preço não negativo, em pontos MT5. | `10` |
 | `InpUseFixture` | Ativa dados de demonstração, sem backend e sem envio de ordens. | `false` |
@@ -178,11 +182,10 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 
 ### Modos de uso e travas
 
-- Na primeira instalação, a automação depende de confirmação manual da conferência do histórico. O código prevê inicialização automática por padrão após as travas. Com automação desligada, **ANALISAR AGORA** consulta o backend e mostra a recomendação sem enviar ordem; **APLICAR RECOMENDAÇÃO** envia a mercado apenas uma recomendação atual, válida e acionável.
-- Com automação ligada, polling periódico pode enviar a mercado uma recomendação acionável sem confirmação por operação.
-- Com automação ligada, **POLLING AGORA**, ao lado do campo `Polling (min)`, dispara na hora esse mesmo ciclo e reposiciona o próximo polling automático para um intervalo completo depois da consulta. O botão fica desabilitado com automação desligada, backend não configurado, consulta em andamento, execução pendente ou bloqueada, limite diário atingido ou posição/ordem ativa.
+- Na primeira instalação, a automação depende de confirmação manual da conferência do histórico pelo botão **CONFIRMAR** na aba **Início**. O código prevê inicialização automática por padrão após as travas (`AUTO_START_ENABLED = true`). Com automação desligada, **ANÁLISE MANUAL** consulta o backend e mostra a recomendação sem enviar ordem; **APLICAR ANÁLISE** envia a mercado apenas uma recomendação atual, válida e acionável.
+- Com automação ligada, polling periódico pelo timer (30 a 300 segundos) pode enviar a mercado uma recomendação acionável sem confirmação por operação. Como o HTTP é síncrono, o intervalo efetivo entre consultas nunca é menor que a duração da chamada ao backend.
 - O polling para com posição ou ordem ativa no símbolo. `no_signal`, erro, fixture, resposta vencida ou invalidação de risco não podem originar ordem.
-- Ao mudar volume ou limites após a análise, a recomendação atual é invalidada e deve ser analisada novamente.
+- Ao mudar volume ou parâmetros de risco (RR, stop, custo ou perda diária) após a análise, a recomendação atual é invalidada e deve ser analisada novamente. Mudar apenas o polling em segundos reposiciona o timer e não invalida a análise.
 - A fixture é somente demonstração e nunca envia ordem. O EA valida o resultado da execução/transação; o aceite inicial de `OrderSend` sozinho não prova que houve execução.
 
 ## Regras para manter esta documentação atualizada

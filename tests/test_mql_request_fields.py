@@ -11,7 +11,7 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         config = (EA / "Include/Config.mqh").read_text(encoding="utf-8")
         install = (EA / "INSTALL.md").read_text(encoding="utf-8")
         for setting in (
-            "InpPollingIntervalMinutes = 2",
+            "InpPollingIntervalSeconds = 60",
             "InpHttpTimeoutMs = 30000",
             "InpStopDistancePoints = 10.0",
             "InpRoundTripCostPerContract = 6.0",
@@ -20,17 +20,22 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         ):
             with self.subTest(setting=setting):
                 self.assertIn(setting, config)
-        for statement in ("padrão 2", "padrão 10", "padrão 6", "padrão 15", "padrão 1"):
+        for statement in ("padrão 60", "padrão 10", "padrão 6", "padrão 15", "padrão 1", "30 a 300"):
             with self.subTest(statement=statement):
                 self.assertIn(statement, install)
         self.assertIn("250 a 30000; padrão 30000 (30 s)", install)
+        self.assertNotIn("InpPollingIntervalMinutes", config)
 
     def test_panel_edits_and_validates_all_risk_preferences(self):
         panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        self.assertIn("PanelAddEditField(PANEL_TAB_CONFIG", panel)
+        for field in ("RR", "STOP_LOSS", "ROUND_TRIP_COST", "DAILY_LOSS", "INTERVAL"):
+            with self.subTest(field=field):
+                self.assertIn(f'"{field}"', panel)
+                self.assertIn(f'PanelFullName("{field}")', panel)
         for field in ("RR", "STOP_LOSS", "ROUND_TRIP_COST", "DAILY_LOSS"):
             with self.subTest(field=field):
-                self.assertIn(f'PANEL_PREFIX + "{field}"', panel)
                 self.assertIn(f'"ATEA_{field}"', source)
         for setting in ("risk_reward_preference", "stop_distance_points", "round_trip_cost_per_contract", "daily_loss_limit"):
             with self.subTest(setting=setting):
@@ -39,8 +44,33 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         self.assertIn("Configure perda máxima diária positiva", source)
         self.assertIn('JsonIsNumberLiteral(value) ? StringToDouble(value) : -1.0', panel)
         self.assertIn("number != MathRound(number)", panel)
+        self.assertIn("number < 30 || number > 300", panel)
+        self.assertIn("Polling (segundos):", panel)
+        self.assertIn("Stop máximo (pontos):", panel)
+        self.assertIn("Custo por contrato (ida e volta):", panel)
         invalid_volume = source[source.index('if(sparam == "ATEA_VOLUME" && !ValidateConfiguredVolume'):]
         self.assertIn("g_automation_enabled = false;", invalid_volume.split("else if", 1)[0])
+
+    def test_polling_in_seconds_timer_and_tick_flow_floor(self):
+        config = (EA / "Include/Config.mqh").read_text(encoding="utf-8")
+        market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
+        panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        self.assertIn("ValidatePollIntervalSeconds", config)
+        self.assertIn("seconds >= 30 && seconds <= 300", config)
+        self.assertIn("const int poll_interval_seconds", market_data)
+        self.assertIn("poll_interval_seconds < 60 ? 60", market_data)
+        self.assertIn("datetime flow_from_utc = to_time - flow_seconds;", market_data)
+        self.assertIn("BuildMarketSnapshot(g_symbol, g_poll_interval_seconds,", source)
+        self.assertIn("EventSetTimer(g_poll_interval_seconds)", source)
+        self.assertIn("ValidatePollIntervalSeconds(g_poll_interval_seconds, interval_error)", source)
+        self.assertIn('"interval_seconds=" + IntegerToString(g_poll_interval_seconds)', source)
+        self.assertIn("InpPollingIntervalSeconds, tester_interval_error", source)
+        for legacy in ("g_poll_interval_minutes", "InpPollingIntervalMinutes", "manual_poll_requested", "POLL_NOW"):
+            self.assertNotIn(legacy, source)
+        self.assertNotIn("POLL_NOW", panel)
+        self.assertNotIn("PanelSetPollAvailability", panel)
+        self.assertNotIn("POLLING AGORA", panel)
 
     def test_mql_snapshot_serializes_contract_and_symbol_properties(self):
         market_data = (EA / "Include/MarketData.mqh").read_text(encoding="utf-8")
@@ -256,25 +286,72 @@ class MqlTesterSnapshotTests(unittest.TestCase):
         tick = source[source.index("void OnTick()"):source.index("void OnTimer()")]
         self.assertIn("ExportTesterSnapshot();", tick)
 
-    def test_history_confirmation_and_help_are_separate_actions(self):
+    def test_tabbed_ui_history_confirmation_and_help_are_separate_actions(self):
         panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
-        self.assertIn('"ACTIONS_SECTION", 484', panel)
-        self.assertIn('OBJPROP_TEXT, "CONFIRMAR"', panel)
-        self.assertIn("ACTIONS_HELP_LEGEND", panel)
-        self.assertIn("HISTORY_HELP_CLOSE", panel)
-        handler = panel[panel.index("bool PanelHandleChartEvent"):panel.index("void PanelUpdate")]
-        self.assertIn('object_name == PANEL_PREFIX + "HISTORY_HELP"', handler)
-        self.assertIn('object_name == PANEL_PREFIX + "HISTORY_HELP_CLOSE"', handler)
-        self.assertIn("PanelOpenHistoryHelp();", handler)
-        self.assertIn("PanelCloseHistoryHelp();", handler)
-        self.assertIn("return true;", handler)
-        confirmation = source[source.index('if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")'):
-                              source.index("double requested_volume")]
-        self.assertNotIn("HISTORY_HELP", confirmation)
+        for tab_name, label in (("TAB_INICIO", "Início"), ("TAB_CONFIG", "Configurações"), ("TAB_AJUDA", "Ajuda")):
+            with self.subTest(tab=tab_name):
+                self.assertIn(f'"{tab_name}"', panel)
+                self.assertIn(f'"{label}"', panel)
+        self.assertIn('PanelAddCard(PANEL_TAB_INICIO, "ACTIONS_SECTION"', panel)
+        self.assertIn('PanelAddButtonField(PANEL_TAB_INICIO, "CONFIRM_HISTORY"', panel)
+        self.assertIn('"CONFIRMAR"', panel)
+        self.assertIn('"LIGAR AUTOMAÇÃO"', panel)
+        self.assertIn('"DESLIGAR AUTOMAÇÃO"', panel)
+        self.assertIn('"ANÁLISE MANUAL"', panel)
+        self.assertIn('"APLICAR ANÁLISE"', panel)
+        for legacy in ("HISTORY_HELP", "PanelOpenHistoryHelp", "PanelCloseHistoryHelp", "ACTIONS_HELP_LEGEND"):
+            self.assertNotIn(legacy, panel)
+            self.assertNotIn(legacy, source)
+
+        nav = panel[panel.index("bool PanelHandleNavigationEvent"):panel.index("bool PanelHandleChartEvent")]
+        for marker in ("PANEL_TAB_INICIO", "PANEL_TAB_CONFIG", "PANEL_TAB_AJUDA", "PanelSelectTab",
+                       "PanelScrollBy", "CHARTEVENT_MOUSE_WHEEL", "CHARTEVENT_OBJECT_DRAG"):
+            self.assertIn(marker, nav)
+        for forbidden in ("g_automation_enabled", "automation_enabled", "g_history_confirmed", "RunAnalysis",
+                          "ApplyCurrentAnalysis", "ValidateAndSendMarketOrder", "PersistDailyBlock",
+                          "InvalidateAnalysisForChangedSettings"):
+            self.assertNotIn(forbidden, nav)
+
+        confirmation_start = source.index('if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")')
+        confirmation = source[confirmation_start:source.index("double requested_volume")]
+        self.assertNotIn("PanelHandleNavigationEvent", confirmation)
         self.assertIn("if(!PanelHandleChartEvent", source)
-        help_guard = source.index('sparam == "ATEA_HISTORY_HELP" || sparam == "ATEA_HISTORY_HELP_CLOSE"')
-        self.assertLess(help_guard, source.index("if(manual_analysis_requested)"))
+        nav_guard_pos = source.index("if(PanelHandleNavigationEvent(id, lparam, dparam, sparam))")
+        self.assertLess(nav_guard_pos, confirmation_start)
+        nav_guard_block = source[nav_guard_pos:confirmation_start]
+        self.assertIn("return;", nav_guard_block)
+        for forbidden in ("PersistDailyBlock", "RunAnalysis(", "ApplyCurrentAnalysis("):
+            self.assertNotIn(forbidden, nav_guard_block)
+
+        handler = panel[panel.index("bool PanelHandleChartEvent"):panel.index("// Preview of the executable plan")]
+        self.assertNotIn("CONFIRM_HISTORY", handler)
+        self.assertNotIn("TAB_INICIO", handler)
+        self.assertNotIn("TAB_CONFIG", handler)
+        self.assertNotIn("TAB_AJUDA", handler)
+
+    def test_scrollable_viewport_hides_offscreen_and_inactive_items(self):
+        panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
+        self.assertIn("CHART_HEIGHT_IN_PIXELS", panel)
+        self.assertIn("CHARTEVENT_CHART_CHANGE", panel)
+        self.assertIn("OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS", panel)
+        self.assertIn("OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS", panel)
+        self.assertIn("g_panel_scroll[g_panel_tab]", panel)
+        self.assertIn("g_panel_content_height", panel)
+        self.assertIn("PanelMaxOffset", panel)
+        self.assertIn("PanelLayoutItems();", panel)
+        self.assertIn("g_saved_mouse_wheel_event", panel)
+        remove_block = panel[panel.index("void PanelRemove()"):]
+        self.assertIn("CHART_EVENT_MOUSE_WHEEL, g_saved_mouse_wheel_event", remove_block)
+        for help_topic in (
+            "O QUE A FERRAMENTA FAZ",
+            "ABA INÍCIO: BOTÕES E ESTADO",
+            "ABA CONFIGURAÇÕES: CAMPOS",
+            "PROPRIEDADES DO EA (ENTRADAS ANTES DE INICIAR)",
+            "ROLAGEM E NAVEGAÇÃO",
+            "SEGURANÇA E ESTADO PERSISTIDO",
+        ):
+            self.assertIn(help_topic, panel)
 
     def test_history_confirmation_shows_acceptance_or_block_reason(self):
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
@@ -290,10 +367,8 @@ class MqlTesterSnapshotTests(unittest.TestCase):
                 self.assertIn(feedback, confirmation)
         self.assertIn("if(!PersistDailyBlock(day))", confirmation)
         self.assertIn("g_history_confirmed = true;", confirmation)
-        help_handling = source[source.index('if(!PanelHandleChartEvent'):source.index("bool risk_setting_changed")]
-        self.assertLess(help_handling.index('sparam == "ATEA_HISTORY_HELP_CLOSE"'),
-                        help_handling.index("if(manual_analysis_requested)"))
-        self.assertIn("return;", help_handling)
+        self.assertLess(source.index("if(PanelHandleNavigationEvent"),
+                        source.index("if(!PanelHandleChartEvent"))
 
     def test_auto_start_is_gated_and_fixture_cannot_order(self):
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")

@@ -116,7 +116,7 @@ string MarketIndicatorJson(const double value, const bool copied, const int inde
    return DoubleToString(value, 8);
   }
 
-bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const int window_hours,
+bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, const int window_hours,
                          const double contracts,
                          const string risk_reward_preference, const double stop_distance_points,
                          const double round_trip_cost,
@@ -141,6 +141,9 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
      }
    if(!ValidateSnapshotWindowHours(window_hours, error))
       return false;
+   // Contract requires tick_flow to span 60-300 seconds ending at sent_at, even
+   // when the operator selects a 30-second polling interval.
+   int flow_seconds = (poll_interval_seconds < 60 ? 60 : (poll_interval_seconds > 300 ? 300 : poll_interval_seconds));
    request_id = NewRequestId();
    datetime to_time = TimeGMT();
    datetime from_time = to_time - window_hours * 60 * 60;
@@ -223,13 +226,13 @@ bool BuildMarketSnapshot(const string symbol, const int interval_minutes, const 
       return false;
      }
    datetime quote_utc_time = current_quote.time - server_utc_offset;
-   if(quote_utc_time <= 0 || to_time - quote_utc_time > MathMax(60, interval_minutes * 60))
+   if(quote_utc_time <= 0 || to_time - quote_utc_time > flow_seconds)
      {
-      error = "Última cotação está desatualizada para o intervalo de polling";
+      error = "Última cotação está desatualizada para a janela de polling";
       return false;
      }
 
-   datetime flow_from_utc = to_time - MathMax(60, interval_minutes * 60);
+   datetime flow_from_utc = to_time - flow_seconds;
    datetime flow_from_server = flow_from_utc + server_utc_offset;
    MqlTick trade_ticks[];
    double buy_volume = 0.0;

@@ -10,7 +10,7 @@ enum ENUM_LOGICAL_INSTRUMENT
 input ENUM_LOGICAL_INSTRUMENT InpLogicalInstrument = LOGICAL_WDO; // Ativo lógico (WIN/WDO)
 input string InpBrokerSymbol = ""; // Símbolo do broker (vazio = gráfico)
 input string InpBackendUrl = "http://127.0.0.1:9000/v1/analyze"; // URL da API FastAPI
-input int InpPollingIntervalMinutes = 2; // Intervalo da análise (minutos)
+input int InpPollingIntervalSeconds = 60; // Intervalo da análise automática (segundos; 30 a 300)
 input int InpSnapshotWindowHours = 24; // Histórico M5 enviado (horas; 24 a 168)
 input int InpHttpTimeoutMs = 30000; // Timeout da API (ms)
 input string InpRiskRewardPreference = "1:2"; // RR geométrico (1:2 ou 1:3)
@@ -29,6 +29,14 @@ bool ValidateSnapshotWindowHours(const int hours, string &error)
    if(hours >= 24 && hours <= 168)
       return true;
    error = "Janela M5 deve ficar entre 24 e 168 horas";
+   return false;
+  }
+
+bool ValidatePollIntervalSeconds(const int seconds, string &error)
+  {
+   if(seconds >= 30 && seconds <= 300)
+      return true;
+   error = "Intervalo de polling deve ser de 30 a 300 segundos";
    return false;
   }
 

@@ -146,10 +146,10 @@ O EA SHALL apurar localmente o resultado líquido em pontos-contrato de mercado 
 - **THEN** mantém a automação desligada e informa a indisponibilidade
 
 ### Requirement: Cliente aplica manualmente uma recomendação vigente
-Com a automação desligada, o EA SHALL permitir que o cliente aplique explicitamente uma recomendação acionável, válida e correspondente ao símbolo atual, usando a quantidade e os limites de risco configurados no terminal.
+Com a automação desligada, o EA SHALL permitir que o cliente aplique explicitamente uma recomendação acionável, válida e correspondente ao símbolo atual, usando a quantidade e os limites de risco configurados no terminal, por meio do botão **APLICAR ANÁLISE** na aba **Início** da boleta.
 
 #### Scenario: Aplicar recomendação válida
-- **WHEN** o cliente aciona aplicar para uma recomendação ainda vigente e válida, com automação desligada e sem posição ou ordem ativa no símbolo
+- **WHEN** o cliente aciona o botão Aplicar análise para uma recomendação ainda vigente e válida, com automação desligada e sem posição ou ordem ativa no símbolo
 - **THEN** o EA executa as validações existentes de volume, risco, preços, permissão de negociação e bloqueios e envia a ordem a mercado somente se todas forem aprovadas
 
 #### Scenario: Recomendação sem sinal, vencida ou inválida

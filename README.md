@@ -19,8 +19,8 @@ Expert Advisor para MetaTrader 5 e backend local Python/FastAPI. O EA captura da
 ```text
 MetaTrader 5 (EA/painel)
   ├─ candles M5 da janela configurada (24 horas por padrão) e dados de ticks/volume disponíveis
-  ├─ polling HTTP POST configurável (1 a 5 minutos) → backend FastAPI local
-  ├─ exibição da decisão e boleta editável (quantidade)
+  ├─ polling HTTP POST configurável (30 a 300 segundos, padrão 60 s) → backend FastAPI local
+  ├─ boleta por abas (Início, Configurações e Ajuda), com campos de risco em Configurações
   └─ decisão válida com automação ligada e gráfico sem posição → ordem a mercado com SL/TP
                               ├─ indicadores técnicos determinísticos
                               └─ provedor LLM compatível com a API OpenAI (padrão OpenRouter) com chave BYOK local
@@ -47,8 +47,8 @@ O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indi
 - Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
 - A API v1.5 recebe indicadores capturados pelo MT5 junto ao snapshot e retorna evidências técnicas (incluindo a leitura do agente de análise gráfica); não há pesquisa macro nem coleta RSS dentro do fluxo online. O relatório do agente de análise macroeconômica é produzido por um comando manual separado (`make macro-analysis INSTRUMENT=WDO` ou `INSTRUMENT=WIN`): o backend busca no SearXNG (`make searxng`), abre as páginas permitidas e entrega os dados brutos ao modelo macro, que sintetiza o relatório em uma única chamada sem ferramentas. Quando habilitado, esse relatório é reutilizado pela rota sem nova pesquisa.
-- O backend escuta em `127.0.0.1:9000` por padrão. O timeout HTTP padrão e máximo são 30.000 ms; polling padrão de 2 minutos (intervalo editável de 1 a 5 minutos).
-- Boleta: direção retornada pelo backend, quantidade ajustável, entrada a mercado e stop loss/take profit derivados do stop configurado e do RR no momento da execução.
+- O backend escuta em `127.0.0.1:9000` por padrão. O timeout HTTP padrão e máximo são 30.000 ms; polling padrão de 60 segundos (intervalo editável de 30 a 300 segundos inteiros).
+- Boleta por abas com rolagem: **Início** (botões de ligar/desligar automação, análise manual e aplicar análise, além de status e confirmação inicial do histórico), **Configurações** (RR, Stop máximo em pontos enviado como `stop_distance_points`, custo por contrato ida e volta, contratos, polling em segundos e perda diária) e **Ajuda** (uso e configuração). Entrada sempre a mercado, com stop loss/take profit derivados do stop configurado e do RR no momento da execução.
 - Limites: propriedades de volume/preço e tick do broker, stop de 10 pontos de mercado (1 ponto = 1,0 unidade de preço), custo padrão de 6 por contrato, 1 contrato inicial e perda diária padrão de 15 pontos-contrato. Não existe limite financeiro por operação.
 
 ## Iniciar o backend local
@@ -101,12 +101,12 @@ O snapshot é sintético, serve apenas para validar transporte/contrato e não r
 4. No seletor de arquitetura ao lado do botão **Compilar**, escolha **X64 Regular** e compile com **F7**. Essa opção prioriza compatibilidade com diferentes processadores. Confira a aba **Erros**: a compilação precisa terminar sem erros e criar `AssistedTradingEA.ex5` na mesma pasta do `.mq5`.
 5. Volte ao MetaTrader. No **Navegador**, clique com o botão direito em **Consultor expert** e escolha **Atualizar**. Expanda `Consultor expert → AssistedTradingEA`; o EA deve aparecer como um item abaixo dessa pasta.
 6. Abra um gráfico do instrumento pretendido, por exemplo, dando dois cliques em `WDOF27` na Observação do Mercado, e selecione o período **M5**.
-7. Arraste o item `AssistedTradingEA` do Navegador para o gráfico. Nas entradas, configure `InpLogicalInstrument` (WIN/WDO), `InpBrokerSymbol` com o nome exato do broker, a URL completa da API, intervalo, quantidade e limite de perda.
-8. Os defaults são stop máximo 5 pontos de mercado, custo 6 por contrato, limite diário 15 pontos-contrato, volume 1 e polling 2 minutos. Confira tarifas e limites do broker antes de usar. Para testar somente a interface, configure `InpUseFixture=true` e `InpFixtureNoSignal=true`. A fixture mostra um estado de teste, não chama o backend e não envia ordens. Depois, volte `InpUseFixture=false`.
+7. Arraste o item `AssistedTradingEA` do Navegador para o gráfico. Nas entradas, configure `InpLogicalInstrument` (WIN/WDO), `InpBrokerSymbol` com o nome exato do broker, a URL completa da API, `InpPollingIntervalSeconds` (30 a 300 s), quantidade e limite de perda. Na boleta em execução, os parâmetros de análise, risco e polling ficam na aba **Configurações**.
+8. Os defaults são stop de 10 pontos de mercado (`stop_distance_points`, exibido como "Stop máximo (pontos)"), RR 1:2, custo 6 por contrato na ida e volta, limite diário 15 pontos-contrato, volume 1 e polling de 60 segundos. Confira tarifas e limites do broker antes de usar. Para testar somente a interface, configure `InpUseFixture=true` e `InpFixtureNoSignal=true`. A fixture mostra um estado de teste, não chama o backend e não envia ordens. Depois, volte `InpUseFixture=false`.
 
-O terminal precisa ter a URL do backend liberada em **Ferramentas → Opções → Experts → Relacione no quadro abaixo as URL que deseja permitir a função WebRequest**. O checkbox de DLL não é necessário. A primeira instalação requer conferência e confirmação do histórico; após essa etapa, a automação pode iniciar automaticamente se as travas permitirem.
+O terminal precisa ter a URL do backend liberada em **Ferramentas → Opções → Experts → Relacione no quadro abaixo as URL que deseja permitir a função WebRequest**. O checkbox de DLL não é necessário. A primeira instalação requer conferência e confirmação do histórico (botão **CONFIRMAR** na aba **Início**); após essa etapa, a automação pode iniciar automaticamente se as travas permitirem.
 
-**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. A migração do EA para 1.4 está em andamento e ainda não foi validada. O backend incluído roda localmente e expõe o contrato v1.4 em `POST /v1/analyze`.
+**Importante:** compilar o arquivo na pasta do repositório não instala o EA na instância do MetaTrader. Copie a pasta para a pasta de dados do terminal e compile a cópia dali; isso garante que o MetaEditor e o Navegador estejam usando a mesma instância. A migração do EA para 1.5 e a nova interface por abas com rolagem ainda não foram validadas no MetaEditor/MT5 do usuário. O backend incluído roda localmente e expõe o contrato v1.5 em `POST /v1/analyze`.
 
 ## Referências técnicas
 
