@@ -42,7 +42,8 @@ def macro_report(status="available"):
                     "state": "upcoming", "impact": "mixed", "expectation_vs_result": ""}] if available else [],
         "sources": [{"title": "Comunicado do Federal Reserve", "url": "https://www.federalreserve.gov/fato",
                      "published_at": None, "confirmation": "official_confirmation",
-                     "relevance": "high"}] if available else [],
+                     "relevance": "high", "direction": "supports_upside", "impact": "high",
+                     "channel": "Juros dos EUA sustentam o dólar global."}] if available else [],
         "model_id": "test/macro",
     }
 

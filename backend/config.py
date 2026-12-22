@@ -168,17 +168,25 @@ def _bounded_int(setting: str, default: int, minimum: int, maximum: int) -> int:
 
 def macro_research_max_searches() -> int:
     """Return how many web searches one macro research run may execute."""
-    return _bounded_int("MACRO_RESEARCH_MAX_SEARCHES", 8, 1, 100)
+    return _bounded_int("MACRO_RESEARCH_MAX_SEARCHES", 12, 1, 100)
 
 
 def macro_research_max_fetches() -> int:
-    """Return how many pages one macro research run may open."""
-    return _bounded_int("MACRO_RESEARCH_MAX_FETCHES", 6, 1, 100)
+    """Return how many pages one macro research run may open.
+
+    The default leaves room for the six citable sources a report may carry
+    plus the pages that answer blocked or unreadable and confirm nothing.
+    """
+    return _bounded_int("MACRO_RESEARCH_MAX_FETCHES", 10, 1, 100)
 
 
 def macro_research_max_turns() -> int:
-    """Return how many model turns one macro research run may consume."""
-    return _bounded_int("MACRO_RESEARCH_MAX_TURNS", 12, 1, 60)
+    """Return how many model turns one macro research run may consume.
+
+    The budget covers the collection loop with the web tools plus the
+    consolidation turn that produces the final report.
+    """
+    return _bounded_int("MACRO_RESEARCH_MAX_TURNS", 16, 1, 60)
 
 
 def macro_research_search_timeout_seconds() -> float:
@@ -346,6 +354,20 @@ def openai_api_model(agent: str = "decision") -> str:
     if configured:
         return configured
     return configured or os.getenv("OPENAI_MODEL", "").strip()
+
+
+def openai_api_macro_analyst_model() -> str:
+    """Return the model that consolidates the collected macro pages.
+
+    The consolidation phase of the macro research can run on a dedicated
+    model; when ``OPENAI_MODEL_MACRO_ANALYST`` is unset it falls back to the
+    research model, which keeps a single-model installation unchanged.
+    """
+    setting = "OPENAI_MODEL_MACRO_ANALYST"
+    configured = os.getenv(setting, "").strip()
+    if configured.lower() in _BOOLEAN_VALUES:
+        return ""
+    return configured
 
 
 def openai_api_timeout_seconds() -> float:

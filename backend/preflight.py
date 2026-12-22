@@ -38,6 +38,20 @@ async def check_macro_research(instrument: str = "WDO") -> tuple[bool, list[dict
         })
     except OpenAIApiError as exc:
         checks.append({"check": "model_tools", "ok": False, "detail": exc.message})
+    # The consolidation turn turns the collected pages into the report; it may
+    # run on a dedicated model. Report which model consolidates so the
+    # operator notices a misconfigured OPENAI_MODEL_MACRO_ANALYST before
+    # spending a full research run.
+    analyst = client.macro_analyst_model
+    checks.append({
+        "check": "analyst_model",
+        "ok": True,
+        "detail": (
+            f"Consolidação usa {analyst} (dedicado via OPENAI_MODEL_MACRO_ANALYST)."
+            if analyst != client.news_model
+            else "Consolidação usa o próprio modelo de pesquisa (OPENAI_MODEL_MACRO_ANALYST não configurado)."
+        ),
+    })
     return all(item["ok"] for item in checks), checks
 
 

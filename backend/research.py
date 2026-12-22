@@ -50,6 +50,24 @@ RESEARCH_TOOLS = [
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": 500},
+                    "language": {
+                        "type": "string",
+                        "enum": ["pt-BR", "en"],
+                        "description": (
+                            "Optional query language: pt-BR for the Brazilian "
+                            "press and official sources, en for the American "
+                            "and global press. Default pt-BR."
+                        ),
+                    },
+                    "time_range": {
+                        "type": "string",
+                        "enum": ["day", "week"],
+                        "description": (
+                            "Optional recency window: day for intraday themes "
+                            "and week for weekly data and positioning. When "
+                            "omitted the run default (week) applies."
+                        ),
+                    },
                 },
                 "required": ["query"],
             },
@@ -143,6 +161,23 @@ _QUOTE_PAGE_MARKERS = (
     "/calculator", "/moeda", "/price-chart",
 )
 
+# URL and title fragments of educational, glossary and simulator pages. They
+# explain what an instrument or a market concept is, not what is happening
+# now; the report prompt already rejects them and the ranking keeps them
+# below the quote pages so they only reach the model on short result lists.
+_EDUCATIONAL_PAGE_MARKERS = (
+    "/o-que-e", "/o-que-e-", "/o_que_e", "-o-que-e-", "/glossario", "/glossary",
+    "/como-operar", "/como-investir", "/curso", "/cursos", "/tutorial",
+    "/simulador", "/apostila", "/educacional", "/educacao-financeira",
+    "/definicao", "/what-is-", "/what-is.html", "o-que-e-ptax",
+)
+
+
+def _educational_page(result: SearchResult) -> bool:
+    """Return whether the result looks like an educational or glossary page."""
+    haystack = " ".join((result.url.lower(), result.title.lower()))
+    return any(marker in haystack for marker in _EDUCATIONAL_PAGE_MARKERS)
+
 
 def is_citable_url(url: str) -> bool:
     """Return whether the URL belongs to a source the report may cite."""
@@ -156,10 +191,25 @@ def is_citable_url(url: str) -> bool:
 
 
 def _result_rank(result: SearchResult) -> tuple[int, int]:
-    """Return the sort key of a search result: citable first, quotes last."""
+    """Return the sort key of a search result: citable articles first, then
+    quote pages, then educational and glossary pages."""
     url = result.url.lower()
-    quote = 1 if any(marker in url for marker in _QUOTE_PAGE_MARKERS) else 0
-    return (0 if result.citable else 1, quote)
+    if _educational_page(result):
+        demotion = 2
+    elif any(marker in url for marker in _QUOTE_PAGE_MARKERS):
+        demotion = 1
+    else:
+        demotion = 0
+    return (0 if result.citable else 1, demotion)
+
+
+# Languages the web_search tool accepts, validated fail-closed before the
+# request reaches the SearXNG instance.
+SEARCH_LANGUAGES = ("pt-BR", "en")
+
+# Recency windows the web_search tool accepts per query. The global default
+# stays a week; intraday themes narrow it to a single day.
+SEARCH_TIME_RANGES = ("day", "week")
 
 
 class SearXNGSearchSource:
@@ -176,22 +226,42 @@ class SearXNGSearchSource:
         self.timeout_seconds = timeout_seconds if timeout_seconds is not None else macro_research_search_timeout_seconds()
         self.transport = transport
 
-    async def search(self, query: str, *, limit: int | None = None) -> list[SearchResult]:
-        """Return the search results of one query, citable articles first."""
+    async def search(
+        self, query: str, *, limit: int | None = None,
+        language: str | None = None, time_range: str | None = None,
+    ) -> list[SearchResult]:
+        """Return the search results of one query, citable articles first.
+
+        ``language`` and ``time_range`` narrow one query: an English query
+        reaches the American press and an intraday theme uses a one-day
+        window. Invalid values are rejected instead of silently falling
+        back, so a malformed tool call never turns into a wrong search.
+        """
         cleaned = (query or "").strip()
         if not cleaned:
             raise SearchError("A consulta de busca web está vazia.")
+        selected_language = language if language is not None else "pt-BR"
+        if selected_language not in SEARCH_LANGUAGES:
+            raise SearchError(
+                "A consulta de busca web usa um idioma não suportado; "
+                "use pt-BR ou en."
+            )
+        selected_time_range = time_range if time_range is not None else macro_research_time_range()
+        if selected_time_range and selected_time_range not in SEARCH_TIME_RANGES:
+            raise SearchError(
+                "A consulta de busca web usa uma janela temporal não suportada; "
+                "use day ou week."
+            )
         if limit is None:
             limit = macro_research_search_limit()
         parameters = {
             "q": cleaned[:500],
             "format": "json",
             "categories": "news,general",
-            "language": "pt-BR",
+            "language": selected_language,
         }
-        time_range = macro_research_time_range()
-        if time_range:
-            parameters["time_range"] = time_range
+        if selected_time_range:
+            parameters["time_range"] = selected_time_range
         url = f"{self.base_url}/search?{urlencode(parameters)}"
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
@@ -340,7 +410,8 @@ class ResearchBudget:
     def allow_turn(self) -> bool:
         return self.turns < self.max_turns
 
-    def record_search(self, query: str, *, results: int, error: str | None = None) -> None:
+    def record_search(self, query: str, *, results: int, error: str | None = None,
+                      language: str = "", time_range: str = "") -> None:
         """Record one web search attempt and its outcome."""
         self.calls.append({
             "tool": "web_search",
@@ -348,6 +419,8 @@ class ResearchBudget:
             "status": "error" if error else "ok",
             "results": results,
             "detail": error or "",
+            "language": language[:10],
+            "time_range": time_range[:10],
         })
 
     def record_fetch(self, url: str, *, status: str, text_length: int, detail: str = "") -> None:

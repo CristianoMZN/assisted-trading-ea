@@ -34,6 +34,8 @@ def report(status="available", **overrides):
         "sources": [{
             "title": "Comunicado do Federal Reserve", "url": "https://www.federalreserve.gov/fato",
             "published_at": None, "confirmation": "official_confirmation", "relevance": "high",
+            "direction": "supports_upside", "impact": "high",
+            "channel": "Juros dos EUA sustentam o dólar global.",
         }] if available else [],
     }
     value.update(overrides)
@@ -156,6 +158,60 @@ class MacroReportValidationTests(unittest.TestCase):
         validated = validate_macro_report(payload, "WDO")
         self.assertIsNone(validated["sources"][0]["published_at"])
 
+    def test_source_reading_fields_are_strict(self):
+        for field, value in (
+            ("direction", "bullish"), ("impact", "extreme"),
+        ):
+            with self.subTest(field=field):
+                payload = report()
+                payload["sources"][0][field] = value
+                with self.assertRaises(OpenAIApiError) as caught:
+                    validate_macro_report(payload, "WDO")
+                self.assertIn(field, caught.exception.message)
+        payload = report()
+        payload["sources"][0]["channel"] = "x" * 301
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO")
+        self.assertIn("source channel", caught.exception.message)
+        # The per-source reading is mandatory: a v8-shaped source is rejected.
+        payload = report()
+        payload["sources"][0].pop("direction")
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO")
+        self.assertIn("source 0", caught.exception.message)
+
+    def test_source_direction_may_diverge_from_the_aggregate_bias(self):
+        payload = report()
+        payload["sources"][0]["direction"] = "supports_downside"
+        payload["sources"][0]["impact"] = "low"
+        validated = validate_macro_report(payload, "WDO")
+        self.assertEqual(validated["sources"][0]["direction"], "supports_downside")
+        self.assertEqual(validated["assessment"]["bias"], "supports_upside")
+
+    def test_opposing_high_drivers_forbid_a_directional_bias(self):
+        payload = report()
+        payload["drivers"] = [
+            {"factor": "bcb_policy", "direction": "supports_downside",
+             "detail": "Ciclo de juros ascendente no Brasil.", "channel": "DI mais alto sustenta o real.",
+             "relevance": "high"},
+            {"factor": "fed_policy", "direction": "supports_upside",
+             "detail": "Ciclo de juros descendente nos EUA.", "channel": "Juros dos EUA sustentam o dólar.",
+             "relevance": "high"},
+        ]
+        payload["assessment"]["confidence"] = "medium"
+        with self.assertRaises(OpenAIApiError) as caught:
+            validate_macro_report(payload, "WDO")
+        self.assertIn("Opposing high-relevance drivers", caught.exception.message)
+        # The same evidence is valid as a declared conflict or stagnation.
+        payload["assessment"]["bias"] = "unclear"
+        payload["assessment"]["confidence"] = "low"
+        validated = validate_macro_report(payload, "WDO")
+        self.assertEqual(validated["assessment"]["bias"], "unclear")
+        payload["assessment"]["bias"] = "neutral"
+        payload["assessment"]["confidence"] = "medium"
+        validated = validate_macro_report(payload, "WDO")
+        self.assertEqual(validated["assessment"]["bias"], "neutral")
+
     def test_driver_and_event_fields_are_bounded_and_typed(self):
         payload = report()
         payload["drivers"][0]["factor"] = "crypto"
@@ -185,7 +241,7 @@ class MacroReportValidationTests(unittest.TestCase):
             validate_macro_report(payload, "WDO")
         self.assertIn("drivers", caught.exception.message)
         payload = report()
-        payload["sources"] = payload["sources"] * 5
+        payload["sources"] = payload["sources"] * 7
         with self.assertRaises(OpenAIApiError) as caught:
             validate_macro_report(payload, "WDO")
         self.assertIn("sources", caught.exception.message)
@@ -199,7 +255,8 @@ class SocialSourceRejectionTests(unittest.TestCase):
         payload["sources"] = [{
             "title": "Publicação do mercado", "url": f"https://x.com/{handle}/status/2133987544903684192",
             "published_at": "2026-12-18T18:07:32Z", "confirmation": confirmation,
-            "relevance": "medium",
+            "relevance": "medium", "direction": "supports_downside", "impact": "medium",
+            "channel": "Publicação sem página verificável.",
         }]
         return payload
 
@@ -220,7 +277,8 @@ class SocialSourceRejectionTests(unittest.TestCase):
         payload["sources"] = [{
             "title": "Reportagem do Valor", "url": "https://valor.globo.com/economia/noticia/2026/12/18/selic.html",
             "published_at": "2026-12-18T18:07:32Z", "confirmation": "single_report",
-            "relevance": "medium",
+            "relevance": "medium", "direction": "supports_downside", "impact": "low",
+            "channel": "Expectativa de Selic alimenta o diferencial de juros.",
         }]
         result = validate_macro_report(payload, "WDO")
         self.assertEqual(result["sources"][0]["source_type"], "financial_news")

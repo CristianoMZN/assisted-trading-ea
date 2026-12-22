@@ -709,7 +709,7 @@ class OpenAIApiClientTests(unittest.TestCase):
     def test_wdo_prompt_describes_the_structured_macro_report(self):
         from backend.prompts import load_prompt
         prompt = load_prompt("news_analysis", instrument="WDO")
-        self.assertIn("macroeconomic-news-v11", prompt)
+        self.assertIn("macroeconomic-news-v12", prompt)
         self.assertIn("`assessment`", prompt)
         self.assertIn("`drivers`", prompt)
         self.assertIn("`events`", prompt)

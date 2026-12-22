@@ -21,11 +21,19 @@ O backend SHALL oferecer um comando de linha que execute a pesquisa macroeconôm
 - **THEN** o comando não pesquisa, não grava nada e orienta como habilitar o recurso
 
 ### Requirement: A pesquisa web é executada pelo backend
-O backend SHALL executar a pesquisa web do relatório em nome do agente macro, declarando as ferramentas de busca, de leitura de página e de leitura de publicações, consultando uma fonte de busca local sem chave e abrindo as páginas da lista de fontes permitidas antes de citá-las. Uma execução que não realizou nenhuma busca web com resultado SHALL falhar e SHALL NOT gravar relatório utilizável, e a evidência da pesquisa SHALL ser conservada com o registro, incluindo o que cada chamada pediu, o que respondeu e quanto texto a página entregou. O backend SHALL oferecer uma verificação prévia que confirme a fonte de busca e a capacidade do modelo de pedir a execução das ferramentas antes de uma execução completa.
+O backend SHALL executar a pesquisa web do relatório em nome do agente macro, declarando as ferramentas de busca, de leitura de página e de leitura de publicações, consultando uma fonte de busca local sem chave e abrindo as páginas da lista de fontes permitidas antes de citá-las. A busca SHALL aceitar, por consulta, um idioma opcional (`pt-BR` ou `en`) e uma janela de recência opcional (`day` ou `week`), validados de forma fechada, e SHALL separar a execução em duas fases na mesma conversa: uma fase de coleta guiada pelas ferramentas e uma fase de consolidação sem ferramentas, executada no modelo de pesquisa ou em um modelo dedicado configurável, que produz o relatório final a partir do material coletado. Uma execução que não realizou nenhuma busca web com resultado SHALL falhar e SHALL NOT gravar relatório utilizável, e a evidência da pesquisa SHALL ser conservada com o registro, incluindo o que cada chamada pediu, o idioma e a janela usados, o que respondeu e quanto texto a página entregou. O backend SHALL oferecer uma verificação prévia que confirme a fonte de busca e a capacidade do modelo de pedir a execução das ferramentas antes de uma execução completa.
 
 #### Scenario: Pesquisa executada
 - **WHEN** o agente macro pede a busca e o backend a executa
 - **THEN** o relatório é gravado com a evidência da pesquisa e pode alimentar a decisão
+
+#### Scenario: Consolidação separada da coleta
+- **WHEN** a fase de coleta termina
+- **THEN** o backend abre uma fase de consolidação sem ferramentas, no modelo dedicado quando configurado, e o relatório é validado na saída dessa fase
+
+#### Scenario: Consulta com idioma ou janela inválidos
+- **WHEN** o agente macro pede uma busca com idioma ou janela fora das enumerações aceitas
+- **THEN** a chamada é recusada sem consumir orçamento e o motivo volta ao modelo
 
 #### Scenario: Pesquisa que não aconteceu
 - **WHEN** o agente macro responde sem executar nenhuma busca
@@ -37,14 +45,18 @@ O backend SHALL executar a pesquisa web do relatório em nome do agente macro, d
 
 #### Scenario: Verificação prévia
 - **WHEN** o operador executa a verificação antes da execução completa
-- **THEN** ela informa se a fonte de busca responde e se o modelo emite as chamadas de ferramenta, sem produzir relatório
+- **THEN** ela informa se a fonte de busca responde, se o modelo emite as chamadas de ferramenta e qual modelo faz a consolidação, sem produzir relatório
 
 ### Requirement: A pesquisa confirma fato somente por página lida
-Uma página que responde sem texto legível, por ser renderizada por JavaScript, SHALL NOT confirmar fato algum. O backend SHALL reportar essa página como ilegível ao agente macro e SHALL NOT consumir o orçamento de download com ela. A busca SHALL manter uma janela de resultados mais larga que a ordem do motor entrega e ordená-la, trouxendo primeiro as fontes citáveis e por último as páginas de cotação.
+Uma página que responde sem texto legível, por ser renderizada por JavaScript, SHALL NOT confirmar fato algum. O backend SHALL reportar essa página como ilegível ao agente macro e SHALL NOT consumir o orçamento de download com ela. A busca SHALL manter uma janela de resultados mais larga que a ordem do motor entrega e ordená-la, trouxendo primeiro as fontes citáveis, depois as páginas de cotação e por último as páginas educacionais e de glossário, que não carregam fato atual.
 
 #### Scenario: Página sem texto legível
 - **WHEN** o agente macro abre uma página que responde apenas com o esqueleto do site
 - **THEN** a página é reportada como ilegível, não confirma o fato e o orçamento de download permanece disponível
+
+#### Scenario: Página educacional ou de glossário
+- **WHEN** a busca devolve uma página educacional ou de glossário (por exemplo, "o que é PTAX" ou "como operar WDO")
+- **THEN** a página é posicionada no fim do ranking e só chega ao modelo quando a lista é curta, porque não carrega fato atual
 
 #### Scenario: Fontes permitidas respondem com texto
 - **WHEN** a pesquisa abre uma fonte da lista permitida
@@ -62,7 +74,7 @@ O relatório SHALL NOT usar redes sociais como fonte. O backend SHALL NOT declar
 - **THEN** somente as ferramentas de busca e de abertura de página participam, sem leitura de contas de rede social
 
 ### Requirement: O relatório macro é estruturado e validado de forma fechada
-O relatório persistido SHALL conter um resumo executivo, uma avaliação agregada (viés, confiança, horizonte, atenção, justificativa e o que invalidaria a leitura), os fatores macro com seus canais de transmissão, o calendário econômico relevante e as fontes verificadas. O backend SHALL rejeitar relatórios que não correspondam ao esquema, que usem valores fora das enumerações, que apontem fonte fora da lista permitida ou que violem as regras de consistência da avaliação.
+O relatório persistido SHALL conter um resumo executivo, uma avaliação agregada (viés, confiança, horizonte, atenção, justificativa e o que invalidaria a leitura), os fatores macro com seus canais de transmissão, o calendário econômico relevante e as fontes verificadas, cada uma com a sua leitura individual: direção do efeito no preço do instrumento, força do impacto e canal de transmissão. O backend SHALL rejeitar relatórios que não correspondam ao esquema, que usem valores fora das enumerações, que apontem fonte fora da lista permitida ou que violem as regras de consistência da avaliação. O viés SHALL distinguir estagnação (`neutral`: leitura convergente de ausência de pressão direcional) de conflito de sinais (`unclear`: leituras opostas de peso comparável), e SHALL NOT ser direcional quando fatores de relevância alta apontarem em direções opostas.
 
 #### Scenario: Avaliação coerente
 - **WHEN** o relatório declara confiança alta
@@ -71,6 +83,14 @@ O relatório persistido SHALL conter um resumo executivo, uma avaliação agrega
 #### Scenario: Viés incerto
 - **WHEN** o relatório declara viés incerto
 - **THEN** a confiança declarada é baixa
+
+#### Scenario: Fatores de relevância alta em direções opostas
+- **WHEN** o relatório declara fatores de relevância alta apontando em direções opostas
+- **THEN** o viés não pode ser direcional: o relatório é rejeitado ou declara `neutral` (estagnação) ou `unclear` (conflito de sinais)
+
+#### Scenario: Leitura individual por fonte
+- **WHEN** o relatório cita uma fonte
+- **THEN** a fonte carrega direção, força de impacto e canal de transmissão próprios, que podem divergir do viés agregado
 
 #### Scenario: Fonte não permitida
 - **WHEN** o relatório cita uma URL fora da lista de fontes permitidas

@@ -83,10 +83,10 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertIn("state=no_relevant_news", output.getvalue())
         self.assertIn("valid_until=", output.getvalue())
         self.assertNotIn("secret", output.getvalue())
-        self.assertIn("prompt_version=macroeconomic-news-v11", output.getvalue())
+        self.assertIn("prompt_version=macroeconomic-news-v12", output.getvalue())
         self.assertIn("searches=1", output.getvalue())
         cached = MacroRepository(self.factory).latest_usable("WDO")
-        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v11")
+        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v12")
         self.assertIsNotNone(cached["report"])
         self.assertEqual(cached["report"]["assessment"]["bias"], "unclear")
 

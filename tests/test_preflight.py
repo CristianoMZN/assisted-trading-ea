@@ -12,7 +12,7 @@ class PreflightTests(unittest.TestCase):
             client.return_value.probe_research_tools = _async_value({"supported": True, "detail": "ok"})
             ok, checks = _run()
         self.assertTrue(ok)
-        self.assertEqual([item["check"] for item in checks], ["search_source", "model_tools"])
+        self.assertEqual([item["check"] for item in checks], ["search_source", "model_tools", "analyst_model"])
 
     def test_not_ready_when_the_search_source_fails(self):
         with patch("backend.preflight.SearXNGSearchSource") as source, \

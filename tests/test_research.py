@@ -38,6 +38,8 @@ def report_payload(status="available", bias="supports_upside", confidence="mediu
         "sources": [{
             "title": "Comunicado do Federal Reserve", "url": "https://www.federalreserve.gov/fato",
             "published_at": None, "confirmation": "official_confirmation", "relevance": "high",
+            "direction": "supports_upside", "impact": "high",
+            "channel": "Juros dos EUA sustentam o dólar global.",
         }] if available else [],
     }
 
@@ -84,6 +86,46 @@ class SearXNGSearchSourceTests(unittest.TestCase):
         source = SearXNGSearchSource("http://localhost:8080")
         with self.assertRaises(SearchError):
             asyncio.run(source.search("   "))
+
+    def test_language_and_time_range_reach_the_searxng_url(self):
+        import asyncio
+        captured = {}
+
+        def respond(request):
+            captured["url"] = str(request.url)
+            return httpx.Response(200, json={"results": []})
+
+        source = SearXNGSearchSource("http://localhost:8080", transport=httpx.MockTransport(respond))
+        results = asyncio.run(source.search("treasury yield", language="en", time_range="day"))
+        self.assertIn("language=en", captured["url"])
+        self.assertIn("time_range=day", captured["url"])
+        self.assertEqual(results, [])
+
+    def test_unsupported_language_and_time_range_are_rejected(self):
+        import asyncio
+        source = SearXNGSearchSource("http://localhost:8080")
+        with self.assertRaises(SearchError):
+            asyncio.run(source.search("juros", language="es"))
+        with self.assertRaises(SearchError):
+            asyncio.run(source.search("juros", time_range="month"))
+
+    def test_educational_pages_rank_below_quote_pages(self):
+        payload = {
+            "results": [
+                {"title": "O que é PTAX", "url": "https://infomoney.com.br/aprenda/o-que-e-ptax", "content": "Guia"},
+                {"title": "Dólar hoje", "url": "https://infomoney.com.br/mercado/dolar-hoje", "content": "Cotação"},
+                {"title": "Comunicado do Copom", "url": "https://www.bcb.gov.br/noticia", "content": "Fato"},
+            ],
+        }
+
+        def respond(request):
+            return httpx.Response(200, json=payload)
+
+        source = SearXNGSearchSource("http://localhost:8080", transport=httpx.MockTransport(respond))
+        import asyncio
+        results = asyncio.run(source.search("ptax"))
+        self.assertEqual([result.title for result in results],
+                         ["Comunicado do Copom", "Dólar hoje", "O que é PTAX"])
 
 
 class PageFetcherTests(unittest.TestCase):
@@ -232,7 +274,9 @@ class ResearchLoopTests(unittest.TestCase):
         self.assertEqual(result["assessment"]["bias"], "supports_upside")
         self.assertEqual(result["research"]["searches"], 1)
         self.assertTrue(result["research"]["executed"])
-        self.assertEqual(result["research"]["turns"], 2)
+        # One collection turn with tools, one collection turn that closes the
+        # collection and one consolidation turn.
+        self.assertEqual(result["research"]["turns"], 3)
         # The tool result was sent back to the model.
         second = state["bodies"][1]
         tool_messages = [message for message in second["messages"] if message.get("role") == "tool"]
@@ -241,6 +285,62 @@ class ResearchLoopTests(unittest.TestCase):
         self.assertEqual(payload["query"], "juros Fed")
         self.assertEqual(payload["results"][0]["url"], "https://www.bcb.gov.br/noticia")
         self.assertEqual(budget.searches, 1)
+        # The consolidation turn carries no tools and asks for the report.
+        consolidation = state["bodies"][2]
+        self.assertNotIn("tools", consolidation)
+        self.assertIn("FASE DE CONSOLIDAÇÃO", consolidation["messages"][-1]["content"])
+        self.assertEqual(consolidation["response_format"]["json_schema"]["name"], "macroeconomic_report")
+
+    def test_language_and_time_range_reach_the_search_source(self):
+        tool_call = {
+            "choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                    "name": "web_search", "arguments": json.dumps(
+                        {"query": "treasury yield", "language": "en", "time_range": "day"})}}],
+            }}],
+        }
+        final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
+
+        class RecordingSource(FakeSource):
+            def __init__(self):
+                self.calls = []
+
+            async def search(self, query, *, limit=None, language=None, time_range=None):
+                self.calls.append({"query": query, "language": language, "time_range": time_range})
+                return await super().search(query, limit=limit)
+
+        source = RecordingSource()
+        result, _, budget = self.execute_loop(
+            [httpx.Response(200, json=tool_call), httpx.Response(200, json=final)], source=source)
+        self.assertEqual(source.calls, [{"query": "treasury yield", "language": "en", "time_range": "day"}])
+        call = result["research"]["calls"][0]
+        self.assertEqual(call["language"], "en")
+        self.assertEqual(call["time_range"], "day")
+
+    def test_invalid_language_and_time_range_are_rejected_fail_closed(self):
+        for arguments, diagnostic in (
+            ({"query": "juros", "language": "es"}, "language"),
+            ({"query": "juros", "time_range": "month"}, "time_range"),
+        ):
+            with self.subTest(arguments=arguments):
+                tool_call = {
+                    "choices": [{"message": {
+                        "role": "assistant", "content": None,
+                        "tool_calls": [{"id": "call_1", "type": "function", "function": {
+                            "name": "web_search", "arguments": json.dumps(arguments)}}],
+                    }}],
+                }
+                final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
+                result, state, _ = self.execute_loop(
+                    [httpx.Response(200, json=tool_call), httpx.Response(200, json=final)])
+                self.assertEqual(result["status"], "available")
+                # The rejected call never consumed the search budget and told
+                # the model why the search did not run.
+                self.assertEqual(result["research"]["searches"], 0)
+                self.assertFalse(result["research"]["executed"])
+                tool_messages = [message for message in state["bodies"][1]["messages"] if message.get("role") == "tool"]
+                self.assertIn(diagnostic, tool_messages[0]["content"])
 
     def test_fetch_tool_opens_the_page_and_counts_it(self):
         tool_call = {
@@ -264,7 +364,7 @@ class ResearchLoopTests(unittest.TestCase):
         self.assertEqual(calls[0]["status"], "ok")
         self.assertGreater(calls[0]["text_length"], 400)
 
-    def test_budget_without_a_final_answer_fails_as_unavailable(self):
+    def test_budget_exhausted_during_collection_fails_as_unavailable(self):
         tool_call = {
             "choices": [{"message": {
                 "role": "assistant", "content": None,
@@ -291,7 +391,8 @@ class ResearchLoopTests(unittest.TestCase):
                 {"instrument": {"logical_symbol": "WDO"}}, source=FakeSource(),
                 fetcher=PageFetcher(ALLOWED), budget=budget))
         self.assertEqual(caught.exception.code, "invalid_model_output")
-        self.assertEqual(state["calls"], 2)
+        # Collection turn, consolidation turn and the consolidation format retry.
+        self.assertEqual(state["calls"], 3)
 
     def test_model_without_tool_calls_is_reported_as_no_research(self):
         final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
@@ -303,7 +404,7 @@ class ResearchLoopTests(unittest.TestCase):
 class FakeSource:
     """Search source returning a single deterministic result."""
 
-    async def search(self, query, *, limit=8):
+    async def search(self, query, *, limit=8, language=None, time_range=None):
         from backend.research import SearchResult
         return [SearchResult(
             title="Comunicado do Banco Central",

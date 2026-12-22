@@ -64,9 +64,12 @@ make macro-analysis INSTRUMENT=WDO
 
 ### A pesquisa web é executada pelo backend
 
-O provedor LLM configurado não oferece busca web hospedada, então o backend declara as ferramentas `web_search` e `web_fetch` como funções comuns, executa as duas localmente e devolve o resultado ao modelo, que continua a conversa até entregar o relatório.
+O provedor LLM configurado não oferece busca web hospedada, então o backend declara as ferramentas `web_search` e `web_fetch` como funções comuns, executa as duas localmente e devolve o resultado ao modelo. A execução roda em duas fases na mesma conversa:
 
-- `web_search(query)`: consulta a web pública e devolve até vinte e cinco resultados com URL, título, trechos e a marca `citable`.
+- **Fase de coleta:** o modelo conduz as ferramentas, guiado pelo catálogo de consultas por tema do prompt (intervenção do BCB, fluxo cambial, posicionamento na B3, juros e fiscal, Tesouries e Fed, dados americanos, CFTC, emergentes e commodities), até encerrar a coleta.
+- **Fase de consolidação:** o backend anexa a instrução de consolidação e faz uma chamada sem ferramentas — opcionalmente em um modelo dedicado (`OPENAI_MODEL_MACRO_ANALYST`) — que transforma o material coletado no relatório final.
+
+- `web_search(query, language, time_range)`: consulta a web pública e devolve até vinte e cinco resultados com URL, título, trechos e a marca `citable`. `language` é opcional (`pt-BR`, padrão, ou `en` para a imprensa americana e global) e `time_range` é opcional (`day` para temas intradiários, `week` para dados semanais; o padrão global é `MACRO_RESEARCH_TIME_RANGE`).
 - `web_fetch(url)`: abre a página e devolve o texto legível. Só abre URLs da lista de fontes permitidas; as demais são recusadas, e um redirecionamento para fora da lista também é recusado.
 
 A busca usa uma instância local do **SearXNG**, gratuita e sem chave de provedor:
@@ -79,7 +82,7 @@ make macro-check    # confere SearXNG e a emissão de tool calls pelo modelo
 
 A instância é definida no `docker-compose.yml` da raiz do repositório: serviço `searxng`, porta `8080`, volume do `deploy/searxng/settings.yml` e healthcheck em `/healthz`. O `make searxng` usa `docker compose up -d --wait`, então o alvo só termina quando a instância está saudável.
 
-`make macro-check` é o preflight: ele verifica que o SearXNG responde JSON e que o modelo do agente macro emite chamadas de ferramenta. Sem isso, a execução falharia no fim, depois de gastar a chamada completa.
+`make macro-check` é o preflight: ele verifica que o SearXNG responde JSON, que o modelo do agente macro emite chamadas de ferramenta e informa qual modelo faz a consolidação (`OPENAI_MODEL_MACRO_ANALYST` ou o próprio modelo de pesquisa). Sem isso, a execução falharia no fim, depois de gastar a chamada completa.
 
 O modelo do agente macro precisa suportar tool calls no provedor configurado. Modelos como `claude-haiku-5-5`, `gpt-6-luna`, `qwen3.8-max` e `kimi-k3` emitem chamadas; a família `deepseek-*` não emite nesse endpoint, e o preflight avisa.
 
@@ -88,9 +91,9 @@ O orçamento de uma execução é configurável e está no `.env`:
 | Variável | Padrão | Efeito |
 | --- | --- | --- |
 | `SEARXNG_URL` | `http://localhost:8080` | Instância local usada como fonte da busca. |
-| `MACRO_RESEARCH_MAX_SEARCHES` | `8` | Consultas web por execução. |
-| `MACRO_RESEARCH_MAX_FETCHES` | `6` | Páginas abertas por execução. |
-| `MACRO_RESEARCH_MAX_TURNS` | `12` | Turnos do modelo por execução. |
+| `MACRO_RESEARCH_MAX_SEARCHES` | `12` | Consultas web por execução. |
+| `MACRO_RESEARCH_MAX_FETCHES` | `10` | Páginas abertas por execução. |
+| `MACRO_RESEARCH_MAX_TURNS` | `16` | Turnos do modelo por execução, incluindo a consolidação. |
 | `MACRO_RESEARCH_SEARCH_TIMEOUT_SECONDS` | `20` | Tempo limite de uma consulta. |
 | `MACRO_RESEARCH_FETCH_TIMEOUT_SECONDS` | `20` | Tempo limite de um download. |
 | `MACRO_RESEARCH_FETCH_MAX_BYTES` | `2000000` | Tamanho máximo de uma página. |
@@ -102,13 +105,13 @@ O orçamento de uma execução é configurável e está no `.env`:
 | `MACRO_CALENDAR_CURRENCIES` | `USD,EUR,GBP,JPY,CNY` | Moedas mantidas no calendário. |
 | `MACRO_CORRELATION_SYMBOLS` | `DX-Y.NYB,^TNX,BZ=F` | Instrumentos lidos como contexto de mercado. |
 
-O relatório aceita no máximo quatro fontes, três fatores e três eventos; buscas além disso só aumentam a latência, então o orçamento padrão é bem maior que o necessário e existe para permitir que o modelo faça várias consultas focadas.
+O relatório aceita no máximo seis fontes, três fatores e três eventos; buscas além disso só aumentam a latência, então o orçamento padrão é maior que o necessário e existe para permitir que o modelo percorra o catálogo de temas e faça várias consultas focadas.
 
 ### O que a pesquisa faz além de uma requisição comum
 
 - **User-Agent de navegador.** As páginas são abertas com um agente de navegador: vários veículos brasileiros só devolvem texto legível quando a requisição não se anuncia como backend.
 - **Página ilegível é uma página que não confirma nada.** Uma página que responde com menos de `MACRO_RESEARCH_MIN_PAGE_CHARS` caracteres é marcada como `unreadable` — normalmente é renderizada por JavaScript, como a página de comunicados do Banco Central. O modelo vê esse status e busca outra fonte.
-- **Busca larga e ordenada.** A ordem crua do motor mistura artigo citável com página de cotação e com domínio fora da lista. A busca guarda uma janela maior e a ordena: citáveis primeiro, páginas de cotação por último.
+- **Busca larga e ordenada.** A ordem crua do motor mistura artigo citável com página de cotação e com domínio fora da lista. A busca guarda uma janela maior e a ordena: citáveis primeiro, depois páginas de cotação e, por último, páginas educacionais e de glossário (títulos e URLs com "o que é", glossário, curso, simulador), que explicam o instrumento mas não trazem fato atual.
 - **Fetch bloqueado não gasta orçamento.** Só a página efetivamente lida consome o orçamento de download; um fetch recusado ou ilegível não impede as próximas tentativas.
 - **Busca sem resultado não conta como pesquisa.** Só uma consulta que devolveu resultado marca a execução como executada. Uma execução cujas buscas falharam vira `research_unavailable`, nunca um relatório vazio.
 
@@ -135,7 +138,7 @@ O comando exige `AGENT_NEWS_ANALYSIS_ENABLED=TRUE` no `.env`; sem a variável el
 
 **Uma tentativa por registro:** quando a execução termina com `no_relevant_news` e as páginas abertas não confirmaram nenhum fato, o comando refaz a pesquisa uma vez, com o feedback do que falhou, e o orçamento continua o mesmo da execução. Cada tentativa vira um registro próprio em `macro_executions`, então o histórico mostra a tentativa vazia e a que a substituiu; a rota usa o último registro.
 
-O relatório do WDO usa a versão estruturada `macroeconomic-report-v8`: `status`, `summary`, `assessment` (viés, confiança, horizonte, atenção, racional e invalidadores), `drivers` (fatores macro com canal de transmissão), `events` (calendário econômico) e `sources` (fontes verificadas, com URL e nível de confirmação). As regras são fechadas: viés `unclear` exige confiança `low`; confiança `high` exige viés direcional, pelo menos dois fatores de relevância `high` e nenhum fator na direção oposta; `available` exige ao menos um fator e uma fonte; URL fora da lista de fontes permitidas é rejeitada. O WIN mantém a pesquisa legada de notícias até o seu prompt ser reescrito.
+O relatório do WDO usa a versão estruturada `macroeconomic-report-v9`: `status`, `summary`, `assessment` (viés, confiança, horizonte, atenção, racional e invalidadores), `drivers` (fatores macro com canal de transmissão), `events` (calendário econômico) e `sources` (até seis fontes verificadas, com URL, nível de confirmação e a leitura individual de cada página: `direction` — alta, baixa, misto ou sem direção —, `impact` — força do efeito no preço — e `channel` — o canal de transmissão). As regras são fechadas: viés `unclear` exige confiança `low`; confiança `high` exige viés direcional, pelo menos dois fatores de relevância `high` e nenhum fator na direção oposta; fatores de relevância `high` em direções opostas proíbem viés direcional (o conjunto vira `unclear`, conflito de sinais, ou `neutral`, estagnação); `available` exige ao menos um fator e uma fonte; URL fora da lista de fontes permitidas é rejeitada. A direção de uma fonte pode divergir do viés agregado: a divergência entre fontes é parte do que o agente de decisão precisa ver. O WIN mantém a pesquisa legada de notícias até o seu prompt ser reescrito.
 
 O prazo padrão de validade do relatório é de 90 minutos (`MACRO_VALIDITY_MINUTES`, de 1 a 1440) e começa quando a pesquisa termina. Um relatório sem pesquisa executada nunca é reutilizado pela rota, mesmo que esteja gravado. Ele aparece como `valid_until` na saída do comando e é revalidado a cada novo registro, sem revalidar resultados já gravados. O prazo não impede o uso: um relatório vencido continua sendo reutilizado pela rota, marcado com `stale` e com a idade em minutos.
 
@@ -197,7 +200,7 @@ O backend é agnóstico de provedor: qualquer serviço que exponha `POST {base}/
 
 O valor do header de sessão muda a cada requisição ao provedor: o Go espera um identificador estável por conversa para reaproveitar o prompt cache, então esta configuração entrega a cada chamada uma chave de cache distinta e não há reaproveitamento entre chamadas do mesmo agente.
 
-Set `OPENAI_MODEL_TECHNICAL_INTERPRETATION` and `OPENAI_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The macro report uses `OPENAI_MODEL_NEWS_ANALYSIS`, which must be a model that emits tool calls: the backend executes the `web_search` and `web_fetch` tools itself, so the provider needs no hosted search. A run that executed no web search is recorded as `research_unavailable` instead of storing an empty report.
+Set `OPENAI_MODEL_TECHNICAL_INTERPRETATION` and `OPENAI_MODEL_DECISION` to Chat Completions models supporting strict JSON-schema output. The macro report uses `OPENAI_MODEL_NEWS_ANALYSIS`, which must be a model that emits tool calls: the backend executes the `web_search` and `web_fetch` tools itself, so the provider needs no hosted search. The run has two phases on the same conversation: a collection phase driven by the tools and a tool-free consolidation turn that writes the report (optionally on `OPENAI_MODEL_MACRO_ANALYST`). A run that executed no web search is recorded as `research_unavailable` instead of storing an empty report.
 
 ## Contrato de entrada e saída
 
@@ -285,9 +288,9 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `ANALYSIS_RETENTION_DAYS` | `30` | Retention period (1–3650 days). |
 | `MACRO_VALIDITY_MINUTES` | `90` | Validity recorded by the separate macro refresh command (1–1440 minutes). |
 | `SEARXNG_URL` | `http://localhost:8080` | Local SearXNG instance used as the web search source of the macro report. |
-| `MACRO_RESEARCH_MAX_SEARCHES` | `8` | Web searches allowed in one macro research run. |
-| `MACRO_RESEARCH_MAX_FETCHES` | `6` | Pages allowed in one macro research run. |
-| `MACRO_RESEARCH_MAX_TURNS` | `12` | Model turns allowed in one macro research run. |
+| `MACRO_RESEARCH_MAX_SEARCHES` | `12` | Web searches allowed in one macro research run. |
+| `MACRO_RESEARCH_MAX_FETCHES` | `10` | Pages allowed in one macro research run. |
+| `MACRO_RESEARCH_MAX_TURNS` | `16` | Model turns allowed in one macro research run (collection plus consolidation). |
 | `MACRO_RESEARCH_SEARCH_LIMIT` | `25` | Results kept by one search before ranking. |
 | `MACRO_RESEARCH_TIME_RANGE` | `week` | Recency filter of the search: `day`, `week`, `month`, `year` or `none`. |
 | `MACRO_RESEARCH_MIN_PAGE_CHARS` | `400` | Readable text below this size marks the page as unreadable. |
@@ -303,6 +306,7 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `AGENT_TECHNICAL_INTERPRETATION_ENABLED` | `true` | Run the technical interpretation subagent. |
 | `OPENAI_API_BASE_URL` | `https://openrouter.ai/api/v1` | Base URL of any OpenAI-compatible chat-completions provider. |
 | `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the macro report. It must emit tool calls: the backend executes `web_search` and `web_fetch` itself. |
+| `OPENAI_MODEL_MACRO_ANALYST` | unset | Optional dedicated model for the macro consolidation turn; unset follows `OPENAI_MODEL_NEWS_ANALYSIS`. |
 | `OPENAI_MODEL_TECHNICAL_INTERPRETATION` | unset | Model for the technical interpretation agent. |
 | `OPENAI_MODEL_DECISION` | unset | Model for the decision agent. |
 | `OPENAI_MODEL` | unset | Fallback for all three agents when the agent-specific model is blank. |

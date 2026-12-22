@@ -82,7 +82,8 @@ class MacroExecution(Base):
     state: Mapped[str] = mapped_column(String(32), nullable=False)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     items: Mapped[list | None] = mapped_column(JSON, nullable=True)
-    # Structured macroeconomic report (v8); null for legacy records.
+    # Structured macroeconomic report (current schema, v9); null for legacy
+    # records.
     report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     # Evidence of the web research that produced the report.
     research: Mapped[dict | None] = mapped_column(JSON, nullable=True)

@@ -131,7 +131,7 @@ class MacroRepository:
         stored_items = None
         stored_summary = summary
         if "assessment" in result:
-            # Structured report (v8): the client adds the model identifier and
+            # Structured report (v9): the client adds the model identifier and
             # the tool-use counter, which are not part of the report itself.
             payload = {key: value for key, value in result.items() if key not in ("tool_use", "model_id", "research")}
             content = _validated_report(instrument, payload)
