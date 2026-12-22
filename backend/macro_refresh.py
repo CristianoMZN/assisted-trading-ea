@@ -18,7 +18,6 @@ from backend.openai_api import MACRO_CITABLE_DOMAINS, OpenAIApiClient, OpenAIApi
 from backend.prompts import prompt_version
 from backend.research import PageFetcher, ResearchBudget, SearXNGSearchSource
 from backend.secrets import ProviderCredentialStore
-from backend.xreader import XReader
 
 
 logger = logging.getLogger(__name__)
@@ -43,10 +42,9 @@ TOOLS_REQUIRED_FEEDBACK = (
 # the run produced no fact, but the research itself was incomplete.
 BLOCKED_PAGES_FEEDBACK = (
     "As páginas abertas na execução anterior não confirmaram nenhum fato: {pages}. "
-    "Refaça a pesquisa com outras consultas, abra páginas de fontes permitidas que "
-    "respondam com texto legível e use x_timeline para as contas monitoradas. Não "
-    "declare status unavailable: se realmente não houver fato material, use "
-    "no_relevant_news com as listas vazias."
+    "Refaça a pesquisa com outras consultas e abra páginas de fontes permitidas que "
+    "respondam com texto legível. Não declare status unavailable: se realmente não "
+    "houver fato material, use no_relevant_news com as listas vazias."
 )
 
 
@@ -82,7 +80,6 @@ async def _run_backend_research(
     """
     source = SearXNGSearchSource()
     fetcher = PageFetcher(MACRO_CITABLE_DOMAINS)
-    x_reader = XReader()
     # The budget belongs to the run, not to an attempt: the retry may not
     # double the research the run is allowed to perform.
     budget = ResearchBudget()
@@ -91,7 +88,7 @@ async def _run_backend_research(
     async def attempt(attempt_context: dict) -> tuple[dict, dict]:
         first_call = len(budget.calls)
         result = await client.research_macro(
-            attempt_context, source=source, fetcher=fetcher, budget=budget, x_reader=x_reader
+            attempt_context, source=source, fetcher=fetcher, budget=budget
         )
         research = dict(result.get("research") or {})
         research["calls"] = list(budget.calls[first_call:])

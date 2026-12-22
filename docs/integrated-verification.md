@@ -41,7 +41,7 @@ Verificação registrada para o contrato 1.5, com a pesquisa web executada pelo 
 - Execução real ponta a ponta: `make macro-analysis INSTRUMENT=WDO` produziu `state=available` com 2 buscas e 5 downloads, gravando um relatório com fato verificado, canal de transmissão e fontes dentro da lista permitida; a evidência da pesquisa ficou persistida com o registro.
 - Consumo pela rota: `POST /v1/analyze` reutilizou o relatório real, publicou o bloco `macroeconomic_news` com a avaliação e a evidência da pesquisa, entregou `macro_context` ao DECISION e gravou o `macro_execution_id`.
 - Falha honesta: uma execução sem nenhuma busca web falha com `research_unavailable`, não grava relatório utilizável e o registro anterior não é reutilizado como pesquisa atual; a evidência da pesquisa é a garantia disso.
-- Fontes: URL fora da lista, página redirecionada para fora da lista, esquema não HTTPS e credenciais na URL são recusados; fonte de rede social só é aceita como `unverified_rumor`, sem direção e com relevância no máximo média, e um relatório só com rumores é `unclear` com confiança `low`.
+- Fontes: URL fora da lista, página redirecionada para fora da lista, esquema não HTTPS e credenciais na URL são recusados; fontes de rede social (`x.com`/`twitter.com`) são rejeitadas como fonte e um relatório com fonte social é descartado.
 - Preflight: `make macro-check` informa se a fonte de busca responde e se o modelo emite chamadas de ferramenta, sem produzir relatório.
 - Compose: `tests/test_compose.py` verifica o serviço declarado, a porta, o volume do `settings.yml`, o healthcheck compatível com a imagem, o formato JSON do SearXNG e o uso de `docker compose` no `Makefile`.
 

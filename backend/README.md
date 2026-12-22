@@ -64,11 +64,10 @@ make macro-analysis INSTRUMENT=WDO
 
 ### A pesquisa web é executada pelo backend
 
-O provedor LLM configurado não oferece busca web hospedada, então o backend declara as ferramentas `web_search`, `web_fetch` e `x_timeline` como funções comuns, executa as três localmente e devolve o resultado ao modelo, que continua a conversa até entregar o relatório.
+O provedor LLM configurado não oferece busca web hospedada, então o backend declara as ferramentas `web_search` e `web_fetch` como funções comuns, executa as duas localmente e devolve o resultado ao modelo, que continua a conversa até entregar o relatório.
 
 - `web_search(query)`: consulta a web pública e devolve até vinte e cinco resultados com URL, título, trechos e a marca `citable`.
 - `web_fetch(url)`: abre a página e devolve o texto legível. Só abre URLs da lista de fontes permitidas; as demais são recusadas, e um redirecionamento para fora da lista também é recusado.
-- `x_timeline(account)`: lê as publicações mais recentes de uma conta monitorada do X, com o texto, o horário exato e o permalink.
 
 A busca usa uma instância local do **SearXNG**, gratuita e sem chave de provedor:
 
@@ -99,10 +98,6 @@ O orçamento de uma execução é configurável e está no `.env`:
 | `MACRO_RESEARCH_TIME_RANGE` | `week` | Filtro de recência da busca (`day`, `week`, `month`, `year`, `none`). |
 | `MACRO_RESEARCH_MIN_PAGE_CHARS` | `400` | Texto mínimo para a página contar como legível. |
 | `MACRO_RESEARCH_USER_AGENT` | navegador | Agente usado para abrir as páginas. |
-| `MACRO_RESEARCH_MAX_X_CALLS` | `4` | Contas monitoradas lidas por execução. |
-| `MACRO_X_MAX_TWEETS` | `5` | Publicações por conta. |
-| `MACRO_X_TIMEOUT_SECONDS` | `45` | Tempo limite da leitura de uma conta. |
-| `JINA_API_KEY` | vazio | Chave opcional do proxy de texto legível. |
 | `MACRO_CALENDAR_URL` | feed público | Feed do calendário econômico. |
 | `MACRO_CALENDAR_CURRENCIES` | `USD,EUR,GBP,JPY,CNY` | Moedas mantidas no calendário. |
 | `MACRO_CORRELATION_SYMBOLS` | `DX-Y.NYB,^TNX,BZ=F` | Instrumentos lidos como contexto de mercado. |
@@ -117,21 +112,9 @@ O relatório aceita no máximo quatro fontes, três fatores e três eventos; bus
 - **Fetch bloqueado não gasta orçamento.** Só a página efetivamente lida consome o orçamento de download; um fetch recusado ou ilegível não impede as próximas tentativas.
 - **Busca sem resultado não conta como pesquisa.** Só uma consulta que devolveu resultado marca a execução como executada. Uma execução cujas buscas falharam vira `research_unavailable`, nunca um relatório vazio.
 
-### Contas monitoradas do X
+### Fontes de rede social
 
-O perfil público do X é renderizado por JavaScript: uma requisição HTTP comum devolve apenas o cabeçalho do perfil, sem nenhuma publicação. O backend lê as contas monitoradas por um proxy de texto legível, que renderiza a página e responde em markdown. O resultado não é determinístico entre duas renderizações, então o leitor combina as duas: o markdown traz o corpo da publicação e a página renderizada traz o identificador, um por publicação. O identificador é um *snowflake*, e o horário exato de publicação sai dele — sem depender da idade relativa escrita na tela.
-
-As contas são configuradas com o nível de confiança que elas carregam:
-
-| Tier | Papel no relatório |
-| --- | --- |
-| `official` | A publicação é **pista**. A fonte citada é a página oficial aberta com `web_fetch`; o permalink da conta oficial não pode ser citado. |
-| `wire` | A publicação **é** a reportagem original: pode ser citada com `confirmation` `single_report` e relevância no máximo média. |
-| `rumor` | Comentário opinativo: só com `confirmation` `unverified_rumor`, relevância no máximo média, e nunca define viés nem sozinho. |
-
-Conta fora da lista monitorada é rejeitada na validação do relatório, e o relatório inteiro é descartado. Publicação sem permalink não tem horário verificável: ela serve como pista, nunca como fonte.
-
-O tier padrão cobre `@BancoCentralBR`, `@MinFazenda`, `@federalreserve`, `@WhiteHouse` e `@POTUS` como `official`; `@DeItaone`, `@FinancialJuice` e `@FirstSquawk` como `wire`; `@zerohedge` como `rumor`.
+O relatório não usa redes sociais como fonte. Perfis públicos do X são renderizados por JavaScript e recusam a leitura anônima, então nenhuma publicação de rede social é verificável pelo leitor comum de páginas — e um fato citado sem leitura não é evidência. A pesquisa se apoia em `web_search` e `web_fetch` sobre a lista de fontes permitidas, e o validador do relatório rejeita qualquer fonte de domínio `x.com`/`twitter.com`: uma URL social faz o relatório inteiro ser descartado. Se uma alegação circular em rede social, o fato só entra quando uma página da lista permitida o confirmar.
 
 ### Calendário econômico e contexto de mercado
 
@@ -144,7 +127,7 @@ Os dois endpoints são públicos e recusam as chamadas que chegam perto demais. 
 
 ### Rotina pré-mercado
 
-A rotina humana das 08h00 às 08h50 — ler as manchetes do dia, conferir o calendário e o fechamento dos mercados asiáticos e europeus — continua válida e complementa a execução automática. As contas do X listadas acima são lidas pelo próprio backend a cada execução, então a rotina humana serve para o contexto que o backend ainda não tem (a pauta do dia em português).
+A rotina humana das 08h00 às 08h50 — ler as manchetes do dia, conferir o calendário e o fechamento dos mercados asiáticos e europeus — continua válida e complementa a execução automática. A rotina humana serve para o contexto que o backend ainda não tem (a pauta do dia em português).
 
 O comando exige `AGENT_NEWS_ANALYSIS_ENABLED=TRUE` no `.env`; sem a variável ele sai com falha e orienta a habilitá-la. Com a variável ativa, o comando executa a pesquisa web, valida o relatório de forma fechada e grava o resultado em `macro_executions` (append-only) com instrumento, estado, resumo, relatório estruturado, evidência da pesquisa, horário de coleta, validade, modelo e versão do prompt. A saída informa instrumento, estado, identificador do registro, validade, idade, versão do prompt, formato do relatório, o número de buscas e downloads e o número de tentativas, sem expor credenciais. Em caso de falha o comando sai com código 1, não grava contexto parcial e não prolonga a validade do resultado anterior.
 
@@ -309,10 +292,6 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `MACRO_RESEARCH_TIME_RANGE` | `week` | Recency filter of the search: `day`, `week`, `month`, `year` or `none`. |
 | `MACRO_RESEARCH_MIN_PAGE_CHARS` | `400` | Readable text below this size marks the page as unreadable. |
 | `MACRO_RESEARCH_USER_AGENT` | browser agent | User agent used to open pages. |
-| `MACRO_RESEARCH_MAX_X_CALLS` | `4` | Monitored accounts read in one macro research run. |
-| `MACRO_X_MAX_TWEETS` | `5` | Posts contributed by one account. |
-| `MACRO_X_TIMEOUT_SECONDS` | `45` | Timeout of one account read. |
-| `JINA_API_KEY` | unset | Optional key of the readable-text proxy. |
 | `MACRO_CALENDAR_URL` | public feed | Economic calendar feed used by the report events. |
 | `MACRO_CALENDAR_CURRENCIES` | `USD,EUR,GBP,JPY,CNY` | Currencies kept in the economic calendar. |
 | `MACRO_CORRELATION_SYMBOLS` | `DX-Y.NYB,^TNX,BZ=F` | Market instruments read as macro context. |
@@ -323,7 +302,7 @@ Para HTTP 200 no_signal, os reason_code implementados são:
 | `AGENT_NEWS_ANALYSIS_ENABLED` | unset | Enables the persisted macroeconomic context: the manual `refresh-macro` command and the reuse of the stored report by DECISION. Absent means disabled. The live news agent is always inactive online. |
 | `AGENT_TECHNICAL_INTERPRETATION_ENABLED` | `true` | Run the technical interpretation subagent. |
 | `OPENAI_API_BASE_URL` | `https://openrouter.ai/api/v1` | Base URL of any OpenAI-compatible chat-completions provider. |
-| `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the macro report. It must emit tool calls: the backend executes `web_search`, `web_fetch` and `x_timeline` itself. |
+| `OPENAI_MODEL_NEWS_ANALYSIS` | unset | Model for the macro report. It must emit tool calls: the backend executes `web_search` and `web_fetch` itself. |
 | `OPENAI_MODEL_TECHNICAL_INTERPRETATION` | unset | Model for the technical interpretation agent. |
 | `OPENAI_MODEL_DECISION` | unset | Model for the decision agent. |
 | `OPENAI_MODEL` | unset | Fallback for all three agents when the agent-specific model is blank. |

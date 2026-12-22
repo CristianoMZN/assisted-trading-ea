@@ -281,64 +281,7 @@ class ResearchLoopTests(unittest.TestCase):
                 fetcher=PageFetcher(ALLOWED), budget=budget))
         self.assertEqual(caught.exception.code, "research_unavailable")
 
-    def test_account_tool_reads_the_timeline_of_a_monitored_account(self):
-        from backend.xreader import XPost
-
-        class FakeReader:
-            def __init__(self):
-                self.reads = []
-
-            async def read(self, handle, tier):
-                self.reads.append((handle, tier))
-                return [XPost(
-                    handle=handle, tier=tier, text="Fed sinaliza juros mais altos.",
-                    url=f"https://x.com/{handle}/status/2133987544903684192",
-                    published_at="2026-12-18T18:07:32Z", status_id="2133987544903684192",
-                )]
-
-        tool_call = {
-            "choices": [{"message": {
-                "role": "assistant", "content": None,
-                "tool_calls": [{"id": "call_1", "type": "function", "function": {
-                    "name": "x_timeline", "arguments": json.dumps({"account": "DeItaone"})}}],
-            }}],
-        }
-        final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
-        reader = FakeReader()
-        import asyncio
-        client, state = self.client([httpx.Response(200, json=tool_call), httpx.Response(200, json=final)])
-        budget = ResearchBudget(max_searches=3, max_fetches=2, max_turns=4)
-        result = asyncio.run(client.research_macro(
-            {"instrument": {"logical_symbol": "WDO"}}, source=FakeSource(),
-            fetcher=PageFetcher(ALLOWED), budget=budget, x_reader=reader))
-        self.assertEqual(reader.reads, [("DeItaone", "wire")])
-        tool_messages = [message for message in state["bodies"][1]["messages"] if message.get("role") == "tool"]
-        payload = json.loads(tool_messages[0]["content"])
-        self.assertEqual(payload["account"], "DeItaone")
-        self.assertEqual(payload["tier"], "wire")
-        self.assertEqual(payload["posts"][0]["published_at"], "2026-12-18T18:07:32Z")
-        self.assertEqual(result["research"]["x_calls"], 1)
-
-    def test_account_outside_the_monitored_list_is_refused(self):
-        tool_call = {
-            "choices": [{"message": {
-                "role": "assistant", "content": None,
-                "tool_calls": [{"id": "call_1", "type": "function", "function": {
-                    "name": "x_timeline", "arguments": json.dumps({"account": "contaqualquer"})}}],
-            }}],
-        }
-        final = {"choices": [{"message": {"role": "assistant", "content": json.dumps(report_payload())}}]}
-        import asyncio
-        client, state = self.client([httpx.Response(200, json=tool_call), httpx.Response(200, json=final)])
-        budget = ResearchBudget(max_searches=3, max_fetches=2, max_turns=4)
-        asyncio.run(client.research_macro(
-            {"instrument": {"logical_symbol": "WDO"}}, source=FakeSource(),
-            fetcher=PageFetcher(ALLOWED), budget=budget))
-        tool_messages = [message for message in state["bodies"][1]["messages"] if message.get("role") == "tool"]
-        payload = json.loads(tool_messages[0]["content"])
-        self.assertIn("not monitored", payload["error"])
-
-    def test_invalid_report_is_retried_once_and_then_rejected(self):
+    def test_budget_without_a_final_answer_fails_as_unavailable(self):
         broken = {"choices": [{"message": {"role": "assistant", "content": json.dumps({"status": "available"})}}]}
         import asyncio
         client, state = self.client([httpx.Response(200, json=broken)])

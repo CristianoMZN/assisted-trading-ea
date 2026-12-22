@@ -23,7 +23,6 @@ from backend.config import (
     macro_research_max_fetches,
     macro_research_max_searches,
     macro_research_max_turns,
-    macro_research_max_x_calls,
     macro_research_min_page_chars,
     macro_research_search_limit,
     macro_research_search_timeout_seconds,
@@ -74,31 +73,6 @@ RESEARCH_TOOLS = [
         },
     },
 ]
-
-# Tool that reads the timeline of a monitored X account. It is declared apart
-# because the monitored accounts come from the configuration and the model
-# must know which handles it may ask for.
-X_TIMELINE_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "x_timeline",
-        "description": (
-            "Read the latest posts of one monitored X account and return their "
-            "text, their exact publication time and their permalink. A post of "
-            "an official account is a lead: open the official page with "
-            "web_fetch and cite that page. A post of a wire account may be "
-            "cited directly. A post of a rumour account never carries a "
-            "directional view."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "account": {"type": "string", "minLength": 1, "maxLength": 40},
-            },
-            "required": ["account"],
-        },
-    },
-}
 
 
 @dataclass(frozen=True)
@@ -346,17 +320,14 @@ class ResearchBudget:
         max_searches: int | None = None,
         max_fetches: int | None = None,
         max_turns: int | None = None,
-        max_x_calls: int | None = None,
     ):
         self.max_searches = max_searches if max_searches is not None else macro_research_max_searches()
         self.max_fetches = max_fetches if max_fetches is not None else macro_research_max_fetches()
         self.max_turns = max_turns if max_turns is not None else macro_research_max_turns()
-        self.max_x_calls = max_x_calls if max_x_calls is not None else macro_research_max_x_calls()
         self.searches = 0
         self.searched = 0
         self.fetches = 0
         self.readable_fetches = 0
-        self.x_calls = 0
         self.turns = 0
         self.calls: list[dict] = []
 
@@ -368,9 +339,6 @@ class ResearchBudget:
 
     def allow_turn(self) -> bool:
         return self.turns < self.max_turns
-
-    def allow_x_call(self) -> bool:
-        return self.x_calls < self.max_x_calls
 
     def record_search(self, query: str, *, results: int, error: str | None = None) -> None:
         """Record one web search attempt and its outcome."""
@@ -392,16 +360,6 @@ class ResearchBudget:
             "detail": detail[:200],
         })
 
-    def record_x(self, handle: str, *, status: str, posts: int, detail: str = "") -> None:
-        """Record one X account read and its outcome."""
-        self.calls.append({
-            "tool": "x_timeline",
-            "account": handle,
-            "status": status,
-            "posts": posts,
-            "detail": detail[:200],
-        })
-
     def evidence(self) -> dict:
         """Return the auditable evidence of the research performed."""
         return {
@@ -409,11 +367,9 @@ class ResearchBudget:
             "searched": self.searched,
             "fetches": self.fetches,
             "readable_fetches": self.readable_fetches,
-            "x_calls": self.x_calls,
             "turns": self.turns,
             "max_searches": self.max_searches,
             "max_fetches": self.max_fetches,
-            "max_x_calls": self.max_x_calls,
             "max_turns": self.max_turns,
             "executed": self.searched > 0,
             "calls": self.calls,

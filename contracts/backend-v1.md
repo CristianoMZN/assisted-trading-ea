@@ -211,7 +211,7 @@ DECISION e a interpretação técnica só rodam quando AGENT_DECISION_ENABLED es
 
 O comando manual `refresh-macro` (atalho `make macro-analysis INSTRUMENT=WDO`) pesquisa fatos macroeconômicos, valida o relatório e o grava no banco local. A requisição HTTP nunca pesquisa: quando `AGENT_NEWS_ANALYSIS_ENABLED` está `true`, o backend reutiliza o último relatório armazenado do **mesmo** instrumento e o entrega ao DECISION como bloco de evidência `macroeconomic_news` e como `macro_context` no contexto do DECISION. O relatório gerado para outro instrumento nunca é usado.
 
-A pesquisa web é executada pelo próprio backend: ele declara as ferramentas `web_search`, `web_fetch` e `x_timeline` como funções comuns, consulta uma instância local do SearXNG, abre as páginas da lista de fontes permitidas e lê as publicações das contas monitoradas do X, devolvendo o resultado ao modelo. Uma execução que não realizou nenhuma busca web falha com `research_unavailable` e não grava relatório: um relatório sem pesquisa executada nunca é reutilizado pela rota, mesmo que esteja gravado.
+A pesquisa web é executada pelo próprio backend: ele declara as ferramentas `web_search` e `web_fetch` como funções comuns, consulta uma instância local do SearXNG, abre as páginas da lista de fontes permitidas e devolve o resultado ao modelo. Uma execução que não realizou nenhuma busca web falha com `research_unavailable` e não grava relatório: um relatório sem pesquisa executada nunca é reutilizado pela rota, mesmo que esteja gravado.
 
 Uma execução que termina com `no_relevant_news` e cujas páginas abertas não confirmaram nenhum fato é refeita uma vez, com o feedback do que falhou e o mesmo orçamento; cada tentativa é gravada como registro próprio, e a rota reutiliza o último.
 
@@ -221,7 +221,7 @@ O relatório é estruturado (versão `macroeconomic-report-v8`): `status`, `summ
 
 As fontes citáveis são fontes oficiais e imprensa financeira estabelecida. Uma página que responde sem texto legível — normalmente renderizada por JavaScript — é marcada como `unreadable` e não confirma fato nenhum.
 
-As redes sociais entram pelo tier da conta monitorada, e o tier é validado na gravação: uma conta `official` não pode ser citada (a fonte citada é a página oficial aberta), uma conta `wire` pode ser citada como `single_report` com relevância no máximo média, e uma conta `rumor` só pode ser citada como `unverified_rumor`, com relevância no máximo média e sem direção. Um relatório cujas fontes são só rumores é obrigatoriamente `unclear` com confiança `low`, e uma conta fora da lista monitorada faz o relatório inteiro ser descartado.
+Redes sociais não são fonte do relatório: nenhuma ferramenta lê publicações de rede social, e uma fonte de domínio `x.com`/`twitter.com` é rejeitada na gravação, descartando o relatório inteiro. O valor `unverified_rumor` continua existindo para alegações de veículo permitido, e um fato que circule em rede social só entra no relatório quando uma página da lista permitida o confirmar.
 
 O calendário econômico do relatório traz o horário de Brasília, o nível de impacto, a projeção e a leitura anterior de cada evento; o feed não traz eventos do Brasil nem o valor atual, e um evento só recebe `state: released` quando o valor atual foi confirmado em uma página aberta. As cotações de índice do dólar, treasury de dez anos e petróleo são contexto de mercado: nunca entram na lista de fontes do relatório nem viram fator sozinhas.
 

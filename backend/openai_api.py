@@ -20,7 +20,6 @@ import httpx
 
 from backend.config import (
     DEFAULT_OPENAI_API_BASE_URL,
-    macro_x_accounts,
     openai_api_base_url,
     openai_api_max_tokens,
     openai_api_model,
@@ -30,17 +29,14 @@ from backend.config import (
     openai_api_timeout_seconds,
 )
 from backend.prompts import build_user_prompt, load_prompt
-from backend.research import RESEARCH_TOOLS, X_TIMELINE_TOOL, SearchError
+from backend.research import RESEARCH_TOOLS, SearchError
 from backend.sources import (
     MACRO_CITABLE_DOMAINS,
     MACRO_NEWS_DOMAINS,
     MACRO_PRESS_DOMAINS,
     MACRO_PRIMARY_DOMAINS,
     MACRO_SOCIAL_DOMAINS,
-    MACRO_X_CONFIRMATION_BY_TIER,
-    MACRO_X_TIERS,
 )
-from backend.xreader import XReadError
 
 
 logger = logging.getLogger(__name__)
@@ -147,7 +143,6 @@ __all__ = [
     "MACRO_CITABLE_DOMAINS",
     "MACRO_PRIMARY_DOMAINS",
     "MACRO_SOCIAL_DOMAINS",
-    "MACRO_X_TIERS",
     "OpenAIApiClient",
     "OpenAIApiError",
     "validate_macro_report",
@@ -622,7 +617,6 @@ class OpenAIApiClient:
         source,
         fetcher,
         budget,
-        x_reader=None,
     ) -> dict:
         """Run the macro research with web tools executed by the backend.
 
@@ -692,7 +686,7 @@ class OpenAIApiClient:
             messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls})
             for call in tool_calls:
                 answer = await self._execute_research_tool(
-                    call, source=source, fetcher=fetcher, budget=budget, x_reader=x_reader
+                    call, source=source, fetcher=fetcher, budget=budget
                 )
                 messages.append({
                     "role": "tool",
@@ -707,18 +701,10 @@ class OpenAIApiClient:
         )
 
     def _research_tools(self) -> list[dict]:
-        """Return the tools the model may call, with the monitored accounts."""
-        accounts = macro_x_accounts()
-        tools = list(RESEARCH_TOOLS)
-        if not accounts:
-            return tools
-        listing = ", ".join(f"{handle} ({tier})" for handle, tier in accounts)
-        tool = json.loads(json.dumps(X_TIMELINE_TOOL))
-        tool["function"]["description"] += f" Monitored accounts: {listing}."
-        tools.append(tool)
-        return tools
+        """Return the tools the model may call."""
+        return list(RESEARCH_TOOLS)
 
-    async def _execute_research_tool(self, call: dict, *, source, fetcher, budget, x_reader=None) -> dict:
+    async def _execute_research_tool(self, call: dict, *, source, fetcher, budget) -> dict:
         """Execute one research tool requested by the model."""
         function = call.get("function") if isinstance(call, dict) else None
         name = function.get("name") if isinstance(function, dict) else None
@@ -754,30 +740,6 @@ class OpenAIApiClient:
                 budget.readable_fetches += 1
             budget.record_fetch(url, status=page.status, text_length=len(page.text), detail=page.detail)
             return page.as_tool_payload()
-        if name == "x_timeline":
-            account = str(arguments.get("account") or "").strip().lstrip("@")
-            if not account:
-                return {"error": "The x_timeline tool requires an account."}
-            tiers = {handle.lower(): tier for handle, tier in macro_x_accounts()}
-            tier = tiers.get(account.lower())
-            if tier is None:
-                return {"error": f"The account {account} is not monitored."}
-            if not budget.allow_x_call():
-                return {"error": "The account read budget of this run is exhausted."}
-            if x_reader is None:
-                return {"error": "The account reader is not available in this run."}
-            budget.x_calls += 1
-            try:
-                posts = await x_reader.read(account, tier)
-            except XReadError as exc:
-                budget.record_x(account, status="error", posts=0, detail=str(exc))
-                return {"error": str(exc), "account": account}
-            budget.record_x(account, status="ok", posts=len(posts))
-            return {
-                "account": account,
-                "tier": tier,
-                "posts": [post.as_tool_payload() for post in posts],
-            }
         return {"error": f"Unknown research tool: {name}"}
 
     async def interpret_technical(self, context: dict) -> dict:
@@ -833,88 +795,25 @@ def validate_technical_interpretation(value: Any) -> dict:
     return value
 
 
-def _macro_source_host(url: object) -> tuple[str, bool, bool]:
-    """Return the verified host of a macro source, its official and social flags."""
+def _macro_source_host(url: object) -> tuple[str, bool]:
+    """Return the verified host of a macro source and its official flag.
+
+    Social networks are rejected: they are not on the allowed source list.
+    """
     try:
         parsed_url = urlsplit(url if isinstance(url, str) else "")
     except ValueError:
         parsed_url = urlsplit("")
     host = (parsed_url.hostname or "").lower()
     citable = any(host == domain or host.endswith("." + domain) for domain in MACRO_CITABLE_DOMAINS)
-    social = any(host == domain or host.endswith("." + domain) for domain in MACRO_SOCIAL_DOMAINS)
-    if parsed_url.scheme != "https" or parsed_url.username or parsed_url.password or not (citable or social):
+    if parsed_url.scheme != "https" or parsed_url.username or parsed_url.password or not citable:
         raise OpenAIApiError(
             "invalid_model_output",
             "A macroeconomic source URL is outside the allowed source list.",
             retryable=False,
         )
     primary = any(host == domain or host.endswith("." + domain) for domain in MACRO_PRIMARY_DOMAINS)
-    return host, primary, social
-
-
-def _social_handle(url: object) -> str | None:
-    """Return the account handle of a social permalink, when it has one."""
-    try:
-        parsed_url = urlsplit(url if isinstance(url, str) else "")
-    except ValueError:
-        return None
-    if parsed_url.scheme != "https":
-        return None
-    host = (parsed_url.hostname or "").lower()
-    if not any(host == domain or host.endswith("." + domain) for domain in MACRO_SOCIAL_DOMAINS):
-        return None
-    parts = [part for part in parsed_url.path.split("/") if part]
-    if len(parts) < 2:
-        return None
-    return parts[0].lstrip("@")
-
-
-def monitored_x_accounts() -> dict[str, str]:
-    """Return the monitored X accounts indexed by their lowercased handle."""
-    from backend.config import macro_x_accounts
-
-    return {handle.lower(): tier for handle, tier in macro_x_accounts()}
-
-
-def _validate_social_source(
-    url: object, confirmation: str, relevance: str, index: int,
-    accounts: dict[str, str],
-) -> str:
-    """Return the trust tier of a cited social post, enforcing its rules."""
-    handle = _social_handle(url)
-    if handle is None:
-        raise OpenAIApiError(
-            "invalid_model_output",
-            f"Macroeconomic report source {index} is not a social post permalink.",
-            retryable=False,
-        )
-    tier = accounts.get(handle.lower())
-    if tier is None:
-        raise OpenAIApiError(
-            "invalid_model_output",
-            f"Macroeconomic report source {index} cites an account that is not monitored.",
-            retryable=False,
-        )
-    allowed = MACRO_X_CONFIRMATION_BY_TIER.get(tier, ())
-    if not allowed:
-        raise OpenAIApiError(
-            "invalid_model_output",
-            f"Macroeconomic report source {index} cites an official account; cite the official page instead.",
-            retryable=False,
-        )
-    if confirmation not in allowed:
-        raise OpenAIApiError(
-            "invalid_model_output",
-            f"Macroeconomic report source {index} has a confirmation level the account tier does not allow.",
-            retryable=False,
-        )
-    if tier == "rumor" and relevance == "high":
-        raise OpenAIApiError(
-            "invalid_model_output",
-            f"Macroeconomic report source {index} comes from a rumour account and cannot carry high relevance.",
-            retryable=False,
-        )
-    return tier
+    return host, primary
 
 
 def _macro_text(value: object, field: str, limit: int, *, allow_empty: bool = False) -> str:
@@ -941,12 +840,10 @@ def _macro_timestamp(value: object) -> str | None:
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def validate_macro_report(value: Any, instrument: str | None = None, *, x_accounts: dict[str, str] | None = None) -> dict:
+def validate_macro_report(value: Any, instrument: str | None = None) -> dict:
     """Validate the structured macroeconomic report (v8) fail-closed."""
     if instrument not in ("WIN", "WDO"):
         raise OpenAIApiError("invalid_model_output", "A WIN or WDO instrument is required for macro research.", retryable=False)
-    if x_accounts is None:
-        x_accounts = monitored_x_accounts()
     expected = set(MACRO_REPORT_SCHEMA["properties"])
     if not isinstance(value, dict) or set(value) != expected:
         if isinstance(value, dict):
@@ -1024,22 +921,16 @@ def validate_macro_report(value: Any, instrument: str | None = None, *, x_accoun
         title = _macro_text(source["title"], "source title", 240)
         if isinstance(source["url"], str) and len(source["url"]) > 1000:
             raise OpenAIApiError("invalid_model_output", "A macroeconomic source URL exceeds 1000 characters.", retryable=False)
-        host, is_primary, is_social = _macro_source_host(source["url"])
+        host, is_primary = _macro_source_host(source["url"])
         if source["confirmation"] not in MACRO_CONFIRMATION_VALUES:
             raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} has an unsupported confirmation level.", retryable=False)
         if source["relevance"] not in ("high", "medium"):
             raise OpenAIApiError("invalid_model_output", f"Macroeconomic report source {index} has an unsupported relevance.", retryable=False)
-        tier = None
-        if is_social:
-            tier = _validate_social_source(
-                source["url"], source["confirmation"], source["relevance"], index, x_accounts
-            )
-        rumor_only = tier == "rumor"
-        source_type = "primary_official" if is_primary else ("social_media" if is_social else "financial_news")
+        source_type = "primary_official" if is_primary else "financial_news"
         normalized_sources.append({
             **source, "title": title, "published_at": _macro_timestamp(source["published_at"]),
             "source_name": host, "source_type": source_type,
-            "rumor_only": rumor_only, "instrument": instrument,
+            "rumor_only": False, "instrument": instrument,
         })
 
     if status == "available":
@@ -1065,10 +956,6 @@ def validate_macro_report(value: Any, instrument: str | None = None, *, x_accoun
         conflicting = "supports_downside" if bias == "supports_upside" else "supports_upside"
         if any(driver["direction"] == conflicting for driver in normalized_drivers):
             raise OpenAIApiError("invalid_model_output", "High macroeconomic confidence cannot coexist with a conflicting driver.", retryable=False)
-    if normalized_sources and all(source.get("rumor_only") for source in normalized_sources):
-        # Rumours alone never carry a directional view of the instrument.
-        if bias != "unclear" or confidence != "low":
-            raise OpenAIApiError("invalid_model_output", "A macroeconomic report whose sources are only rumours must be unclear with low confidence.", retryable=False)
 
     return {
         **value,

@@ -99,14 +99,14 @@ Cada análise SHALL identificar as versões dos prompts e configurações de mod
 - **THEN** o registro contém identificadores de versão, resultado operacional e estado das etapas sem conter chaves secretas
 
 ### Requirement: Pesquisa macroeconômica fica fora do caminho da decisão online
-Para snapshots com dados técnicos suficientes, o backend SHALL obter o contexto macroeconômico persistido do mesmo instrumento quando o recurso estiver habilitado, SHALL executar a interpretação técnica sobre o snapshot recebido e SHALL fornecer ambos ao agente de decisão nessa ordem. A requisição HTTP SHALL não executar pesquisa web macroeconômica nem atualizar o cache. O contexto macro SHALL ser produzido por uma pesquisa web executada pelo backend, e um relatório sem pesquisa executada SHALL NOT ser reutilizado como contexto da decisão. O contexto macro SHALL ser apresentado ao agente de decisão com sua avaliação, idade e estado de validade, para que o agente o pese como viés e confiança e nunca como origem de entrada, stop ou alvo. O subagente de interpretação técnica SHALL interpretar somente o snapshot recebido. O contexto entregue ao agente de decisão SHALL distinguir o que é fato verificado, o que é publicação de tier `rumor` e o que é leitura de mercado, de modo que a decisão pese cada um pelo seu próprio valor.
+Para snapshots com dados técnicos suficientes, o backend SHALL obter o contexto macroeconômico persistido do mesmo instrumento quando o recurso estiver habilitado, SHALL executar a interpretação técnica sobre o snapshot recebido e SHALL fornecer ambos ao agente de decisão nessa ordem. A requisição HTTP SHALL não executar pesquisa web macroeconômica nem atualizar o cache. O contexto macro SHALL ser produzido por uma pesquisa web executada pelo backend, e um relatório sem pesquisa executada SHALL NOT ser reutilizado como contexto da decisão. O contexto macro SHALL ser apresentado ao agente de decisão com sua avaliação, idade e estado de validade, para que o agente o pese como viés e confiança e nunca como origem de entrada, stop ou alvo. O subagente de interpretação técnica SHALL interpretar somente o snapshot recebido. O contexto entregue ao agente de decisão SHALL distinguir o que é fato verificado e o que é leitura de mercado, de modo que a decisão pese cada um pelo seu próprio valor.
 
 #### Scenario: Contexto atual e snapshot suficiente
 - **WHEN** a requisição contém dados técnicos suficientes e existe contexto macro válido para o instrumento
 - **THEN** o agente técnico interpreta os dados recebidos e o agente de decisão recebe essa interpretação e a evidência macro persistida com seus horários, versões, avaliação e idade
 
-#### Scenario: Publicação de tier rumor no contexto
-- **WHEN** o relatório entregue ao agente de decisão tem fonte de tier `rumor`
+#### Scenario: Alegação sem confirmação no contexto
+- **WHEN** o relatório entregue ao agente de decisão traz alegação marcada como `unverified_rumor`
 - **THEN** a decisão a pesa como comentário sem direção e ela não define o viés agregado sozinha
 
 #### Scenario: Leitura de mercado no contexto

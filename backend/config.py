@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import os
 
-from backend.sources import MACRO_X_TIERS
-
 
 SERVICE_VERSION = "0.1.0"
 CONTRACT_VERSION = "1.5"
@@ -26,18 +24,6 @@ DEFAULT_SEARXNG_URL = "http://localhost:8080"
 DEFAULT_RESEARCH_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/131.0.0.0 Safari/537.36"
-)
-# Monitored X accounts and their trust tier, used when MACRO_X_ACCOUNTS is unset.
-DEFAULT_MACRO_X_ACCOUNTS = (
-    "BancoCentralBR:official",
-    "MinFazenda:official",
-    "federalreserve:official",
-    "WhiteHouse:official",
-    "POTUS:official",
-    "DeItaone:wire",
-    "FinancialJuice:wire",
-    "FirstSquawk:wire",
-    "zerohedge:rumor",
 )
 # Public economic calendar feed: it carries the expectation and the previous
 # reading of each event, but no Brazilian events and no actual result.
@@ -195,11 +181,6 @@ def macro_research_max_turns() -> int:
     return _bounded_int("MACRO_RESEARCH_MAX_TURNS", 12, 1, 60)
 
 
-def macro_research_max_x_calls() -> int:
-    """Return how many monitored accounts one macro research run may read."""
-    return _bounded_int("MACRO_RESEARCH_MAX_X_CALLS", 4, 0, 40)
-
-
 def macro_research_search_timeout_seconds() -> float:
     """Return the timeout of a single web search."""
     try:
@@ -263,49 +244,6 @@ def macro_research_time_range() -> str:
     if value not in ("day", "week", "month", "year"):
         raise ValueError("MACRO_RESEARCH_TIME_RANGE must be day, week, month, year or none")
     return value
-
-
-def macro_x_accounts() -> list[tuple[str, str]]:
-    """Return the monitored X accounts with their trust tier."""
-    raw = os.getenv("MACRO_X_ACCOUNTS")
-    entries = raw.split(",") if raw is not None else list(DEFAULT_MACRO_X_ACCOUNTS)
-    accounts: list[tuple[str, str]] = []
-    for entry in entries:
-        entry = entry.strip()
-        if not entry:
-            continue
-        handle, _, tier = entry.partition(":")
-        handle = handle.strip().lstrip("@")
-        tier = (tier.strip() or "wire").lower()
-        if not handle:
-            continue
-        if tier not in MACRO_X_TIERS:
-            raise ValueError(
-                f"MACRO_X_ACCOUNTS tier must be one of {', '.join(MACRO_X_TIERS)}"
-            )
-        accounts.append((handle, tier))
-    return accounts
-
-
-def macro_x_max_tweets() -> int:
-    """Return how many posts one X account contributes."""
-    return _bounded_int("MACRO_X_MAX_TWEETS", 5, 1, 40)
-
-
-def macro_x_timeout_seconds() -> float:
-    """Return the timeout of one X page read."""
-    try:
-        value = float(os.getenv("MACRO_X_TIMEOUT_SECONDS", "45"))
-    except ValueError as exc:
-        raise ValueError("MACRO_X_TIMEOUT_SECONDS must be a number") from exc
-    if not 5 <= value <= 180:
-        raise ValueError("MACRO_X_TIMEOUT_SECONDS must be between 5 and 180")
-    return value
-
-
-def jina_api_key() -> str:
-    """Return the optional API key of the readable-text proxy."""
-    return os.getenv("JINA_API_KEY", "").strip()
 
 
 def macro_calendar_url() -> str:

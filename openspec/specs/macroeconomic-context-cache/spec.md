@@ -50,24 +50,16 @@ Uma página que responde sem texto legível, por ser renderizada por JavaScript,
 - **WHEN** a pesquisa abre uma fonte da lista permitida
 - **THEN** o texto legível da página é entregue ao agente macro e a fonte pode ser citada
 
-### Requirement: As publicações monitoradas são lidas por HTTP e limitadas por tier
-O backend SHALL ler as publicações das contas monitoradas do X por requisição HTTP comum, por meio de um proxy que renderiza a página, e SHALL obter o horário exato de cada publicação a partir do identificador da publicação. O tier de confiança da conta SHALL definir se a publicação pode ser citada: conta `official` é pista e a fonte citada é a página oficial aberta; conta `wire` pode ser citada como `single_report` com relevância no máximo média; conta `rumor` só pode ser citada como `unverified_rumor`, com relevância no máximo média e nunca define viés. Conta fora da lista monitorada SHALL rejeitar o relatório inteiro.
+### Requirement: Redes sociais não são fonte do relatório
+O relatório SHALL NOT usar redes sociais como fonte. O backend SHALL NOT declarar ferramenta que leia publicações do X (ou de outra rede social), e o validador SHALL rejeitar qualquer fonte de domínio `x.com`/`twitter.com`, descartando o relatório inteiro. Um fato que circule em rede social só entra no relatório quando uma página da lista permitida o confirmar.
 
-#### Scenario: Publicação de conta wire
-- **WHEN** o relatório cita a publicação de uma conta `wire`
-- **THEN** ela é aceita com confirmação de reportagem única e relevância no máximo média
-
-#### Scenario: Publicação de conta oficial
-- **WHEN** o relatório cita a publicação de uma conta `official`
-- **THEN** o relatório é rejeitado, porque a fonte citada deve ser a página oficial aberta
-
-#### Scenario: Conta não monitorada
-- **WHEN** o relatório cita a publicação de uma conta fora da lista monitorada
+#### Scenario: Fonte de domínio social
+- **WHEN** o relatório cita uma fonte de domínio `x.com` ou `twitter.com`
 - **THEN** o relatório inteiro é rejeitado e nada é persistido
 
-#### Scenario: Publicação sem horário verificável
-- **WHEN** a publicação lida não tem identificador e portanto não tem horário confirmado
-- **THEN** ela serve apenas como pista e não pode ser citada como fonte
+#### Scenario: Pesquisa sem leitura de redes
+- **WHEN** a execução pesquisa a web
+- **THEN** somente as ferramentas de busca e de abertura de página participam, sem leitura de contas de rede social
 
 ### Requirement: O relatório macro é estruturado e validado de forma fechada
 O relatório persistido SHALL conter um resumo executivo, uma avaliação agregada (viés, confiança, horizonte, atenção, justificativa e o que invalidaria a leitura), os fatores macro com seus canais de transmissão, o calendário econômico relevante e as fontes verificadas. O backend SHALL rejeitar relatórios que não correspondam ao esquema, que usem valores fora das enumerações, que apontem fonte fora da lista permitida ou que violem as regras de consistência da avaliação.
@@ -86,7 +78,7 @@ O relatório persistido SHALL conter um resumo executivo, uma avaliação agrega
 
 #### Scenario: Fonte de rede social
 - **WHEN** o relatório cita uma fonte de rede social
-- **THEN** ela é aceita somente conforme o tier da conta, e um relatório cujas fontes são só rumores é `unclear` com confiança `low`
+- **THEN** o relatório inteiro é rejeitado, porque redes sociais não são fontes do relatório
 
 ### Requirement: O calendário e o contexto de mercado apoiam o relatório sem virar fonte
 O backend SHALL entregar ao agente macro o calendário econômico com o horário de Brasília, o nível de impacto, a projeção e a leitura anterior de cada evento, e as cotações dos instrumentos que corroboram a leitura macro. Um evento SHALL receber estado de divulgado somente quando o valor atual foi confirmado em uma página aberta. As cotações de mercado SHALL NOT entrar na lista de fontes do relatório e SHALL NOT virar fator macro sozinhas.

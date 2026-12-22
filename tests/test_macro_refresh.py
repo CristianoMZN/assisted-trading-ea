@@ -41,7 +41,7 @@ class FakeProvider:
             return macro_report()
         return {"status": "no_relevant_news", "summary": "No relevant facts.", "items": [], "model_id": "test/news"}
 
-    async def research_macro(self, context, *, source, fetcher, budget, x_reader=None):
+    async def research_macro(self, context, *, source, fetcher, budget):
         self.calls += 1
         self.contexts.append(context)
         if self.researched:
@@ -83,10 +83,10 @@ class MacroRefreshTests(unittest.TestCase):
         self.assertIn("state=no_relevant_news", output.getvalue())
         self.assertIn("valid_until=", output.getvalue())
         self.assertNotIn("secret", output.getvalue())
-        self.assertIn("prompt_version=macroeconomic-news-v10", output.getvalue())
+        self.assertIn("prompt_version=macroeconomic-news-v11", output.getvalue())
         self.assertIn("searches=1", output.getvalue())
         cached = MacroRepository(self.factory).latest_usable("WDO")
-        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v10")
+        self.assertEqual(cached["prompt_version"], "macroeconomic-news-v11")
         self.assertIsNotNone(cached["report"])
         self.assertEqual(cached["report"]["assessment"]["bias"], "unclear")
 
@@ -244,7 +244,7 @@ class MacroRefreshTests(unittest.TestCase):
 
     def test_run_without_a_readable_page_retries_and_keeps_one_record_per_attempt(self):
         class BlockedProvider(FakeProvider):
-            async def research_macro(self, context, *, source, fetcher, budget, x_reader=None):
+            async def research_macro(self, context, *, source, fetcher, budget):
                 self.calls += 1
                 self.contexts.append(context)
                 budget.searches += 1

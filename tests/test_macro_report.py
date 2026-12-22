@@ -191,61 +191,40 @@ class MacroReportValidationTests(unittest.TestCase):
         self.assertIn("sources", caught.exception.message)
 
 
-class SocialSourceTierTests(unittest.TestCase):
-    """The tier of the account decides whether a post may be cited."""
+class SocialSourceRejectionTests(unittest.TestCase):
+    """A social network URL is never a report source."""
 
-    ACCOUNTS = {"deitaone": "wire", "bancocentralbr": "official", "zerohedge": "rumor"}
-
-    def social_report(self, handle, confirmation, relevance="medium"):
+    def social_report(self, handle, confirmation="single_report"):
         payload = report()
         payload["sources"] = [{
             "title": "Publicação do mercado", "url": f"https://x.com/{handle}/status/2133987544903684192",
             "published_at": "2026-12-18T18:07:32Z", "confirmation": confirmation,
-            "relevance": relevance,
+            "relevance": "medium",
         }]
         return payload
 
-    def test_wire_account_may_be_cited_as_a_single_report(self):
-        payload = self.social_report("DeItaone", "single_report")
-        result = validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
-        self.assertEqual(result["sources"][0]["source_type"], "social_media")
-        self.assertFalse(result["sources"][0]["rumor_only"])
-
-    def test_official_account_must_be_cited_through_the_official_page(self):
-        payload = self.social_report("BancoCentralBR", "official_confirmation")
+    def test_social_url_is_rejected_outside_the_allowed_list(self):
+        payload = self.social_report("DeItaone")
         with self.assertRaises(OpenAIApiError) as caught:
-            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
-        self.assertIn("official account", caught.exception.message)
+            validate_macro_report(payload, "WDO")
+        self.assertIn("outside the allowed source list", caught.exception.message)
 
-    def test_rumor_account_requires_the_rumor_confirmation(self):
-        payload = self.social_report("zerohedge", "single_report")
-        with self.assertRaises(OpenAIApiError) as caught:
-            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
-        self.assertIn("confirmation level", caught.exception.message)
-
-    def test_rumor_account_cannot_carry_high_relevance(self):
-        payload = self.social_report("zerohedge", "unverified_rumor", relevance="high")
-        with self.assertRaises(OpenAIApiError) as caught:
-            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
-        self.assertIn("high relevance", caught.exception.message)
-
-    def test_account_outside_the_monitored_list_is_rejected(self):
-        payload = self.social_report("contaqualquer", "single_report")
-        with self.assertRaises(OpenAIApiError) as caught:
-            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
-        self.assertIn("not monitored", caught.exception.message)
-
-    def test_social_source_alone_cannot_carry_a_directional_view(self):
+    def test_social_url_is_rejected_even_as_an_unverified_rumor(self):
         payload = self.social_report("zerohedge", "unverified_rumor")
-        payload["assessment"] = {
-            "bias": "supports_upside", "confidence": "medium", "horizon": "intraday",
-            "attention": "medium", "rationale": "Boato do mercado.",
-            "invalidators": "Divergência do BoJ.",
-        }
-        payload["drivers"][0]["relevance"] = "high"
         with self.assertRaises(OpenAIApiError) as caught:
-            validate_macro_report(payload, "WDO", x_accounts=self.ACCOUNTS)
-        self.assertIn("only rumours", caught.exception.message)
+            validate_macro_report(payload, "WDO")
+        self.assertIn("outside the allowed source list", caught.exception.message)
+
+    def test_press_source_keeps_financial_news_type_without_rumor_flag(self):
+        payload = report()
+        payload["sources"] = [{
+            "title": "Reportagem do Valor", "url": "https://valor.globo.com/economia/noticia/2026/12/18/selic.html",
+            "published_at": "2026-12-18T18:07:32Z", "confirmation": "single_report",
+            "relevance": "medium",
+        }]
+        result = validate_macro_report(payload, "WDO")
+        self.assertEqual(result["sources"][0]["source_type"], "financial_news")
+        self.assertFalse(result["sources"][0]["rumor_only"])
 
 
 if __name__ == "__main__":
