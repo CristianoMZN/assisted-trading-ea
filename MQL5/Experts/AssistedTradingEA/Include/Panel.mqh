@@ -20,8 +20,9 @@ string PANEL_PREFIX = "ATEA_";
 #define PANEL_X 8
 #define PANEL_Y 15
 #define PANEL_W 520
-#define PANEL_VIEWPORT_TOP 84
-#define PANEL_SCROLL_STEP 48
+#define PANEL_CONTENT_TOP 84
+#define PANEL_CONTENT_HEIGHT 472
+#define PANEL_BOTTOM_MARGIN 14
 
 struct PanelLayoutItem
   {
@@ -29,39 +30,68 @@ struct PanelLayoutItem
    int tab;
    int kind;
    int x;
-   int content_y;
+   int y;
    int w;
    int h;
+   bool visible;
   };
 
 PanelLayoutItem g_panel_items[];
 int g_panel_tab = PANEL_TAB_INICIO;
-int g_panel_scroll[PANEL_TAB_COUNT] = {0, 0, 0};
-int g_panel_content_height[PANEL_TAB_COUNT] = {0, 0, 0};
-int g_panel_viewport_height = 480;
-int g_help_cursor = 4;
+int g_help_cursor = 8;
 int g_help_line_index = 0;
-bool g_saved_mouse_wheel_event = true;
-bool g_mouse_wheel_event_saved = false;
 
-int PanelClampInt(const int value, const int minimum, const int maximum)
-  {
-   if(value < minimum)
-      return minimum;
-   if(value > maximum)
-      return maximum;
-   return value;
-  }
+// Pending dock/undock command reconciliation (ChartSetInteger is queued).
+bool g_dock_pending = false;
+bool g_dock_target_docked = true;
+uint g_dock_request_tick = 0;
 
-int PanelMaxOffset(const int tab)
-  {
-   int content_h = g_panel_content_height[tab];
-   return (content_h > g_panel_viewport_height ? content_h - g_panel_viewport_height : 0);
-  }
+// In-memory cache of persisted floating window coordinates (no disk flush).
+bool g_float_cache_valid = false;
+long g_float_cache_l = 0;
+long g_float_cache_t = 0;
+long g_float_cache_r = 0;
+long g_float_cache_b = 0;
 
 string PanelFullName(const string short_name)
   {
    return PANEL_PREFIX + short_name;
+  }
+
+void PanelSetText(const string short_name, const string value)
+  {
+   string name = PanelFullName(short_name);
+   if(ObjectFind(0, name) < 0)
+      return;
+   if(ObjectGetString(0, name, OBJPROP_TEXT) != value)
+      ObjectSetString(0, name, OBJPROP_TEXT, value);
+  }
+
+void PanelSetColorProp(const string short_name, const ENUM_OBJECT_PROPERTY_INTEGER prop, const color value)
+  {
+   string name = PanelFullName(short_name);
+   if(ObjectFind(0, name) < 0)
+      return;
+   if((color)ObjectGetInteger(0, name, prop) != value)
+      ObjectSetInteger(0, name, prop, value);
+  }
+
+void PanelSetSelectable(const string short_name, const bool selectable)
+  {
+   string name = PanelFullName(short_name);
+   if(ObjectFind(0, name) < 0)
+      return;
+   if((bool)ObjectGetInteger(0, name, OBJPROP_SELECTABLE) != selectable)
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, selectable);
+  }
+
+void PanelResetButtonState(const string short_name)
+  {
+   string name = PanelFullName(short_name);
+   if(ObjectFind(0, name) < 0)
+      return;
+   if((bool)ObjectGetInteger(0, name, OBJPROP_STATE))
+      ObjectSetInteger(0, name, OBJPROP_STATE, false);
   }
 
 void PanelEnsureRect(const string short_name, const int x, const int y, const int w, const int h,
@@ -154,170 +184,257 @@ void PanelRegisterItem(const int tab, const string short_name, const int kind, c
    g_panel_items[count].tab = tab;
    g_panel_items[count].kind = kind;
    g_panel_items[count].x = x;
-   g_panel_items[count].content_y = cy;
+   g_panel_items[count].y = PANEL_CONTENT_TOP + cy;
    g_panel_items[count].w = w;
    g_panel_items[count].h = h;
-   if(cy + h > g_panel_content_height[tab])
-      g_panel_content_height[tab] = cy + h;
+   // PanelEnsure* created the object with OBJ_ALL_PERIODS; PanelApplyChrome
+   // reconciles initial visibility for inactive tabs right after build.
+   g_panel_items[count].visible = true;
   }
 
 void PanelAddCard(const int tab, const string short_name, const int cy, const int h)
   {
-   PanelEnsureRect(short_name, 16, PANEL_VIEWPORT_TOP + cy, 476, h, C'31,39,49', C'58,68,80');
+   PanelEnsureRect(short_name, 16, PANEL_CONTENT_TOP + cy, 476, h, C'31,39,49', C'58,68,80');
    PanelRegisterItem(tab, short_name, PANEL_ITEM_RECT, 16, cy, 476, h);
   }
 
 void PanelAddLabel(const int tab, const string short_name, const int x, const int cy, const string text,
                    const color text_color, const int font_size, const int line_h)
   {
-   PanelEnsureLabel(short_name, x, PANEL_VIEWPORT_TOP + cy, text, text_color, font_size);
+   PanelEnsureLabel(short_name, x, PANEL_CONTENT_TOP + cy, text, text_color, font_size);
    PanelRegisterItem(tab, short_name, PANEL_ITEM_LABEL, x, cy, 0, line_h);
   }
 
 void PanelAddEditField(const int tab, const string short_name, const int x, const int cy,
                        const int w, const string value)
   {
-   PanelEnsureEdit(short_name, x, PANEL_VIEWPORT_TOP + cy, w, value);
+   PanelEnsureEdit(short_name, x, PANEL_CONTENT_TOP + cy, w, value);
    PanelRegisterItem(tab, short_name, PANEL_ITEM_EDIT, x, cy, w, 24);
   }
 
 void PanelAddButtonField(const int tab, const string short_name, const int x, const int cy,
                          const int w, const int h, const string text, const color bg, const int font_size)
   {
-   PanelEnsureButton(short_name, x, PANEL_VIEWPORT_TOP + cy, w, h, text, bg, font_size);
+   PanelEnsureButton(short_name, x, PANEL_CONTENT_TOP + cy, w, h, text, bg, font_size);
    PanelRegisterItem(tab, short_name, PANEL_ITEM_BUTTON, x, cy, w, h);
   }
 
 void PanelAddHelpHeader(const string text)
   {
-   g_help_cursor += 8;
    string short_name = "AJUDA_H" + IntegerToString(g_help_line_index++);
-   PanelAddLabel(PANEL_TAB_AJUDA, short_name, 26, g_help_cursor, text, clrLightSkyBlue, 10, 17);
-   g_help_cursor += 23;
+   PanelAddLabel(PANEL_TAB_AJUDA, short_name, 26, g_help_cursor, text, clrLightSkyBlue, 9, 14);
+   g_help_cursor += 20;
   }
 
 void PanelAddHelpBody(const string text)
   {
    string short_name = "AJUDA_L" + IntegerToString(g_help_line_index++);
-   PanelAddLabel(PANEL_TAB_AJUDA, short_name, 26, g_help_cursor, text, C'215,223,232', 9, 15);
-   g_help_cursor += 19;
+   PanelAddLabel(PANEL_TAB_AJUDA, short_name, 26, g_help_cursor, text, C'215,223,232', 9, 14);
+   g_help_cursor += 14;
   }
 
-void PanelLayoutItems()
+string PanelFloatKey(const string suffix)
   {
-   int scroll = g_panel_scroll[g_panel_tab];
-   int viewport_bottom = PANEL_VIEWPORT_TOP + g_panel_viewport_height;
+   string sym = _Symbol;
+   StringReplace(sym, ".", "_");
+   StringReplace(sym, "#", "_");
+   return StringFormat("ATEA_WND_%I64u_%I64u_%s_%s",
+                       (ulong)AccountInfoInteger(ACCOUNT_LOGIN), InpMagicNumber, sym, suffix);
+  }
+
+void PanelSaveFloatGeometry()
+  {
+   if(ChartGetInteger(0, CHART_IS_DOCKED) != 0)
+      return;
+   long left = ChartGetInteger(0, CHART_FLOAT_LEFT);
+   long top = ChartGetInteger(0, CHART_FLOAT_TOP);
+   long right = ChartGetInteger(0, CHART_FLOAT_RIGHT);
+   long bottom = ChartGetInteger(0, CHART_FLOAT_BOTTOM);
+   if(right - left < 200 || bottom - top < 200)
+      return;
+   if(g_float_cache_valid && g_float_cache_l == left && g_float_cache_t == top &&
+      g_float_cache_r == right && g_float_cache_b == bottom)
+      return;
+   g_float_cache_valid = true;
+   g_float_cache_l = left;
+   g_float_cache_t = top;
+   g_float_cache_r = right;
+   g_float_cache_b = bottom;
+   // In-memory terminal globals only; no synchronous disk flush on UI events.
+   GlobalVariableSet(PanelFloatKey("L"), (double)left);
+   GlobalVariableSet(PanelFloatKey("T"), (double)top);
+   GlobalVariableSet(PanelFloatKey("R"), (double)right);
+   GlobalVariableSet(PanelFloatKey("B"), (double)bottom);
+  }
+
+void PanelLoadFloatGeometry(int &left, int &top, int &width, int &height)
+  {
+   left = 100;
+   top = 80;
+   width = 600;
+   height = 670;
+   if(!GlobalVariableCheck(PanelFloatKey("L")) || !GlobalVariableCheck(PanelFloatKey("T")) ||
+      !GlobalVariableCheck(PanelFloatKey("R")) || !GlobalVariableCheck(PanelFloatKey("B")))
+      return;
+   long gl = (long)GlobalVariableGet(PanelFloatKey("L"));
+   long gt = (long)GlobalVariableGet(PanelFloatKey("T"));
+   long gr = (long)GlobalVariableGet(PanelFloatKey("R"));
+   long gb = (long)GlobalVariableGet(PanelFloatKey("B"));
+   long w = gr - gl;
+   long h = gb - gt;
+   if(w < 480 || w > 2400 || h < 520 || h > 2000 ||
+      gl < -20000 || gl > 20000 || gt < -2000 || gt > 20000)
+      return;
+   left = (int)gl;
+   top = (int)gt;
+   width = (int)w;
+   height = (int)h;
+  }
+
+bool PanelApplyDockButtonVisual(const bool docked)
+  {
+   string name = PanelFullName("DOCK");
+   if(ObjectFind(0, name) < 0)
+      return false;
+   bool changed = false;
+   string text = (docked ? "DESACOPLAR" : "ACOPLAR");
+   color bg = (docked ? C'45,54,66' : C'35,91,130');
+   if(ObjectGetString(0, name, OBJPROP_TEXT) != text)
+     {
+      ObjectSetString(0, name, OBJPROP_TEXT, text);
+      changed = true;
+     }
+   if((color)ObjectGetInteger(0, name, OBJPROP_BGCOLOR) != bg)
+     {
+      ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+      changed = true;
+     }
+   if(!(bool)ObjectGetInteger(0, name, OBJPROP_SELECTABLE))
+     {
+      ObjectSetInteger(0, name, OBJPROP_SELECTABLE, true);
+      changed = true;
+     }
+   if((bool)ObjectGetInteger(0, name, OBJPROP_STATE))
+     {
+      ObjectSetInteger(0, name, OBJPROP_STATE, false);
+      changed = true;
+     }
+   return changed;
+  }
+
+bool PanelSyncDockButton()
+  {
+   bool actual_docked = (ChartGetInteger(0, CHART_IS_DOCKED) != 0);
+   bool effective_docked = actual_docked;
+   if(g_dock_pending)
+     {
+      if(actual_docked == g_dock_target_docked ||
+         GetTickCount() - g_dock_request_tick >= 3000)
+        {
+         g_dock_pending = false;
+         effective_docked = actual_docked;
+        }
+      else
+         effective_docked = g_dock_target_docked;
+     }
+   return PanelApplyDockButtonVisual(effective_docked);
+  }
+
+void PanelToggleDock()
+  {
+   PanelResetButtonState("DOCK");
+   bool docked = (ChartGetInteger(0, CHART_IS_DOCKED) != 0);
+   if(docked)
+     {
+      int left, top, width, height;
+      PanelLoadFloatGeometry(left, top, width, height);
+      // ChartSetInteger commands are queued and executed in FIFO order.
+      ChartSetInteger(0, CHART_IS_DOCKED, false);
+      ChartSetInteger(0, CHART_FLOAT_LEFT, left);
+      ChartSetInteger(0, CHART_FLOAT_TOP, top);
+      ChartSetInteger(0, CHART_FLOAT_RIGHT, left + width);
+      ChartSetInteger(0, CHART_FLOAT_BOTTOM, top + height);
+      ChartSetInteger(0, CHART_BRING_TO_TOP, true);
+     }
+   else
+     {
+      PanelSaveFloatGeometry();
+      ChartSetInteger(0, CHART_IS_DOCKED, true);
+     }
+   g_dock_target_docked = docked;
+   g_dock_request_tick = GetTickCount();
+   g_dock_pending = true;
+   PanelApplyDockButtonVisual(!docked);
+   ChartRedraw(0);
+  }
+
+bool PanelApplyVisibility(const int visible_bottom)
+  {
+   bool changed = false;
    int count = ArraySize(g_panel_items);
    for(int i = 0; i < count; i++)
      {
-      string name = PanelFullName(g_panel_items[i].name);
-      if(g_panel_items[i].tab != g_panel_tab || ObjectFind(0, name) < 0)
+      bool should_show = (g_panel_items[i].tab == g_panel_tab &&
+                          g_panel_items[i].y + g_panel_items[i].h <= visible_bottom);
+      if(should_show != g_panel_items[i].visible)
         {
-         if(ObjectFind(0, name) >= 0)
-            ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
-         continue;
+         ObjectSetInteger(0, PanelFullName(g_panel_items[i].name), OBJPROP_TIMEFRAMES,
+                          (should_show ? OBJ_ALL_PERIODS : OBJ_NO_PERIODS));
+         g_panel_items[i].visible = should_show;
+         changed = true;
         }
-      int item_top = PANEL_VIEWPORT_TOP + g_panel_items[i].content_y - scroll;
-      int item_bottom = item_top + g_panel_items[i].h;
-      if(g_panel_items[i].kind == PANEL_ITEM_RECT)
-        {
-         int vis_top = (item_top < PANEL_VIEWPORT_TOP ? PANEL_VIEWPORT_TOP : item_top);
-         int vis_bottom = (item_bottom > viewport_bottom ? viewport_bottom : item_bottom);
-         if(vis_bottom > vis_top)
-           {
-            ObjectSetInteger(0, name, OBJPROP_XDISTANCE, g_panel_items[i].x);
-            ObjectSetInteger(0, name, OBJPROP_YDISTANCE, vis_top);
-            ObjectSetInteger(0, name, OBJPROP_YSIZE, vis_bottom - vis_top);
-            ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
-           }
-         else
-            ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
-         continue;
-        }
-      if(item_top >= PANEL_VIEWPORT_TOP && item_bottom <= viewport_bottom)
-        {
-         ObjectSetInteger(0, name, OBJPROP_XDISTANCE, g_panel_items[i].x);
-         ObjectSetInteger(0, name, OBJPROP_YDISTANCE, item_top);
-         ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
-        }
-      else
-         ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
      }
+   return changed;
   }
 
-void PanelRefreshLayout()
+void PanelApplyChrome(const bool force_redraw)
   {
+   bool changed = false;
    int chart_height = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
    if(chart_height <= 0)
       chart_height = 600;
-   int available = chart_height - PANEL_VIEWPORT_TOP - 24;
-   g_panel_viewport_height = PanelClampInt(available, 100, 560);
-   int viewport_bottom = PANEL_VIEWPORT_TOP + g_panel_viewport_height;
-
-   int bg_height = (PANEL_VIEWPORT_TOP - PANEL_Y) + g_panel_viewport_height + 14;
+   int visible_bottom = chart_height - 8;
+   int bg_height = (PANEL_CONTENT_TOP - PANEL_Y) + PANEL_CONTENT_HEIGHT + PANEL_BOTTOM_MARGIN;
+   if(PANEL_Y + bg_height > visible_bottom)
+      bg_height = visible_bottom - PANEL_Y;
+   if(bg_height < 120)
+      bg_height = 120;
    string bg = PanelFullName("BG");
-   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, PANEL_X);
-   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, PANEL_Y);
-   ObjectSetInteger(0, bg, OBJPROP_XSIZE, PANEL_W);
-   ObjectSetInteger(0, bg, OBJPROP_YSIZE, bg_height);
-   ObjectSetInteger(0, bg, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
-
-   string title = PanelFullName("TITLE");
-   ObjectSetInteger(0, title, OBJPROP_XDISTANCE, 20);
-   ObjectSetInteger(0, title, OBJPROP_YDISTANCE, 23);
-   ObjectSetInteger(0, title, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
+   if(ObjectFind(0, bg) >= 0 && (int)ObjectGetInteger(0, bg, OBJPROP_YSIZE) != bg_height)
+     {
+      ObjectSetInteger(0, bg, OBJPROP_YSIZE, bg_height);
+      changed = true;
+     }
 
    string tab_names[PANEL_TAB_COUNT] = {"TAB_INICIO", "TAB_CONFIG", "TAB_AJUDA"};
    for(int tab = 0; tab < PANEL_TAB_COUNT; tab++)
      {
-      string tab_obj = PanelFullName(tab_names[tab]);
+      string short_name = tab_names[tab];
       bool active = (g_panel_tab == tab);
-      ObjectSetInteger(0, tab_obj, OBJPROP_XDISTANCE, 20 + tab * 164);
-      ObjectSetInteger(0, tab_obj, OBJPROP_YDISTANCE, 48);
-      ObjectSetInteger(0, tab_obj, OBJPROP_XSIZE, 158);
-      ObjectSetInteger(0, tab_obj, OBJPROP_YSIZE, 26);
-      ObjectSetInteger(0, tab_obj, OBJPROP_BGCOLOR, (active ? C'35,91,130' : C'45,54,66'));
-      ObjectSetInteger(0, tab_obj, OBJPROP_STATE, active);
-      ObjectSetInteger(0, tab_obj, OBJPROP_SELECTABLE, true);
-      ObjectSetInteger(0, tab_obj, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
+      color bg_color = (active ? C'35,91,130' : C'45,54,66');
+      string tab_obj = PanelFullName(short_name);
+      if(ObjectFind(0, tab_obj) >= 0 && (color)ObjectGetInteger(0, tab_obj, OBJPROP_BGCOLOR) != bg_color)
+        {
+         ObjectSetInteger(0, tab_obj, OBJPROP_BGCOLOR, bg_color);
+         changed = true;
+        }
+      if(ObjectFind(0, tab_obj) >= 0 && (bool)ObjectGetInteger(0, tab_obj, OBJPROP_STATE) != active)
+        {
+         ObjectSetInteger(0, tab_obj, OBJPROP_STATE, active);
+         changed = true;
+        }
+      PanelSetSelectable(short_name, true);
      }
 
-   int track_top = PANEL_VIEWPORT_TOP + 24;
-   int track_height = PanelClampInt(g_panel_viewport_height - 48, 20, 10000);
-   int content_h = g_panel_content_height[g_panel_tab];
-   int max_offset = PanelMaxOffset(g_panel_tab);
-   g_panel_scroll[g_panel_tab] = PanelClampInt(g_panel_scroll[g_panel_tab], 0, max_offset);
+   if(g_panel_tab < 0 || g_panel_tab >= PANEL_TAB_COUNT)
+      g_panel_tab = PANEL_TAB_INICIO;
+   if(PanelApplyVisibility(visible_bottom))
+      changed = true;
+   if(PanelSyncDockButton())
+      changed = true;
 
-   PanelEnsureButton("SCROLL_UP", 494, PANEL_VIEWPORT_TOP, 28, 20, "^", C'65,75,88', 10);
-   PanelEnsureButton("SCROLL_DOWN", 494, viewport_bottom - 20, 28, 20, "v", C'65,75,88', 10);
-   ObjectSetInteger(0, PanelFullName("SCROLL_UP"), OBJPROP_SELECTABLE, (max_offset > 0));
-   ObjectSetInteger(0, PanelFullName("SCROLL_DOWN"), OBJPROP_SELECTABLE, (max_offset > 0));
-
-   string track = PanelFullName("SCROLL_TRACK");
-   PanelEnsureRect("SCROLL_TRACK", 500, track_top, 16, track_height, C'28,35,44', C'58,68,80');
-   ObjectSetInteger(0, track, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
-
-   int thumb_h = track_height;
-   if(max_offset > 0 && content_h > 0)
-      thumb_h = PanelClampInt((int)((long)track_height * (long)g_panel_viewport_height / (long)content_h), 28, track_height);
-   int thumb_travel = (track_height > thumb_h ? track_height - thumb_h : 0);
-   int thumb_y = track_top + (max_offset > 0 ? (int)((long)g_panel_scroll[g_panel_tab] * (long)thumb_travel / (long)max_offset) : 0);
-   string thumb = PanelFullName("SCROLL_THUMB");
-   if(ObjectFind(0, thumb) < 0)
-      ObjectCreate(0, thumb, OBJ_RECTANGLE_LABEL, 0, 0, 0);
-   ObjectSetInteger(0, thumb, OBJPROP_CORNER, CORNER_LEFT_UPPER);
-   ObjectSetInteger(0, thumb, OBJPROP_XDISTANCE, 500);
-   ObjectSetInteger(0, thumb, OBJPROP_YDISTANCE, thumb_y);
-   ObjectSetInteger(0, thumb, OBJPROP_XSIZE, 16);
-   ObjectSetInteger(0, thumb, OBJPROP_YSIZE, thumb_h);
-   ObjectSetInteger(0, thumb, OBJPROP_BGCOLOR, (max_offset > 0 ? C'105,135,165' : C'45,55,68'));
-   ObjectSetInteger(0, thumb, OBJPROP_COLOR, C'120,145,170');
-   ObjectSetInteger(0, thumb, OBJPROP_BACK, false);
-   ObjectSetInteger(0, thumb, OBJPROP_HIDDEN, true);
-   ObjectSetInteger(0, thumb, OBJPROP_SELECTABLE, (max_offset > 0));
-   ObjectSetInteger(0, thumb, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
-
-   PanelLayoutItems();
+   if(force_redraw || changed)
+      ChartRedraw(0);
   }
 
 void PanelSelectTab(const int tab)
@@ -325,16 +442,7 @@ void PanelSelectTab(const int tab)
    if(tab < PANEL_TAB_INICIO || tab >= PANEL_TAB_COUNT)
       return;
    g_panel_tab = tab;
-   PanelRefreshLayout();
-   ChartRedraw(0);
-  }
-
-void PanelScrollBy(const int delta_px)
-  {
-   int max_offset = PanelMaxOffset(g_panel_tab);
-   g_panel_scroll[g_panel_tab] = PanelClampInt(g_panel_scroll[g_panel_tab] + delta_px, 0, max_offset);
-   PanelRefreshLayout();
-   ChartRedraw(0);
+   PanelApplyChrome(true);
   }
 
 void PanelBuildContent(const double initial_volume, const int initial_interval_seconds,
@@ -342,58 +450,56 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
                        const double round_trip_cost, const double daily_loss_limit)
   {
    ArrayResize(g_panel_items, 0);
-   for(int t = 0; t < PANEL_TAB_COUNT; t++)
-      g_panel_content_height[t] = 0;
    g_panel_tab = PANEL_TAB_INICIO;
-   for(int t = 0; t < PANEL_TAB_COUNT; t++)
-      g_panel_scroll[t] = 0;
 
-   // Fixed chrome created before content so content never renders behind the frame.
-   PanelEnsureRect("BG", PANEL_X, PANEL_Y, PANEL_W, 640, C'24,30,38', C'72,82,94');
+   // Fixed chrome: no scrollbars, wheel handling or viewport offsets.
+   int bg_height = (PANEL_CONTENT_TOP - PANEL_Y) + PANEL_CONTENT_HEIGHT + PANEL_BOTTOM_MARGIN;
+   PanelEnsureRect("BG", PANEL_X, PANEL_Y, PANEL_W, bg_height, C'24,30,38', C'72,82,94');
    PanelEnsureLabel("TITLE", 20, 23, "BOLETA ASSISTIDA · MQL5 / BACKEND", clrWhite, 11);
+   PanelEnsureButton("DOCK", 368, 20, 138, 22, "DESACOPLAR", C'45,54,66', 9);
    PanelEnsureButton("TAB_INICIO", 20, 48, 158, 26, "Início", C'35,91,130', 9);
    PanelEnsureButton("TAB_CONFIG", 184, 48, 158, 26, "Configurações", C'45,54,66', 9);
    PanelEnsureButton("TAB_AJUDA", 348, 48, 158, 26, "Ajuda", C'45,54,66', 9);
 
    // Aba Início: status e segurança, recomendação e as três ações principais.
-   PanelAddCard(PANEL_TAB_INICIO, "INICIO_STATUS_SECTION", 4, 140);
-   PanelAddLabel(PANEL_TAB_INICIO, "STATUS", 26, 10, "Estado: inicializando", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "STATUS_2", 26, 26, "", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "SYMBOL", 26, 42, "", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "POLL", 26, 60, "", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "POSITION", 26, 76, "", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "DAILY_PNL", 26, 94, "", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "DAILY_STATE", 26, 110, "", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "DAILY_CLOSE", 26, 126, "", clrWhite, 9, 15);
+   PanelAddCard(PANEL_TAB_INICIO, "INICIO_STATUS_SECTION", 4, 134);
+   PanelAddLabel(PANEL_TAB_INICIO, "STATUS", 26, 10, "Estado: inicializando", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "STATUS_2", 26, 25, "", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "SYMBOL", 26, 40, "", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "POLL", 26, 56, "", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "POSITION", 26, 71, "", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "DAILY_PNL", 26, 86, "", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "DAILY_STATE", 26, 101, "", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "DAILY_CLOSE", 26, 116, "", clrWhite, 9, 14);
 
-   PanelAddCard(PANEL_TAB_INICIO, "INICIO_HISTORY_SECTION", 150, 52);
-   PanelAddLabel(PANEL_TAB_INICIO, "HISTORY_LABEL", 26, 158,
-                 "1ª instalação: confira o histórico e confirme:", clrWhite, 9, 15);
-   PanelAddButtonField(PANEL_TAB_INICIO, "CONFIRM_HISTORY", 358, 155, 126, 24, "CONFIRMAR", C'150,100,30', 9);
-   PanelAddLabel(PANEL_TAB_INICIO, "HISTORY_HINT", 26, 182,
+   PanelAddCard(PANEL_TAB_INICIO, "INICIO_HISTORY_SECTION", 140, 46);
+   PanelAddLabel(PANEL_TAB_INICIO, "HISTORY_LABEL", 26, 146,
+                 "1ª instalação: confira o histórico e confirme:", clrWhite, 9, 14);
+   PanelAddButtonField(PANEL_TAB_INICIO, "CONFIRM_HISTORY", 358, 143, 126, 22, "CONFIRMAR", C'150,100,30', 9);
+   PanelAddLabel(PANEL_TAB_INICIO, "HISTORY_HINT", 26, 167,
                  "Obrigatório na 1ª instalação; detalhes na aba Ajuda.", C'170,185,200', 9, 14);
 
-   PanelAddCard(PANEL_TAB_INICIO, "RECOMMENDATION_SECTION", 208, 174);
-   PanelAddLabel(PANEL_TAB_INICIO, "RECOMMENDATION_HEADER", 26, 214, "RECOMENDAÇÃO", clrLightSkyBlue, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "DECISION", 26, 232, "Decisão: sem sinal", clrLime, 11, 20);
-   PanelAddLabel(PANEL_TAB_INICIO, "SCENARIO", 26, 254, "Cenário: aguardando análise", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "REASON_DETAIL", 26, 270, "", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "LEVELS", 26, 288, "Entrada: —  |  SL: —  |  TP: —", clrLightSkyBlue, 10, 17);
-   PanelAddLabel(PANEL_TAB_INICIO, "LEVELS_2", 26, 306, "", C'170,190,210', 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "CONFIDENCE", 26, 324, "Confiança: —", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "SOURCES", 26, 342, "Fontes: —", clrWhite, 9, 15);
-   PanelAddLabel(PANEL_TAB_INICIO, "SOURCES_2", 26, 358, "", clrWhite, 9, 15);
+   PanelAddCard(PANEL_TAB_INICIO, "RECOMMENDATION_SECTION", 190, 160);
+   PanelAddLabel(PANEL_TAB_INICIO, "RECOMMENDATION_HEADER", 26, 196, "RECOMENDAÇÃO", clrLightSkyBlue, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "DECISION", 26, 212, "Decisão: sem sinal", clrLime, 11, 18);
+   PanelAddLabel(PANEL_TAB_INICIO, "SCENARIO", 26, 231, "Cenário: aguardando análise", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "REASON_DETAIL", 26, 246, "", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "LEVELS", 26, 263, "Entrada: —  |  SL: —  |  TP: —", clrLightSkyBlue, 10, 16);
+   PanelAddLabel(PANEL_TAB_INICIO, "LEVELS_2", 26, 280, "", C'170,190,210', 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "CONFIDENCE", 26, 296, "Confiança: —", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "SOURCES", 26, 312, "Fontes: —", clrWhite, 9, 14);
+   PanelAddLabel(PANEL_TAB_INICIO, "SOURCES_2", 26, 327, "", clrWhite, 9, 14);
 
-   PanelAddCard(PANEL_TAB_INICIO, "ACTIONS_SECTION", 388, 136);
-   PanelAddLabel(PANEL_TAB_INICIO, "ACTIONS_HEADER", 26, 394, "AÇÕES", clrLightSkyBlue, 9, 15);
-   PanelAddButtonField(PANEL_TAB_INICIO, "AUTO", 26, 414, 456, 30, "LIGAR AUTOMAÇÃO", clrMaroon, 10);
-   PanelAddButtonField(PANEL_TAB_INICIO, "ANALYZE", 26, 450, 456, 30, "ANÁLISE MANUAL", C'35,91,130', 10);
-   PanelAddButtonField(PANEL_TAB_INICIO, "APPLY", 26, 486, 456, 30, "APLICAR ANÁLISE", C'30,115,75', 10);
+   PanelAddCard(PANEL_TAB_INICIO, "ACTIONS_SECTION", 354, 118);
+   PanelAddLabel(PANEL_TAB_INICIO, "ACTIONS_HEADER", 26, 360, "AÇÕES", clrLightSkyBlue, 9, 14);
+   PanelAddButtonField(PANEL_TAB_INICIO, "AUTO", 26, 378, 456, 26, "LIGAR AUTOMAÇÃO", clrMaroon, 10);
+   PanelAddButtonField(PANEL_TAB_INICIO, "ANALYZE", 26, 408, 456, 26, "ANÁLISE MANUAL", C'35,91,130', 10);
+   PanelAddButtonField(PANEL_TAB_INICIO, "APPLY", 26, 438, 456, 26, "APLICAR ANÁLISE", C'30,115,75', 10);
 
    // Aba Configurações: parâmetros enviados à API, polling e perda diária.
-   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 370);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_HEADER", 26, 12,
-                 "PARÂMETROS DE ANÁLISE, RISCO E POLLING", clrLightSkyBlue, 9, 15);
+   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 348);
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_HEADER", 26, 10,
+                 "PARÂMETROS DE ANÁLISE, RISCO E POLLING", clrLightSkyBlue, 9, 14);
 
    string cfg_labels[6];
    cfg_labels[0] = "RR (1:2 ou 1:3):";
@@ -428,122 +534,74 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    cfg_notes[5] = "Em pontos-contrato. Atingir desliga automação sem fechar posições.";
    for(int i = 0; i < 6; i++)
      {
-      int base_cy = 36 + i * 58;
-      PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_LABEL", 26, base_cy, cfg_labels[i], clrWhite, 9, 15);
+      int base_cy = 30 + i * 52;
+      PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_LABEL", 26, base_cy, cfg_labels[i], clrWhite, 9, 14);
       PanelAddEditField(PANEL_TAB_CONFIG, cfg_names[i], 250, base_cy - 3, 130, cfg_values[i]);
-      PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_NOTE", 26, base_cy + 24, cfg_notes[i], C'170,185,200', 9, 14);
+      PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_NOTE", 26, base_cy + 22, cfg_notes[i], C'170,185,200', 9, 13);
      }
 
-   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 380, 112);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_1", 26, 388,
+   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 356, 116);
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_1", 26, 362,
                  "Alterar RR, stop, custo, contratos ou perda diária invalida a análise", C'255,205,120', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_2", 26, 406,
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_2", 26, 380,
                  "atual e exige nova análise. Use ponto (.) como separador decimal.", C'255,205,120', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_3", 26, 426,
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_3", 26, 398,
                  "Polling em segundos altera apenas o timer local do EA.", C'170,185,200', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_4", 26, 444,
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_4", 26, 416,
                  "URL da API, símbolo do broker e timeout ficam nas propriedades do EA.", C'170,185,200', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_5", 26, 462,
-                 "Consulte a aba Ajuda para instruções completas de configuração.", C'170,185,200', 9, 15);
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_5", 26, 434,
+                 "Consulte a aba Ajuda para um resumo; detalhes completos no INSTALL.md.", C'170,185,200', 9, 15);
 
-   // Aba Ajuda: uso e configuração da ferramenta, rolável.
-   g_help_cursor = 4;
+   // Aba Ajuda: resumo de uma única tela, sem rolagem (texto completo no INSTALL.md).
+   g_help_cursor = 8;
    g_help_line_index = 0;
-   PanelAddCard(PANEL_TAB_AJUDA, "AJUDA_SECTION", 4, 1460);
+   PanelAddCard(PANEL_TAB_AJUDA, "AJUDA_SECTION", 4, 468);
 
    PanelAddHelpHeader("O QUE A FERRAMENTA FAZ");
-   PanelAddHelpBody("- O EA consulta POST /v1/analyze no backend local com candles M5, cotação e ticks.");
-   PanelAddHelpBody("- O backend decide a direção (BUY/SELL) ou no_signal; ele nunca envia ordens.");
-   PanelAddHelpBody("- Toda ordem é enviada pelo MT5/EA a mercado (compra no ask, venda no bid).");
-   PanelAddHelpBody("- Entrada, SL e TP são derivados da cotação viva no instante do envio:");
-   PanelAddHelpBody("  SL = entrada -/+ distância de stop; TP = entrada +/- RR x distância.");
-   PanelAddHelpBody("- Recomendação acionável expira em até 1 minuto (ou antes, se o mercado vencer).");
+   PanelAddHelpBody("- Backend decide BUY/SELL ou no_signal; toda ordem é a mercado pelo EA.");
+   PanelAddHelpBody("- SL = entrada -/+ stop; TP = entrada +/- RR x stop (cotação viva).");
+   PanelAddHelpBody("- Recomendação acionável expira em até 1 minuto (ou antes).");
+   PanelAddHelpBody("- HTTP síncrono: aguarda o backend por até 30 s (InpHttpTimeoutMs).");
 
    PanelAddHelpHeader("ABA INÍCIO: BOTÕES E ESTADO");
-   PanelAddHelpBody("- LIGAR AUTOMAÇÃO / DESLIGAR AUTOMAÇÃO: alterna o modo automático.");
-   PanelAddHelpBody("  Ligada, consulta a cada intervalo de polling e pode enviar ordem real");
-   PanelAddHelpBody("  sem confirmação individual quando houver sinal acionável válido.");
-   PanelAddHelpBody("- ANÁLISE MANUAL: só com automação desligada e sem posição/ordem ativa.");
-   PanelAddHelpBody("  Consulta o backend e mostra a decisão sem enviar ordem.");
-   PanelAddHelpBody("- APLICAR ANÁLISE: só com automação desligada e recomendação acionável");
-   PanelAddHelpBody("  ainda vigente. Revalida risco, custo, volume e travas antes de enviar.");
-   PanelAddHelpBody("- CONFIRMAR (1ª instalação): registra a conferência do histórico do símbolo");
-   PanelAddHelpBody("  e do Magic ID após apuração diária válida. Não prova histórico completo.");
-   PanelAddHelpBody("- Posição ou ordem ativa no símbolo pausa o polling e novas entradas.");
+   PanelAddHelpBody("- LIGAR/DESLIGAR AUTOMAÇÃO: polling de 30 a 300 s; ordem real.");
+   PanelAddHelpBody("- ANÁLISE MANUAL: só com automação desligada; não envia ordem.");
+   PanelAddHelpBody("- APLICAR ANÁLISE: envia sinal válido com automação desligada.");
+   PanelAddHelpBody("- CONFIRMAR: libera a trava; automação pode ligar sozinha.");
+   PanelAddHelpBody("- Posição ou ordem ativa no símbolo pausa o polling e entradas.");
 
    PanelAddHelpHeader("ABA CONFIGURAÇÕES: CAMPOS");
-   PanelAddHelpBody("- RR: relação risco-retorno geométrica aceita: 1:2 ou 1:3.");
-   PanelAddHelpBody("- Stop máximo (pontos): distância da entrada ao SL em pontos de mercado");
-   PanelAddHelpBody("  (1 ponto = 1,0 unidade de preço). O stop é arredondado para baixo ao tick.");
-   PanelAddHelpBody("- Custo por contrato (ida e volta): soma de entrada e saída por contrato,");
-   PanelAddHelpBody("  na moeda da conta. O custo total considera a quantidade de contratos.");
-   PanelAddHelpBody("- Contratos: volume da ordem, respeitando mínimo, máximo e passo do broker.");
-   PanelAddHelpBody("- Polling (segundos): inteiro de 30 a 300 (padrão 60). Ajuste local do EA;");
-   PanelAddHelpBody("  não é enviado em preferences. O tick_flow cobre no mínimo 60 segundos.");
-   PanelAddHelpBody("- Perda diária: limite positivo em pontos-contrato (diferença de preço x");
-   PanelAddHelpBody("  volume fechado, sem custos monetários nem lucro/perda aberto).");
-   PanelAddHelpBody("- Ao atingir a perda diária, a automação desliga sem fechar posições nem");
-   PanelAddHelpBody("  remover SL/TP. A reativação manual usa novo marco; a virada do dia não religa.");
-   PanelAddHelpBody("- Use ponto (.) como separador decimal e sem espaços (ex.: 0.5).");
-   PanelAddHelpBody("- Mudar RR, stop, custo, contratos ou perda diária invalida a análise atual.");
-   PanelAddHelpBody("- A chamada HTTP é síncrona (timeout padrão de 30 s): enquanto aguarda o");
-   PanelAddHelpBody("  backend, o intervalo real entre consultas não pode ser menor que a espera.");
+   PanelAddHelpBody("- RR (1:2/1:3) e Stop máximo em pontos de mercado (1 ponto=1,0).");
+   PanelAddHelpBody("- Custo/contratos vão ao backend; mudar risco/volume invalida sinal.");
+   PanelAddHelpBody("- Polling (30-300 s): local; tick_flow usa mín. 60 s. Decimal: ponto.");
+   PanelAddHelpBody("- Perda diária (pts-contrato): trava entradas sem fechar posição.");
 
    PanelAddHelpHeader("PROPRIEDADES DO EA (ENTRADAS ANTES DE INICIAR)");
-   PanelAddHelpBody("- InpBackendUrl: URL completa, terminando em /v1/analyze.");
-   PanelAddHelpBody("  Libere a URL em Ferramentas > Opções > Expert Advisors (WebRequest).");
-   PanelAddHelpBody("- Ative Negociação algorítmica no terminal, na conta e nas entradas do EA.");
-   PanelAddHelpBody("- InpLogicalInstrument (WIN/WDO) e InpBrokerSymbol (símbolo; vazio = gráfico).");
-   PanelAddHelpBody("- InpSnapshotWindowHours (24 a 168), InpHttpTimeoutMs (250 a 30000 ms),");
-   PanelAddHelpBody("  InpMagicNumber (Magic ID) e InpDeviationPoints (desvio em pontos MT5).");
-   PanelAddHelpBody("- Os 6 campos da aba Configurações também têm input inicial correspondente:");
-   PanelAddHelpBody("  InpRiskRewardPreference, InpStopDistancePoints, InpRoundTripCostPerContract,");
-   PanelAddHelpBody("  InpInitialContracts, InpPollingIntervalSeconds e InpDailyLossLimit.");
-   PanelAddHelpBody("- InpUseFixture=true é só demonstração: não chama backend nem envia ordens.");
+   PanelAddHelpBody("- InpBackendUrl (padrão 127.0.0.1:9000): liberar em WebRequest.");
+   PanelAddHelpBody("- Ative Negociação algorítmica no terminal, conta e nas entradas.");
+   PanelAddHelpBody("- InpLogicalInstrument (WIN/WDO), InpBrokerSymbol (vazio=gráfico).");
+   PanelAddHelpBody("- InpMagicNumber, InpSnapshotWindowHours (24-168) e timeout.");
 
-   PanelAddHelpHeader("ROLAGEM E NAVEGAÇÃO");
-   PanelAddHelpBody("- Role o conteúdo da aba com a roda do mouse sobre a boleta, pelos botões");
-   PanelAddHelpBody("  ^ / v, clicando na barra lateral ou arrastando o polegar da barra.");
-   PanelAddHelpBody("- Cada aba guarda sua própria posição de rolagem.");
-   PanelAddHelpBody("- A altura visível acompanha a janela do gráfico: redimensione sem perder o fim.");
-   PanelAddHelpBody("- Trocar de aba ou rolar não confirma histórico, não analisa e não envia ordens.");
+   PanelAddHelpHeader("ABAS E NAVEGAÇÃO");
+   PanelAddHelpBody("- Use as abas no topo; não há rolagem. Conteúdo inteiro na tela.");
+   PanelAddHelpBody("- Abas, acoplar e desacoplar não analisam nem mudam automação.");
+   PanelAddHelpBody("- DESACOPLAR/ACOPLAR: solta a janela do MT5 ou a devolve.");
 
    PanelAddHelpHeader("SEGURANÇA E ESTADO PERSISTIDO");
-   PanelAddHelpBody("- Na 1ª instalação, confira o histórico no terminal e clique em CONFIRMAR.");
-   PanelAddHelpBody("  A automação pode ligar sozinha após a confirmação se AUTO_START_ENABLED=true.");
-   PanelAddHelpBody("- O estado diário fica em variáveis globais ATEA_MKT1 do terminal.");
-   PanelAddHelpBody("- Execução ambígua, posição sem SL/TP confirmado ou falha no log local");
-   PanelAddHelpBody("  bloqueiam novas operações e exigem conferência antes de reiniciar.");
-   PanelAddHelpBody("- Atualize EA e backend juntos: ambos usam o contrato schema_version 1.5.");
-   PanelAddHelpBody("- Estes fontes precisam ser compilados e validados no seu MetaEditor/MT5.");
-
-   // Ajusta o cartão de fundo da Ajuda exatamente ao conteúdo gerado.
-   g_panel_content_height[PANEL_TAB_AJUDA] = g_help_cursor + 16;
-   for(int i = 0; i < ArraySize(g_panel_items); i++)
-      if(g_panel_items[i].tab == PANEL_TAB_AJUDA && g_panel_items[i].kind == PANEL_ITEM_RECT &&
-         g_panel_items[i].name == "AJUDA_SECTION")
-         g_panel_items[i].h = g_help_cursor;
-
-   for(int t = 0; t < PANEL_TAB_COUNT; t++)
-      g_panel_content_height[t] += 12;
+   PanelAddHelpBody("- InpUseFixture=true: só demonstração, nunca envia ordem real.");
+   PanelAddHelpBody("- Trava diária em variáveis ATEA_MKT1; virada do dia não religa.");
+   PanelAddHelpBody("- Ordem ambígua, falta de SL/TP ou falha de log bloqueiam entradas.");
+   PanelAddHelpBody("- Contrato schema 1.5 (atualize EA e backend); valide em demo.");
   }
 
 void PanelCreate(const double initial_volume, const int initial_interval_seconds, const bool automation_enabled,
                  const string initial_risk_reward, const double stop_distance_points,
                  const double round_trip_cost, const double daily_loss_limit)
   {
-   if(!g_mouse_wheel_event_saved)
-     {
-      g_saved_mouse_wheel_event = (ChartGetInteger(0, CHART_EVENT_MOUSE_WHEEL) != 0);
-      g_mouse_wheel_event_saved = true;
-     }
-   ChartSetInteger(0, CHART_EVENT_MOUSE_WHEEL, true);
-
    PanelBuildContent(initial_volume, initial_interval_seconds, initial_risk_reward,
                      stop_distance_points, round_trip_cost, daily_loss_limit);
-   PanelRefreshLayout();
    PanelSetAutomation(automation_enabled);
-   ChartRedraw(0);
+   PanelApplyChrome(true);
   }
 
 void PanelSetAutomation(const bool enabled)
@@ -551,31 +609,24 @@ void PanelSetAutomation(const bool enabled)
    string button_name = PanelFullName("AUTO");
    if(ObjectFind(0, button_name) < 0)
       return;
-   ObjectSetString(0, button_name, OBJPROP_TEXT, (enabled ? "DESLIGAR AUTOMAÇÃO" : "LIGAR AUTOMAÇÃO"));
-   ObjectSetInteger(0, button_name, OBJPROP_BGCOLOR, (enabled ? clrDarkGreen : C'120,45,45'));
-   ObjectSetInteger(0, button_name, OBJPROP_SELECTABLE, true);
-   ObjectSetInteger(0, button_name, OBJPROP_STATE, false);
+   PanelSetText("AUTO", (enabled ? "DESLIGAR AUTOMAÇÃO" : "LIGAR AUTOMAÇÃO"));
+   PanelSetColorProp("AUTO", OBJPROP_BGCOLOR, (enabled ? clrDarkGreen : C'120,45,45'));
+   PanelSetSelectable("AUTO", true);
+   PanelResetButtonState("AUTO");
   }
 
 void PanelSetActionAvailability(const bool analysis_enabled, const bool apply_enabled,
                                 const string analysis_text, const string apply_text)
   {
-   string analyze_name = PanelFullName("ANALYZE");
-   string apply_name = PanelFullName("APPLY");
-   if(ObjectFind(0, analyze_name) >= 0)
-     {
-      ObjectSetString(0, analyze_name, OBJPROP_TEXT, analysis_text);
-      ObjectSetInteger(0, analyze_name, OBJPROP_SELECTABLE, analysis_enabled);
-      ObjectSetInteger(0, analyze_name, OBJPROP_BGCOLOR, (analysis_enabled ? C'35,91,130' : C'65,70,76'));
-      ObjectSetInteger(0, analyze_name, OBJPROP_STATE, false);
-     }
-   if(ObjectFind(0, apply_name) >= 0)
-     {
-      ObjectSetString(0, apply_name, OBJPROP_TEXT, apply_text);
-      ObjectSetInteger(0, apply_name, OBJPROP_SELECTABLE, apply_enabled);
-      ObjectSetInteger(0, apply_name, OBJPROP_BGCOLOR, (apply_enabled ? C'30,115,75' : C'65,70,76'));
-      ObjectSetInteger(0, apply_name, OBJPROP_STATE, false);
-     }
+   PanelSetText("ANALYZE", analysis_text);
+   PanelSetSelectable("ANALYZE", analysis_enabled);
+   PanelSetColorProp("ANALYZE", OBJPROP_BGCOLOR, (analysis_enabled ? C'35,91,130' : C'65,70,76'));
+   PanelResetButtonState("ANALYZE");
+
+   PanelSetText("APPLY", apply_text);
+   PanelSetSelectable("APPLY", apply_enabled);
+   PanelSetColorProp("APPLY", OBJPROP_BGCOLOR, (apply_enabled ? C'30,115,75' : C'65,70,76'));
+   PanelResetButtonState("APPLY");
   }
 
 double PanelReadVolume()
@@ -622,39 +673,8 @@ bool PanelHandleNavigationEvent(const int id, const long lparam, const double dp
   {
    if(id == CHARTEVENT_CHART_CHANGE)
      {
-      PanelRefreshLayout();
-      ChartRedraw(0);
-      return true;
-     }
-   if(id == CHARTEVENT_MOUSE_WHEEL)
-     {
-      int x_cursor = (int)(short)lparam;
-      int y_cursor = (int)(short)(lparam >> 16);
-      int viewport_bottom = PANEL_VIEWPORT_TOP + g_panel_viewport_height;
-      if(x_cursor < PANEL_X || x_cursor > PANEL_X + PANEL_W ||
-         y_cursor < PANEL_VIEWPORT_TOP || y_cursor > viewport_bottom)
-         return false;
-      int delta = (int)dparam;
-      if(delta != 0)
-         PanelScrollBy((delta > 0 ? -PANEL_SCROLL_STEP : PANEL_SCROLL_STEP));
-      return true;
-     }
-   if(id == CHARTEVENT_OBJECT_DRAG && object_name == PanelFullName("SCROLL_THUMB"))
-     {
-      int track_top = PANEL_VIEWPORT_TOP + 24;
-      int track_height = PanelClampInt(g_panel_viewport_height - 48, 20, 10000);
-      int thumb_h = (int)ObjectGetInteger(0, object_name, OBJPROP_YSIZE);
-      int thumb_travel = track_height - thumb_h;
-      int max_offset = PanelMaxOffset(g_panel_tab);
-      if(max_offset > 0 && thumb_travel > 0)
-        {
-         int new_y = (int)ObjectGetInteger(0, object_name, OBJPROP_YDISTANCE) - track_top;
-         new_y = PanelClampInt(new_y, 0, thumb_travel);
-         g_panel_scroll[g_panel_tab] = (int)((long)new_y * (long)max_offset / (long)thumb_travel);
-        }
-      ObjectSetInteger(0, object_name, OBJPROP_SELECTED, false);
-      PanelRefreshLayout();
-      ChartRedraw(0);
+      PanelApplyChrome(false);
+      PanelSaveFloatGeometry();
       return true;
      }
    if(id == CHARTEVENT_OBJECT_CLICK)
@@ -674,25 +694,9 @@ bool PanelHandleNavigationEvent(const int id, const long lparam, const double dp
          PanelSelectTab(PANEL_TAB_AJUDA);
          return true;
         }
-      if(object_name == PanelFullName("SCROLL_UP"))
+      if(object_name == PanelFullName("DOCK"))
         {
-         ObjectSetInteger(0, object_name, OBJPROP_STATE, false);
-         PanelScrollBy(-PANEL_SCROLL_STEP);
-         return true;
-        }
-      if(object_name == PanelFullName("SCROLL_DOWN"))
-        {
-         ObjectSetInteger(0, object_name, OBJPROP_STATE, false);
-         PanelScrollBy(PANEL_SCROLL_STEP);
-         return true;
-        }
-      if(object_name == PanelFullName("SCROLL_TRACK"))
-        {
-         string thumb = PanelFullName("SCROLL_THUMB");
-         int thumb_middle = (int)ObjectGetInteger(0, thumb, OBJPROP_YDISTANCE) +
-                            (int)ObjectGetInteger(0, thumb, OBJPROP_YSIZE) / 2;
-         int direction = ((int)dparam < thumb_middle ? -1 : 1);
-         PanelScrollBy(direction * (g_panel_viewport_height / 2));
+         PanelToggleDock();
          return true;
         }
      }
@@ -801,9 +805,8 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
                  const bool history_confirmed)
   {
    string display_status = status;
-   ObjectSetString(0, PanelFullName("SYMBOL"), OBJPROP_TEXT,
-                   LogicalSymbolName() + " → " + symbol + " · M5 · janela " +
-                   IntegerToString(InpSnapshotWindowHours) + "h · vol " + DoubleToString(volume, 2));
+   PanelSetText("SYMBOL", LogicalSymbolName() + " → " + symbol + " · M5 · janela " +
+                IntegerToString(InpSnapshotWindowHours) + "h · vol " + DoubleToString(volume, 2));
    string decision = "Decisão: sem sinal";
    string levels = "Entrada: —  |  Stop Loss: —  |  Take Profit: —";
    string levels_sub = "Sem plano executável vigente no momento";
@@ -866,13 +869,12 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    else if(analysis.valid && !analysis.actionable)
       status_color = C'255,196,90';
    string status_full = "Estado: " + display_status;
-   ObjectSetInteger(0, PanelFullName("STATUS"), OBJPROP_COLOR, status_color);
-   ObjectSetInteger(0, PanelFullName("STATUS_2"), OBJPROP_COLOR, status_color);
-   ObjectSetString(0, PanelFullName("STATUS"), OBJPROP_TEXT, StringSubstr(status_full, 0, 74));
-   ObjectSetString(0, PanelFullName("STATUS_2"), OBJPROP_TEXT,
-                   (StringLen(status_full) > 74 ? StringSubstr(status_full, 74, 74) : ""));
-   ObjectSetInteger(0, PanelFullName("DECISION"), OBJPROP_COLOR, decision_color);
-   ObjectSetString(0, PanelFullName("DECISION"), OBJPROP_TEXT, StringSubstr(decision, 0, 72));
+   PanelSetColorProp("STATUS", OBJPROP_COLOR, status_color);
+   PanelSetColorProp("STATUS_2", OBJPROP_COLOR, status_color);
+   PanelSetText("STATUS", StringSubstr(status_full, 0, 74));
+   PanelSetText("STATUS_2", (StringLen(status_full) > 74 ? StringSubstr(status_full, 74, 74) : ""));
+   PanelSetColorProp("DECISION", OBJPROP_COLOR, decision_color);
+   PanelSetText("DECISION", StringSubstr(decision, 0, 72));
    string scenario_full = scenario;
    if(analysis.valid && analysis.actionable && StringLen(scenario_full) > 74)
      {
@@ -881,37 +883,31 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
      }
    else if(StringLen(scenario_full) > 74)
       scenario_full = StringSubstr(scenario_full, 0, 74);
-   ObjectSetString(0, PanelFullName("SCENARIO"), OBJPROP_TEXT, scenario_full);
-   ObjectSetString(0, PanelFullName("REASON_DETAIL"), OBJPROP_TEXT, reason_detail);
-   ObjectSetString(0, PanelFullName("LEVELS"), OBJPROP_TEXT, levels);
-   ObjectSetString(0, PanelFullName("LEVELS_2"), OBJPROP_TEXT, levels_sub);
-   ObjectSetString(0, PanelFullName("CONFIDENCE"), OBJPROP_TEXT, confidence);
-   ObjectSetString(0, PanelFullName("SOURCES"), OBJPROP_TEXT, StringSubstr(sources_full, 0, 74));
-   ObjectSetString(0, PanelFullName("SOURCES_2"), OBJPROP_TEXT,
-                   (StringLen(sources_full) > 74 ? StringSubstr(sources_full, 74, 74) : ""));
+   PanelSetText("SCENARIO", scenario_full);
+   PanelSetText("REASON_DETAIL", reason_detail);
+   PanelSetText("LEVELS", levels);
+   PanelSetText("LEVELS_2", levels_sub);
+   PanelSetText("CONFIDENCE", confidence);
+   PanelSetText("SOURCES", StringSubstr(sources_full, 0, 74));
+   PanelSetText("SOURCES_2", (StringLen(sources_full) > 74 ? StringSubstr(sources_full, 74, 74) : ""));
    string poll_state = (automation_enabled ? "Automação ativa · polling a cada " + IntegerToString(interval_seconds) + " s" : "Automação desligada");
    if(position_open)
       poll_state = "Polling pausado · posição aberta no símbolo";
    if(execution_blocked && !position_open)
       poll_state = "Novas entradas bloqueadas · confira o estado e o histórico";
-   ObjectSetString(0, PanelFullName("POLL"), OBJPROP_TEXT, poll_state);
-   ObjectSetString(0, PanelFullName("POSITION"), OBJPROP_TEXT, position_open ? "Posição/ordem existente: nenhuma nova entrada será enviada" : "Sem posição ou ordem ativa no símbolo");
-   ObjectSetString(0, PanelFullName("DAILY_PNL"), OBJPROP_TEXT,
-                   StringFormat("Resultado diário realizado: %.2f pontos-contrato", daily_realized));
-   ObjectSetString(0, PanelFullName("DAILY_STATE"), OBJPROP_TEXT,
-                   StringFormat("Limite diário %.2f · estado: %s",
-                                daily_limit, (daily_blocked ? "BLOQUEADO" : "normal")));
+   PanelSetText("POLL", poll_state);
+   PanelSetText("POSITION", (position_open ? "Posição/ordem existente: nenhuma nova entrada será enviada" : "Sem posição ou ordem ativa no símbolo"));
+   PanelSetText("DAILY_PNL", StringFormat("Resultado diário realizado: %.2f pontos-contrato", daily_realized));
+   PanelSetText("DAILY_STATE", StringFormat("Limite diário %.2f · estado: %s",
+                                            daily_limit, (daily_blocked ? "BLOQUEADO" : "normal")));
    string close_state = (daily_blocked ? "Posições e proteções existentes preservadas" : "");
-   ObjectSetString(0, PanelFullName("DAILY_CLOSE"), OBJPROP_TEXT, close_state);
-   ObjectSetString(0, PanelFullName("HISTORY_LABEL"), OBJPROP_TEXT,
-                   (history_confirmed ? "Marco diário/histórico confirmado nesta instância:" :
-                                        "1ª instalação: confira o histórico e confirme:"));
-   ObjectSetString(0, PanelFullName("HISTORY_HINT"), OBJPROP_TEXT,
-                   (history_confirmed ? "Trava diária liberada conforme as demais verificações." :
-                                        "Obrigatório na 1ª instalação; detalhes na aba Ajuda."));
-   ObjectSetInteger(0, PanelFullName("CONFIRM_HISTORY"), OBJPROP_BGCOLOR,
-                    (history_confirmed ? C'45,80,62' : C'150,100,30'));
-   ObjectSetInteger(0, PanelFullName("CONFIRM_HISTORY"), OBJPROP_STATE, false);
+   PanelSetText("DAILY_CLOSE", close_state);
+   PanelSetText("HISTORY_LABEL", (history_confirmed ? "Marco diário/histórico confirmado nesta instância:" :
+                                                      "1ª instalação: confira o histórico e confirme:"));
+   PanelSetText("HISTORY_HINT", (history_confirmed ? "Trava diária liberada conforme as demais verificações." :
+                                                     "Obrigatório na 1ª instalação; detalhes na aba Ajuda."));
+   PanelSetColorProp("CONFIRM_HISTORY", OBJPROP_BGCOLOR, (history_confirmed ? C'45,80,62' : C'150,100,30'));
+   PanelResetButtonState("CONFIRM_HISTORY");
 
    bool has_current_actionable = (analysis.valid && analysis.actionable && !analysis.fixture &&
                                   analysis.symbol == symbol && analysis.expires_at > TimeGMT());
@@ -931,17 +927,13 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    else if(!manual_actions_allowed) { analyze_text = "ANÁLISE INDISPONÍVEL"; apply_text = "APLICAÇÃO INDISPONÍVEL"; }
    PanelSetActionAvailability(analyze_enabled, apply_enabled, analyze_text, apply_text);
    PanelSetAutomation(automation_enabled);
-   PanelLayoutItems();
+   PanelSyncDockButton();
+   // No layout pass here: positions and tab visibility never change in PanelUpdate.
    ChartRedraw(0);
   }
 
 void PanelRemove()
   {
-   if(g_mouse_wheel_event_saved)
-     {
-      ChartSetInteger(0, CHART_EVENT_MOUSE_WHEEL, g_saved_mouse_wheel_event);
-      g_mouse_wheel_event_saved = false;
-     }
    for(int i = ObjectsTotal(0) - 1; i >= 0; i--)
      {
       string name = ObjectName(0, i);

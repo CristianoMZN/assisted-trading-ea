@@ -306,7 +306,7 @@ class MqlTesterSnapshotTests(unittest.TestCase):
 
         nav = panel[panel.index("bool PanelHandleNavigationEvent"):panel.index("bool PanelHandleChartEvent")]
         for marker in ("PANEL_TAB_INICIO", "PANEL_TAB_CONFIG", "PANEL_TAB_AJUDA", "PanelSelectTab",
-                       "PanelScrollBy", "CHARTEVENT_MOUSE_WHEEL", "CHARTEVENT_OBJECT_DRAG"):
+                       'PanelFullName("DOCK")'):
             self.assertIn(marker, nav)
         for forbidden in ("g_automation_enabled", "automation_enabled", "g_history_confirmed", "RunAnalysis",
                           "ApplyCurrentAnalysis", "ValidateAndSendMarketOrder", "PersistDailyBlock",
@@ -321,6 +321,7 @@ class MqlTesterSnapshotTests(unittest.TestCase):
         self.assertLess(nav_guard_pos, confirmation_start)
         nav_guard_block = source[nav_guard_pos:confirmation_start]
         self.assertIn("return;", nav_guard_block)
+        self.assertNotIn("UpdatePanel", nav_guard_block)
         for forbidden in ("PersistDailyBlock", "RunAnalysis(", "ApplyCurrentAnalysis("):
             self.assertNotIn(forbidden, nav_guard_block)
 
@@ -330,28 +331,75 @@ class MqlTesterSnapshotTests(unittest.TestCase):
         self.assertNotIn("TAB_CONFIG", handler)
         self.assertNotIn("TAB_AJUDA", handler)
 
-    def test_scrollable_viewport_hides_offscreen_and_inactive_items(self):
+    def test_tabbed_panel_without_scroll_hides_inactive_items_without_layout_in_update(self):
         panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
         self.assertIn("CHART_HEIGHT_IN_PIXELS", panel)
         self.assertIn("CHARTEVENT_CHART_CHANGE", panel)
-        self.assertIn("OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS", panel)
-        self.assertIn("OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS", panel)
-        self.assertIn("g_panel_scroll[g_panel_tab]", panel)
-        self.assertIn("g_panel_content_height", panel)
-        self.assertIn("PanelMaxOffset", panel)
-        self.assertIn("PanelLayoutItems();", panel)
-        self.assertIn("g_saved_mouse_wheel_event", panel)
-        remove_block = panel[panel.index("void PanelRemove()"):]
-        self.assertIn("CHART_EVENT_MOUSE_WHEEL, g_saved_mouse_wheel_event", remove_block)
+        self.assertIn("OBJPROP_TIMEFRAMES", panel)
+        self.assertIn("OBJ_NO_PERIODS", panel)
+        self.assertIn("OBJ_ALL_PERIODS", panel)
+        for legacy_scroll in (
+            "PanelScrollBy",
+            "PanelLayoutItems",
+            "g_panel_scroll",
+            "g_panel_content_height",
+            "g_panel_viewport_height",
+            "PanelMaxOffset",
+            "CHARTEVENT_MOUSE_WHEEL",
+            "CHART_EVENT_MOUSE_WHEEL",
+            "CHARTEVENT_OBJECT_DRAG",
+            "SCROLL_UP",
+            "SCROLL_DOWN",
+            "SCROLL_TRACK",
+            "SCROLL_THUMB",
+            "PANEL_SCROLL_STEP",
+            "g_saved_mouse_wheel_event",
+            "GlobalVariablesFlush",
+            "ROLAGEM E NAVEGAÇÃO",
+        ):
+            with self.subTest(legacy_scroll=legacy_scroll):
+                self.assertNotIn(legacy_scroll, panel)
+        update_block = panel[panel.index("void PanelUpdate("):panel.index("void PanelRemove()")]
+        self.assertNotIn("PanelApplyChrome", update_block)
+        self.assertNotIn("OBJPROP_YDISTANCE", update_block)
+        self.assertNotIn("OBJPROP_XDISTANCE", update_block)
+        self.assertNotIn("OBJPROP_TIMEFRAMES", update_block)
         for help_topic in (
             "O QUE A FERRAMENTA FAZ",
             "ABA INÍCIO: BOTÕES E ESTADO",
             "ABA CONFIGURAÇÕES: CAMPOS",
             "PROPRIEDADES DO EA (ENTRADAS ANTES DE INICIAR)",
-            "ROLAGEM E NAVEGAÇÃO",
+            "ABAS E NAVEGAÇÃO",
             "SEGURANÇA E ESTADO PERSISTIDO",
         ):
             self.assertIn(help_topic, panel)
+
+    def test_panel_dock_toggle_uses_native_chart_window_properties(self):
+        panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
+        install = (EA / "INSTALL.md").read_text(encoding="utf-8")
+        for prop in (
+            "CHART_IS_DOCKED",
+            "CHART_FLOAT_LEFT",
+            "CHART_FLOAT_TOP",
+            "CHART_FLOAT_RIGHT",
+            "CHART_FLOAT_BOTTOM",
+            "CHART_BRING_TO_TOP",
+        ):
+            with self.subTest(prop=prop):
+                self.assertIn(prop, panel)
+        self.assertIn('"DOCK"', panel)
+        self.assertIn('"DESACOPLAR"', panel)
+        self.assertIn('"ACOPLAR"', panel)
+        self.assertIn("ATEA_WND_", panel)
+        toggle = panel[panel.index("void PanelToggleDock()"):panel.index("bool PanelApplyVisibility(")]
+        undock = toggle.index("ChartSetInteger(0, CHART_IS_DOCKED, false)")
+        float_pos = toggle.index("ChartSetInteger(0, CHART_FLOAT_LEFT")
+        redock = toggle.index("ChartSetInteger(0, CHART_IS_DOCKED, true)")
+        self.assertLess(undock, float_pos)
+        self.assertLess(toggle.index("PanelSaveFloatGeometry();"), redock)
+        self.assertIn("DESACOPLAR", install)
+        self.assertIn("ACOPLAR", install)
+        self.assertIn("sem rolagem", install)
 
     def test_history_confirmation_shows_acceptance_or_block_reason(self):
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")

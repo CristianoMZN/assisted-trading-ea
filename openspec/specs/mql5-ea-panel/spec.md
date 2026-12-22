@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Apresenta no gráfico do MetaTrader 5, organizado nas abas Início, Configurações e Ajuda com área rolável, o estado da captura e da decisão recebida do backend, os controles operacionais e o estado da automação e da execução.
+Apresenta no gráfico do MetaTrader 5, organizado nas abas fixas sem rolagem Início, Configurações e Ajuda e com janela do gráfico acoplável/desacoplável pelo painel, o estado da captura e da decisão recebida do backend, os controles operacionais e o estado da automação e da execução.
 
 ## Requirements
 
@@ -127,14 +127,14 @@ O EA SHALL aguardar até o timeout configurado pela resposta, SHALL manter um ú
 - **THEN** o EA não repete automaticamente a requisição e mantém identificadores que permitam correlacionar o resultado tardio
 
 ### Requirement: Ações do painel explicam seus efeitos
-O painel SHALL concentrar as ações principais na aba **Início** com rótulos legíveis sem corte e explicar uso, configuração e confirmação inicial na aba **Ajuda**. A confirmação inicial SHALL ter botão **CONFIRMAR** na aba **Início**. Trocar de aba, rolar ou abrir a Ajuda SHALL NOT confirmar histórico, consultar backend, alterar automação, invalidar análise ou enviar ordens.
+O painel SHALL concentrar as ações principais na aba **Início** com rótulos legíveis sem corte e explicar uso, configuração e confirmação inicial na aba **Ajuda**. A confirmação inicial SHALL ter botão **CONFIRMAR** na aba **Início**. Trocar de aba, acoplar/desacoplar a janela ou abrir a Ajuda SHALL NOT confirmar histórico, consultar backend, alterar automação, invalidar análise ou enviar ordens.
 
 #### Scenario: Confirmação inicial do histórico
 - **WHEN** a confirmação é mostrada ao operador
 - **THEN** o botão tem rótulo “CONFIRMAR” no bloco de segurança da aba Início e a aba Ajuda explica o marco diário e que a automação pode ser liberada após as travas
 
-#### Scenario: Abrir a aba Ajuda ou rolar conteúdo
-- **WHEN** o operador seleciona a aba Ajuda, alterna entre abas ou rola o conteúdo de qualquer aba
+#### Scenario: Abrir a aba Ajuda ou alternar abas
+- **WHEN** o operador seleciona a aba Ajuda ou alterna entre abas
 - **THEN** apenas a visualização da interface muda, sem confirmar histórico, consultar backend, habilitar/desabilitar automação, invalidar análise ou enviar ordem
 
 #### Scenario: Confirmação aceita ou bloqueada
@@ -174,21 +174,48 @@ Na aba **Início**, o painel SHALL permitir que o operador solicite uma análise
 - **WHEN** existe posição ou ordem ativa para o símbolo configurado
 - **THEN** o EA não envia o snapshot manual e informa que a análise está indisponível enquanto houver exposição ativa
 
-### Requirement: Painel possui rolagem adaptável e isolada por aba
-O conteúdo de cada aba SHALL ficar num viewport ajustado a CHART_HEIGHT_IN_PIXELS, recalculado ao iniciar e a cada mudança do gráfico, para não cortar a parte inferior da boleta. SHALL aceitar rolagem por roda do mouse, botões e barra lateral, com offset por aba limitado a [0, max(0, altura_conteúdo - altura_viewport)], e ocultar por OBJPROP_TIMEFRAMES = OBJ_NO_PERIODS itens de abas inativas ou fora do viewport para não receberem cliques.
+### Requirement: Painel em abas fixas sem rolagem
+O conteúdo de cada aba SHALL usar posições fixas compactas por aba, visíveis integralmente em janela de gráfico com altura útil recomendada (>= 590 px) sem nenhuma forma de rolagem (sem barra lateral, polegar, botões de rolagem, offset por aba ou tratamento de roda do mouse pelo EA). O EA SHALL NOT habilitar, desabilitar ou restaurar `CHART_EVENT_MOUSE_WHEEL` e SHALL NOT tratar `CHARTEVENT_MOUSE_WHEEL`. Posições dos itens SHALL ser definidas uma única vez na criação e `PanelUpdate` SHALL NOT executar layout, reposicionar objetos nem alterar `OBJPROP_TIMEFRAMES`, atualizando apenas textos, cores e estados alterados com um único redraw. Visibilidade e altura da moldura SHALL ser aplicadas apenas na criação, na troca de aba e em `CHARTEVENT_CHART_CHANGE`, com `OBJPROP_TIMEFRAMES = OBJ_NO_PERIODS` em itens de abas inativas ou que ultrapassem a altura visível e escrita de `OBJPROP_TIMEFRAMES` somente quando o estado de visibilidade mudar. Eventos de navegação tratados por `PanelHandleNavigationEvent` SHALL retornar imediatamente de `OnChartEvent` sem chamar `UpdatePanel()`. A aba **Ajuda** SHALL apresentar um resumo em uma única tela sem rolagem, com o texto detalhado mantido em `INSTALL.md`.
 
-#### Scenario: Rolagem até o fim do conteúdo em janela pequena
-- **WHEN** a janela do gráfico é mais baixa que a altura total do conteúdo de uma aba
-- **THEN** a moldura da boleta permanece dentro da altura visível do gráfico e o operador consegue alcançar o último controle ou texto da aba por roda do mouse, botões de rolagem ou barra lateral
+#### Scenario: Conteúdo completo sem rolagem em janela adequada
+- **WHEN** a janela do gráfico tem altura útil igual ou superior a 590 px e qualquer uma das abas é selecionada
+- **THEN** todos os controles da aba Início, os seis campos de Configurações ou o resumo completo da Ajuda ficam visíveis sem rolar e sem objetos de barra de rolagem
 
-#### Scenario: Redimensionamento da janela do gráfico
-- **WHEN** o operador redimensiona o gráfico ou abre/fecha subjanelas que alteram a altura do gráfico principal
-- **THEN** o painel recalcula a altura do viewport, reposiciona a moldura e os itens, ajusta o offset de rolagem ao novo limite e oculta itens que ficaram fora da área visível
+#### Scenario: Roda do mouse não movimenta nem aciona a boleta
+- **WHEN** o operador gira a roda do mouse com o cursor sobre a boleta
+- **THEN** o conteúdo não se desloca, nenhuma rolagem ocorre e nenhuma ação operacional, análise ou ordem é disparada
+
+#### Scenario: Janela muito baixa sem rolagem
+- **WHEN** o gráfico é redimensionado para altura visível menor que o conteúdo da aba ativa
+- **THEN** a moldura acompanha a altura visível e apenas itens fora da área visível ficam ocultos por `OBJ_NO_PERIODS`, sem oferecer rolagem e sem executar layout em `PanelUpdate` posterior
 
 #### Scenario: Controles de abas inativas não são acionáveis
 - **WHEN** o operador está em uma aba diferente de **Início** ou **Configurações**
 - **THEN** botões de automação/análise/aplicação/confirmação e campos editáveis das abas inativas não estão desenhados no gráfico e não recebem eventos de clique ou edição
 
-#### Scenario: Preservação de estado ao navegar e rolar
-- **WHEN** o operador alterna abas ou muda a posição de rolagem após obter uma recomendação ou editar campos
-- **THEN** o EA preserva a recomendação atual, os valores válidos já aplicados e o estado da automação, sem disparar consulta ou ordem
+#### Scenario: Preservação de estado e economia ao alternar abas
+- **WHEN** o operador alterna abas após obter uma recomendação ou editar campos
+- **THEN** o EA preserva a recomendação atual, os textos em edição e aplicados e o estado da automação, sem disparar consulta, ordem ou chamada a `UpdatePanel()` no evento de navegação
+
+### Requirement: Janela da boleta pode ser desacoplada e reacoplada pelo painel
+O cabeçalho fixo da boleta SHALL oferecer um botão (`DOCK`) visível em todas as abas, rotulado **DESACOPLAR** quando a janela do gráfico host está acoplada ao MT5 e **ACOPLAR** quando está desacoplada. O botão SHALL atuar exclusivamente no gráfico da própria instância (`chart_id = 0`) usando as propriedades nativas `CHART_IS_DOCKED` e `CHART_FLOAT_LEFT`/`CHART_FLOAT_TOP`/`CHART_FLOAT_RIGHT`/`CHART_FLOAT_BOTTOM` via `ChartSetInteger`, sem DLL, processo externo ou criação de segunda instância do EA. Os comandos de desacoplamento SHALL enfileirar `CHART_IS_DOCKED = false` antes das coordenadas flutuantes e `CHART_BRING_TO_TOP`, posicionando a janela no último retângulo flutuante válido persistido ou no padrão compacto inicial (600×670 px externos). A geometria flutuante SHALL ser persistida em variáveis globais do terminal por conta, Magic e símbolo apenas com `GlobalVariableSet` quando mudar, nunca com `GlobalVariablesFlush()` na interface. O rótulo do botão SHALL reconciliar com `CHART_IS_DOCKED` real, tolerando até 3 s a aplicação assíncrona após o clique e sincronizando também mudanças feitas pelo menu nativo do MT5. Acoplar, desacoplar, mover ou redimensionar a janela e a remoção do EA SHALL NOT alterar automação, histórico confirmado, recomendação, risco diário ou chamadas ao backend/ordens; a remoção do EA SHALL NOT forçar reacoplamento da janela.
+
+#### Scenario: Desacoplar pelo botão da boleta
+- **WHEN** a janela do gráfico está acoplada e o operador clica em **DESACOPLAR**
+- **THEN** o EA enfileira o desacoplamento da janela host com posição e tamanho da última geometria válida salva (ou padrão compacto inicial), mostra o rótulo **ACOPLAR** e não altera automação, análise, confirmação de histórico nem envia ordem
+
+#### Scenario: Reacoplar pelo botão da boleta
+- **WHEN** a janela está desacoplada e o operador clica em **ACOPLAR**
+- **THEN** o EA salva a geometria flutuante atual, enfileira `CHART_IS_DOCKED = true` para devolver o gráfico ao MT5 e mostra o rótulo **DESACOPLAR**, cabendo ao terminal definir o posicionamento interno de encaixe
+
+#### Scenario: Memorização da posição sem escrita síncrona em disco na UI
+- **WHEN** o operador move ou redimensiona a janela flutuante ou desacopla novamente depois de movê-la
+- **THEN** o EA guarda a geometria atual nas variáveis globais `ATEA_WND_*` somente quando os valores mudam, sem chamar `GlobalVariablesFlush()`, e reabre a janela na próxima desacoplagem nessa posição e tamanho válidos
+
+#### Scenario: Mudança de estado feita pelo menu nativo do MT5
+- **WHEN** o operador acopla ou desacopla o gráfico pelo menu de contexto *Docked/Acoplado* do próprio MT5
+- **THEN** o rótulo e a cor do botão `DOCK` convergem para o estado real de `CHART_IS_DOCKED` em `CHARTEVENT_CHART_CHANGE` ou na próxima atualização do painel, sem interferir na operação
+
+#### Scenario: Remoção ou recarga do EA em janela flutuante
+- **WHEN** o EA é removido, recompilado ou recarregado em um gráfico atualmente desacoplado
+- **THEN** a desinicialização remove os objetos da boleta sem forçar reacoplamento da janela, e uma nova inicialização lê `CHART_IS_DOCKED` para exibir o rótulo correto sem desacoplar automaticamente
