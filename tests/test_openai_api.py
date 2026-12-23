@@ -242,7 +242,7 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_technical_interpretation_retries_one_invalid_summary(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v5")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v6")
         technical_prompt = load_prompt("technical_interpretation")
         self.assertIn("1 a 240 caracteres", technical_prompt)
         self.assertIn("agnóstico aos indicadores", technical_prompt)

@@ -64,8 +64,12 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 - **THEN** o EA não envia ordens automaticamente, mesmo que exista recomendação válida
 
 #### Scenario: Existe posição aberta no símbolo
-- **WHEN** há posição ou ordem ativa no símbolo configurado, independentemente de origem
-- **THEN** o EA suspende polling e não envia nova ordem até cessar a exposição
+- **WHEN** há posição ou ordem ativa no símbolo configurado, independentemente de origem, e o Feedback de posição está desligado (padrão), ou existe ordem ativa no símbolo
+- **THEN** o EA suspende polling e não envia nova ordem até cessar a exposição (ou até cessar a ordem ativa quando a posição única for revisável com feedback ligado)
+
+#### Scenario: Posição única aberta com Feedback de posição ligado
+- **WHEN** há exatamente uma posição aberta no símbolo configurado, nenhuma ordem ativa, Feedback de posição ligado e demais travas elegíveis
+- **THEN** o EA pode consultar a revisão de posição no polling conforme o modo de automação, sem nunca enviar nova ordem de entrada
 
 #### Scenario: Posição encerra com automação ativa
 - **WHEN** não há mais posição ou ordem ativa, o fechamento foi identificado e apurado com segurança e a automação continua ativa
@@ -73,7 +77,7 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 
 #### Scenario: Execução parcial confirmada
 - **WHEN** uma ordem da interface é parcialmente executada e a posição e suas proteções são confirmadas
-- **THEN** o EA acompanha o volume efetivamente aberto, não tenta completar o volume automaticamente e mantém o polling pausado enquanto houver exposição
+- **THEN** o EA acompanha o volume efetivamente aberto, não tenta completar o volume automaticamente e mantém o polling pausado enquanto houver exposição (salvo revisão de Feedback de posição habilitada, que apenas revisa/sai e nunca completa volume)
 
 #### Scenario: Execução ou intervenção incerta
 - **WHEN** a execução é ambígua, SL/TP não são confirmados ou uma intervenção externa não pode ser apurada com segurança
@@ -157,9 +161,52 @@ Com a automação desligada, o EA SHALL permitir que o cliente aplique explicita
 - **THEN** o EA não envia a ordem e apresenta o motivo do bloqueio
 
 #### Scenario: Posição/ordem ativa ou automação ligada
-- **WHEN** o cliente tenta aplicar uma recomendação com posição ou ordem ativa no símbolo, ou com a automação ligada
+- **WHEN** o cliente tenta aplicar uma recomendação de entrada com posição ou ordem ativa no símbolo, com Feedback de posição desligado ou com a automação ligada
 - **THEN** o EA não envia a ordem e informa que a aplicação manual está indisponível nesse estado
 
 #### Scenario: Resultado da aplicação manual
 - **WHEN** uma ordem manual é enviada, rejeitada ou tem resultado ambíguo
 - **THEN** o EA registra a resposta do backend, a recomendação aplicada, os parâmetros efetivos e o resultado real da execução associados ao mesmo `request_id`, sem registrar rejeição ou ambiguidade como ordem executada
+
+### Requirement: Feedback de posição revisa posição aberta com postura cética e travas próprias
+O EA SHALL oferecer **Feedback de posição** na aba **Configurações** (botão `POSITION_FEEDBACK`, padrão `InpPositionFeedbackEnabled=false`, estado em memória). Com feedback ligado, exatamente uma posição no símbolo e nenhuma ordem ativa nele, além das demais travas elegíveis, o EA SHALL enviar a `POST /v1/analyze` o snapshot com `position_feedback` (sem enviar o limite diário) e tratar `HOLD`/`CLOSE` ou `no_signal`. O feedback SHALL NOT abrir, adicionar, fazer martingale nem reverter posição.
+
+#### Scenario: Feedback desligado preserva a trava atual
+- **WHEN** existe posição aberta no símbolo e o Feedback de posição está desligado
+- **THEN** o polling automático pausa e a análise manual fica indisponível, sem consulta nem ordem
+
+#### Scenario: Ordem ativa ou múltiplas posições pausam o feedback
+- **WHEN** existe ordem ativa/pendente no símbolo ou há mais de uma posição aberta no símbolo (conta hedging)
+- **THEN** o EA não envia consulta de feedback e informa o motivo no status, mantendo a posição e suas proteções
+
+#### Scenario: HOLD mantém posição e SL/TP
+- **WHEN** a revisão retorna `status: "position_feedback"` com `action: "HOLD"` válido e correspondente à posição revisada
+- **THEN** o EA exibe manutenção com cenário e confiança, não envia ordem e preserva integralmente SL/TP atuais
+
+#### Scenario: CLOSE automático somente com automação ligada e revalidações
+- **WHEN** a revisão retorna `CLOSE` válido, a automação e o feedback estão ligados e a posição única ainda existe com o mesmo `POSITION_IDENTIFIER` e direção revisada, sem ordens ativas e com resposta vigente
+- **THEN** o EA adquire o lock de execução, revalida a trava diária e o histórico, grava o evento `close_requested` na auditoria local (exigindo sucesso da gravação) e envia ordem de saída a mercado (`TRADE_ACTION_DEAL` com `request.position` igual ao `POSITION_TICKET` atual, volume igual a `POSITION_VOLUME` relido, tipo oposto à posição e cotação viva bid/ask), sem anexar novos SL/TP na ordem de fechamento
+
+#### Scenario: CLOSE manual exige confirmação por botão
+- **WHEN** a revisão retorna `CLOSE` válido com a automação desligada
+- **THEN** o EA apenas exibe a recomendação e habilita o botão `FECHAR POSIÇÃO` enquanto a resposta estiver vigente; só após clique explícito do operador e revalidação das mesmas condições (incluindo automação ainda desligada e mesma posição/direção) envia a saída a mercado
+
+#### Scenario: Posição identificada na resposta e nunca confundida com entrada
+- **WHEN** chega resposta para uma requisição enviada em modo feedback
+- **THEN** o EA só aceita `status: "no_signal"` (sem ordem) ou `status: "position_feedback"` cujo `position_id` string e `direction` coincidam exatamente com os da posição revisada; rejeita `status: "actionable"` nesse modo e rejeita `status: "position_feedback"` fora de um pedido de feedback, mantendo `analysis.actionable = false` em resultados de feedback
+
+#### Scenario: Falhas, expiração e dados parciais nunca fecham posição
+- **WHEN** a revisão retorna `no_signal` (incluindo `insufficient_market_data` por menos de 5 candles ou análise parcial de 5–19 candles, `stale_market_snapshot`, `decision_agent_disabled`, `off_tick` ou `invalid_prices`), erro HTTP, timeout, falha de transporte, JSON inválido, fontes vencidas ou resposta vencida/divergente
+- **THEN** o EA não fecha posição, não remove nem altera SL/TP e exibe o motivo no painel; se a posição tiver encerrado por SL/TP ou ação manual durante/após a consulta, o resultado de feedback é descartado
+
+#### Scenario: Fechamento ambíguo não é repetido
+- **WHEN** o envio do fechamento falha de forma ambígua (`OrderSend` falso, `TIMEOUT`, `PLACED` ou `CONNECTION`)
+- **THEN** o EA bloqueia novas operações (`g_execution_blocked`), desliga a automação, registra auditoria e informa conferência da posição no terminal, sem repetir o fechamento automaticamente; confirmação real de encerramento ou saída parcial ocorre por `OnTradeTransaction` em ramo separado do de entrada
+
+#### Scenario: Limite diário nunca fecha posição nem deixa feedback automático ligado
+- **WHEN** o limite de perda diária é atingido enquanto há posição aberta
+- **THEN** o EA desliga a automação e suspende consultas e botões de ação da boleta sem fechar a posição nem remover seus SL/TP
+
+#### Scenario: Alternar botão não tem efeitos colaterais operacionais
+- **WHEN** o operador clica no botão Feedback de posição em Configurações
+- **THEN** apenas a opção em memória muda, a análise atual é invalidada e o estado é registrado em log, sem confirmar histórico, sem alterar a automação e sem consultar backend ou enviar ordem

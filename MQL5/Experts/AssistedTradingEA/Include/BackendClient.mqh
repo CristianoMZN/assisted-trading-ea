@@ -106,12 +106,18 @@ bool ValidateSourceBlocks(const JsonToken &tokens[], int root, datetime now,
   }
 
 bool ParseAnalysisResponse(const string json, const string expected_id, const string expected_symbol,
-                           const double tick_size, AnalysisData &analysis, string &error)
+                           const double tick_size, AnalysisData &analysis, string &error,
+                           const bool expected_position_feedback = false,
+                           const ulong expected_position_identifier = 0,
+                           const string expected_position_direction = "")
   {
    error = "";
    analysis.valid = false;
    analysis.actionable = false;
    analysis.fixture = false;
+   analysis.position_feedback = false;
+   analysis.close_position = false;
+   analysis.position_identifier = 0;
    analysis.reason_code = "";
    analysis.reason = "";
    if(StringLen(json) == 0 || StringLen(json) > 262144)
@@ -185,6 +191,78 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
       reason_index < 0 || tokens[reason_index].type != JSON_NULL)
      {
       error = "Resposta acionável não pode conter motivo de no_signal";
+      return false;
+     }
+   if(status == "position_feedback")
+     {
+      // Position feedback is never an entry signal. It is only accepted when
+      // this EA asked for feedback on the exact position_id and direction.
+      if(!expected_position_feedback || expected_position_identifier == 0 ||
+         (expected_position_direction != "BUY" && expected_position_direction != "SELL"))
+        {
+         error = "Resposta de feedback recebida fora de uma revisão de posição";
+         return false;
+        }
+      if(decision < 0 || tokens[decision].type != JSON_NULL)
+        {
+         error = "Resposta de feedback deve ter decision=null";
+         return false;
+        }
+      int review = JsonFind(tokens, 0, "position_feedback");
+      if(review < 0 || tokens[review].type != JSON_OBJECT)
+        {
+         error = "Resposta de feedback sem objeto position_feedback";
+         return false;
+        }
+      string action = JsonString(tokens, review, "action");
+      string direction = JsonString(tokens, review, "direction");
+      string confidence = JsonString(tokens, review, "confidence");
+      int position_id_index = JsonFind(tokens, review, "position_id");
+      int scenario_index = JsonFind(tokens, review, "scenario");
+      string position_id_text = (position_id_index >= 0 && tokens[position_id_index].type == JSON_STRING
+                                 ? tokens[position_id_index].value : "");
+      string scenario = (scenario_index >= 0 && tokens[scenario_index].type == JSON_STRING
+                         ? tokens[scenario_index].value : "");
+      double reference_price = JsonNumber(tokens, review, "reference_price", -1.0);
+      bool numeric_id = (StringLen(position_id_text) > 0);
+      for(int i = 0; i < StringLen(position_id_text); i++)
+         if(StringGetCharacter(position_id_text, i) < 48 || StringGetCharacter(position_id_text, i) > 57)
+            numeric_id = false;
+      if(!numeric_id || (ulong)StringToInteger(position_id_text) != expected_position_identifier)
+        {
+         error = "Feedback não corresponde à posição revisada (position_id divergente)";
+         return false;
+        }
+      if(direction != expected_position_direction ||
+         (action != "HOLD" && action != "CLOSE") ||
+         (confidence != "low" && confidence != "medium" && confidence != "high") ||
+         StringLen(scenario) == 0 || StringLen(scenario) > 240 ||
+         reference_price <= 0 || !MathIsValidNumber(reference_price))
+        {
+         error = "Campos inválidos no resultado do feedback de posição";
+         return false;
+        }
+      double feedback_ref_steps = reference_price / tick_size;
+      if(tick_size <= 0 || MathAbs(feedback_ref_steps - MathRound(feedback_ref_steps)) > 0.000001)
+        {
+         error = "Preço de referência do feedback não respeita o tick size do símbolo";
+         return false;
+        }
+      analysis.position_feedback = true;
+      analysis.close_position = (action == "CLOSE");
+      analysis.position_identifier = expected_position_identifier;
+      analysis.direction = direction;
+      analysis.reference_price = reference_price;
+      analysis.scenario = scenario;
+      analysis.confidence = confidence;
+      analysis.risk_reward = "";
+      analysis.valid = true;
+      analysis.actionable = false;
+      return true;
+     }
+   if(expected_position_feedback)
+     {
+      error = "Revisão de posição recebeu status não permitido: " + status;
       return false;
      }
    if(status != "actionable" || decision < 0 || tokens[decision].type != JSON_OBJECT)

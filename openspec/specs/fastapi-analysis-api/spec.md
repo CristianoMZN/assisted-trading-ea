@@ -110,3 +110,30 @@ O contrato de análise SHALL receber distância de stop em pontos, custo de ida 
 #### Scenario: Plano de operação derivado
 - **WHEN** uma decisão BUY ou SELL é validada com distância de stop de 50 pontos e a preferência é 1:2
 - **THEN** o plano avaliado coloca o alvo a 100 pontos da entrada na direção de lucro, sujeito às regras do instrumento, e a resposta informa perda e retorno líquido com esses valores
+
+### Requirement: Rota única aceita position_feedback opcional para revisão de posição aberta
+O endpoint `POST /v1/analyze` (`schema_version` `"1.5"`) SHALL aceitar o objeto opcional `position_feedback` na raiz do snapshot para revisão de posição aberta na mesma rota, validando todos os seus campos quando presente e rejeitando `null`/inválidos com HTTP 422 `invalid_request`. O limite diário não é recebido. O serviço SHALL manter somente `GET /health` e `POST /v1/analyze`.
+
+#### Scenario: Campo ausente mantém fluxo de entrada idêntico
+- **WHEN** a requisição não contém a chave `position_feedback`
+- **THEN** o validador e a rota executam exatamente o fluxo de entrada normal (`actionable` ou `no_signal`), sem emitir a chave `position_feedback` na resposta
+
+#### Scenario: position_feedback nulo ou malformado retorna 422
+- **WHEN** a chave `position_feedback` está presente com valor `null`, array, tipo inválido ou campo ausente/fora das regras
+- **THEN** a rota responde HTTP 422 com envelope `message_type: "error"` e `error.code: "invalid_request"`, sem chamar modelos; JSON sintaticamente malformado continua sujeito ao 422 padrão FastAPI (`detail`)
+
+#### Scenario: Revisão concluída responde status position_feedback sem preços de entrada
+- **WHEN** a requisição tem `position_feedback` válido, indicadores `ready` (>= 20 candles), mercado atual, cotação de saída válida e `AGENT_DECISION_ENABLED` ativo, e a revisão do modelo responde `HOLD` ou `CLOSE` válidos
+- **THEN** a rota devolve HTTP 200 `status: "position_feedback"`, `decision`, `reason_code` e `reason` iguais a `null`, e objeto raiz `position_feedback` com `action` (`HOLD`/`CLOSE`), `position_id` e `direction` ecoados do request pelo backend, `reference_price` (`current_quote.bid` para posição BUY e `current_quote.ask` para SELL, positivo e alinhado a `tick_size`), `confidence` e `scenario` (1–240 caracteres), `expires_at` limitado a um minuto e ao prazo do mercado, e `sources` com evidência `technical` (e `macroeconomic_news` quando macro persistido estiver ativo)
+
+#### Scenario: Revisão nunca retorna sinal de entrada e falha de forma preservadora
+- **WHEN** a requisição está em modo feedback
+- **THEN** a rota nunca emite `status: "actionable"` nem chama `decide`/`validate_operational_candidate` para entrada nova; menos de 5 candles, 5–19 candles (`partial`, mesmo se o modelo pedir CLOSE), snapshot/cotação vencidos antes ou depois dos modelos, cotação de saída inválida ou fora do tick e `AGENT_DECISION_ENABLED=false` produzem HTTP 200 `no_signal` com `reason_code` (`insufficient_market_data`, `stale_market_snapshot`, `invalid_prices`, `off_tick` ou `decision_agent_disabled`) e sem chave `position_feedback`, preservando a posição no cliente; erros de provedor/formato do revisor retornam HTTP 503 no envelope de erro
+
+#### Scenario: Persistência e exemplos do modo feedback
+- **WHEN** uma revisão de posição é concluída com `status: "position_feedback"`
+- **THEN** o registro local persiste `state` igual a `"position_feedback"`, grava o objeto do feedback na coluna `decision` para auditoria e registra as versões `position_feedback` e `position_feedback_model` em vez das de entrada; os exemplos `contracts/examples/request-position-feedback.json`, `response-position-feedback-hold.json` e `response-position-feedback-close.json` passam nos validadores oficiais
+
+#### Scenario: Gerador de snapshot de teste cobre feedback sem criar rota
+- **WHEN** o operador usa `python -m backend generate-test-request --with-position-feedback` (ou `scripts/hopscotch_snapshot.py` com `position_feedback`)
+- **THEN** o corpo gerado contém `position_feedback` válido para o mesmo `POST /v1/analyze`, validado antes de ser impresso

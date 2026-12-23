@@ -26,6 +26,11 @@ from backend.config import (
 from backend.database import get_session_factory
 from backend.macro_repository import MacroRepository
 from backend.openai_api import MACRO_REPORT_VERSION, OpenAIApiClient, OpenAIApiError
+from backend.position_feedback import (
+    build_position_feedback_decision,
+    build_position_metrics,
+    validate_feedback_market,
+)
 from backend.prompts import ANALYSIS_VERSIONS, PROMPT_VERSIONS
 from backend.repository import AnalysisRepository
 from backend.risk import RiskValidationError, validate_operational_candidate
@@ -166,6 +171,23 @@ def log_analysis_result(response: dict, *, symbol: str, candle_count: int, start
             _log_json(response),
         )
         return
+    if response.get("status") == "position_feedback":
+        review = response.get("position_feedback") or {}
+        logger.info(
+            "ANALYSIS FINAL request_id=%s symbol=%s status=position_feedback action=%s position_id=%s direction=%s reference_price=%s confidence=%s scenario=%s candles=%d duration_ms=%d response=%s",
+            request_id,
+            symbol,
+            review.get("action", "-"),
+            review.get("position_id", "-"),
+            review.get("direction", "-"),
+            review.get("reference_price", "-"),
+            review.get("confidence", "-"),
+            review.get("scenario", "-"),
+            candle_count,
+            duration_ms,
+            _log_json(response),
+        )
+        return
     decision = response.get("decision") or {}
     logger.info(
         "ANALYSIS FINAL request_id=%s symbol=%s status=%s direction=%s entry_type=%s reference_price=%s risk_reward=%s scenario=%s confidence=%s estimated_loss=%s net_expected_reward=%s candles=%d duration_ms=%d response=%s",
@@ -229,14 +251,18 @@ def _market_deadline(payload: dict) -> datetime:
 
 def _analysis_result(payload: dict, sources: list[dict], *, now: datetime, status: str,
                      decision: dict | None = None, reason_code: str | None = None,
-                     reason: str | None = None, deadline: datetime | None = None) -> dict:
+                     reason: str | None = None, deadline: datetime | None = None,
+                     position_feedback: dict | None = None) -> dict:
     expiry = min(now + timedelta(minutes=1), deadline) if deadline and deadline > now else now + timedelta(minutes=1)
-    return {
+    body = {
         "schema_version": CONTRACT_VERSION, "message_type": "analysis_response",
         "request_id": payload["request_id"], "created_at": _iso(now), "expires_at": _iso(expiry),
         "instrument": payload["instrument"], "status": status, "decision": decision,
         "reason_code": reason_code, "reason": reason, "sources": sources,
     }
+    if position_feedback is not None:
+        body["position_feedback"] = position_feedback
+    return body
 
 
 @app.post("/v1/analyze")
@@ -273,6 +299,7 @@ async def _analyze(payload: Any) -> JSONResponse:
         "technical_interpretation": configured_agents["technical_interpretation"] and configured_agents["decision"],
     }
     macro_context_active = macro_context_enabled() and agents["decision"]
+    review_mode = "position_feedback" in payload
     candles = payload["candles"]
     terminal_values = payload["terminal_indicators"]["values"]
     latest_terminal_values = terminal_values[-1]
@@ -306,6 +333,7 @@ async def _analyze(payload: Any) -> JSONResponse:
             "tick_flow": payload["tick_flow"],
             "symbol_properties": payload["symbol_properties"],
             "preferences": payload["preferences"],
+            "position_feedback": payload.get("position_feedback"),
             "unavailable_fields": payload["unavailable_fields"],
             "agents_enabled": agents,
             "agents_configured": configured_agents,
@@ -328,7 +356,7 @@ async def _analyze(payload: Any) -> JSONResponse:
     if agents["technical_interpretation"]:
         active_components.add("technical_interpretation")
     if agents["decision"]:
-        active_components.add("decision")
+        active_components.add("position_feedback" if review_mode else "decision")
     versions = [{"component": name, "version": version} for name, version in ANALYSIS_VERSIONS.items()
                 if name in active_components]
     repository = AnalysisRepository(get_session_factory())
@@ -342,9 +370,18 @@ async def _analyze(payload: Any) -> JSONResponse:
         repository.prune()
         log_analysis_stage(request_id, "persistence", "completed", stage_started)
 
-    if indicators["status"] == "insufficient" or observed >= market_deadline:
-        reason_code = "insufficient_market_data" if indicators["status"] == "insufficient" else "stale_market_snapshot"
-        reason = "Dados OHLC insuficientes para iniciar a análise técnica." if indicators["status"] == "insufficient" else "Snapshot ou cotação venceram antes da análise."
+    preflight_failure: tuple[str, str] | None = None
+    if indicators["status"] == "insufficient":
+        preflight_failure = ("insufficient_market_data", "Dados OHLC insuficientes para iniciar a análise técnica.")
+    elif observed >= market_deadline:
+        preflight_failure = ("stale_market_snapshot", "Snapshot ou cotação venceram antes da análise.")
+    elif review_mode:
+        try:
+            validate_feedback_market(payload)
+        except RiskValidationError as exc:
+            preflight_failure = (exc.reason_code, exc.message)
+    if preflight_failure is not None:
+        reason_code, reason = preflight_failure
         response = _analysis_result(payload, sources, now=observed, status="no_signal", reason_code=reason_code, reason=reason)
         try:
             persist(response)
@@ -444,14 +481,18 @@ async def _analyze(payload: Any) -> JSONResponse:
         request_id,
         _log_json({
             "technical_interpretation": client.technical_model if agents["technical_interpretation"] else None,
-            "decision": client.model if agents["decision"] else None,
+            "decision": client.model if (agents["decision"] and not review_mode) else None,
+            "position_feedback": client.position_feedback_model if (agents["decision"] and review_mode) else None,
         }),
     )
     context = {"snapshot": payload, "indicators": indicators, "evidence": sources}
+    if review_mode:
+        context["position_metrics"] = build_position_metrics(payload)
     active_subagents: list[str] = []
     subagent_outputs: dict[str, dict] = {}
     technical_interpretation = None
     candidate = None
+    feedback_candidate = None
     provider_stage = "technical_interpretation"
     provider_started = time.perf_counter()
     try:
@@ -476,7 +517,24 @@ async def _analyze(payload: Any) -> JSONResponse:
         elif agents["technical_interpretation"]:
             log_analysis_stage(request_id, "technical_interpretation", "skipped_stale")
 
-        if agents["decision"] and datetime.now(timezone.utc) < market_deadline:
+        if agents["decision"] and review_mode and datetime.now(timezone.utc) < market_deadline:
+            provider_stage = "position_feedback"
+            provider_started = time.perf_counter()
+            log_model_event(request_id, provider_stage, "START", client.position_feedback_model,
+                            prompt_version=PROMPT_VERSIONS["position_feedback"],
+                            position_id=payload["position_feedback"]["position_id"])
+            feedback_candidate = await client.review_position({
+                **context,
+                "mode": "position_feedback",
+                "active_subagents": active_subagents,
+                "subagent_outputs": subagent_outputs,
+                "macro_context": macro_decision_context,
+            })
+            log_analysis_stage(request_id, provider_stage, "completed", provider_started)
+            log_model_event(request_id, provider_stage, "RESULT", feedback_candidate.get("model_id", client.position_feedback_model),
+                            output=feedback_candidate)
+            versions.append({"component": "position_feedback_model", "version": feedback_candidate["model_id"], "model_id": feedback_candidate["model_id"]})
+        elif agents["decision"] and not review_mode and datetime.now(timezone.utc) < market_deadline:
             provider_stage = "decision"
             provider_started = time.perf_counter()
             entry_strictness = payload["preferences"].get("entry_strictness")
@@ -502,7 +560,7 @@ async def _analyze(payload: Any) -> JSONResponse:
                             output=candidate)
             versions.append({"component": "decision_model", "version": candidate["model_id"], "model_id": candidate["model_id"]})
         elif agents["decision"]:
-            log_analysis_stage(request_id, "decision", "skipped_stale")
+            log_analysis_stage(request_id, "position_feedback" if review_mode else "decision", "skipped_stale")
     except OpenAIApiError as exc:
         logger.warning(
             "Analysis stage=%s state=failed request_id=%s error_code=%s message=%s duration_ms=%d",
@@ -528,8 +586,12 @@ async def _analyze(payload: Any) -> JSONResponse:
         response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code="stale_market_snapshot", reason="Snapshot ou cotação venceram durante a análise.")
     elif not agents["decision"]:
         response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code="decision_agent_disabled", reason="O agente de decisão está desativado na configuração do backend.")
-    elif indicators["status"] == "partial" and candidate["action"] != "NO_SIGNAL":
+    elif indicators["status"] == "partial" and (review_mode or candidate["action"] != "NO_SIGNAL"):
         response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code="insufficient_market_data", reason="Menos de 20 candles M5; análise técnica parcial sem decisão operacional.")
+    elif review_mode:
+        response = _analysis_result(payload, sources, now=completed, status="position_feedback",
+                                    position_feedback=build_position_feedback_decision(feedback_candidate, payload),
+                                    deadline=deadline)
     elif candidate["action"] == "NO_SIGNAL":
         response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code="model_no_signal", reason=candidate["scenario"])
     else:
@@ -541,7 +603,8 @@ async def _analyze(payload: Any) -> JSONResponse:
     from scripts.backend_contract import validate_response
     try:
         validate_response(response, now=completed, expected_request_id=request_id,
-                          expected_instrument=payload["instrument"], tick_size=payload["symbol_properties"]["tick_size"])
+                          expected_instrument=payload["instrument"], tick_size=payload["symbol_properties"]["tick_size"],
+                          expected_position_feedback=payload.get("position_feedback") if review_mode else None)
     except ContractError as exc:
         logger.exception("ANALYSIS RESPONSE INVALID request_id=%s validation_error=%s response=%s",
                          request_id, str(exc), _log_json(response))

@@ -225,7 +225,8 @@ class MqlDailyRiskTests(unittest.TestCase):
         self.assertNotIn("max_loss", execution)
         self.assertIn("estimated_target_profit - total_cost", execution)
         self.assertIn("net_expected_reward <= 0", execution)
-        apply = source[source.index("bool ApplyCurrentAnalysis"):source.index("void RunAnalysis")]
+        apply_end = source.index("bool ApplyReviewedPositionExit") if "bool ApplyReviewedPositionExit" in source else source.index("void RunAnalysis")
+        apply = source[source.index("bool ApplyCurrentAnalysis"):apply_end]
         self.assertGreaterEqual(apply.count("UpdateDailyRisk();"), 2)
         self.assertIn("ValidateRiskPreferences(preference_error)", apply)
         self.assertLess(apply.rindex("UpdateDailyRisk();"), apply.index("ValidateAndSendMarketOrder("))

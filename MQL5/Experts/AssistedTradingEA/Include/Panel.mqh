@@ -512,7 +512,8 @@ void PanelHandleDockButton()
 
 void PanelBuildContent(const double initial_volume, const int initial_interval_seconds,
                        const string initial_risk_reward, const double stop_distance_points,
-                       const double round_trip_cost, const double daily_loss_limit)
+                       const double round_trip_cost, const double daily_loss_limit,
+                       const bool initial_position_feedback_enabled)
   {
    ArrayResize(g_panel_groups, 0);
    ArrayResize(g_panel_items, 0);
@@ -606,17 +607,17 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
       PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_NOTE", 26, base_cy + 22, cfg_notes[i], C'170,185,200', 9, 13);
      }
 
+   // Keep this card's natural_h and natural_cy unchanged so Configurações still
+   // fits in full inside a >= 570 px window with the same 7 fixed cards.
    PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 356, 116);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_1", 26, 362,
-                 "Alterar RR, stop, custo, contratos ou perda diária invalida a análise", C'255,205,120', 9, 15);
+                 "Alterar RR, stop, custo, contratos ou perda invalida a análise.", C'255,205,120', 9, 15);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_2", 26, 380,
-                 "atual e exige nova análise. Use ponto (.) como separador decimal.", C'255,205,120', 9, 15);
+                 "Decimal com ponto. Polling só muda o timer local do EA.", C'255,205,120', 9, 15);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_3", 26, 398,
-                 "Polling em segundos altera apenas o timer local do EA.", C'170,185,200', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_4", 26, 416,
-                 "URL da API, símbolo do broker e timeout ficam nas propriedades do EA.", C'170,185,200', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_5", 26, 434,
-                 "Consulte a aba Ajuda para um resumo; detalhes completos no INSTALL.md.", C'170,185,200', 9, 15);
+                 "Feedback nunca abre nova entrada nem remove SL/TP da posição.", C'170,185,200', 9, 15);
+   PanelAddButtonField(PANEL_TAB_CONFIG, "POSITION_FEEDBACK", 26, 420, 456, 26,
+                       "FEEDBACK DE POSIÇÃO: DESLIGADO", C'65,70,76', 9);
 
    // Aba Ajuda: 1 card (group 6) com resumo de uma única tela, sem rolagem.
    g_help_cursor = 8;
@@ -631,16 +632,16 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
 
    PanelAddHelpHeader("ABA INÍCIO: BOTÕES E ESTADO");
    PanelAddHelpBody("- LIGAR/DESLIGAR AUTOMAÇÃO: polling de 30 a 300 s; ordem real.");
-   PanelAddHelpBody("- ANÁLISE MANUAL: só com automação desligada; não envia ordem.");
-   PanelAddHelpBody("- APLICAR ANÁLISE: envia sinal válido com automação desligada.");
+   PanelAddHelpBody("- ANÁLISE MANUAL: só sem automação; não envia ordem sozinho.");
+   PanelAddHelpBody("- APLICAR/FECHAR: age no sinal válido sem automação ligada.");
    PanelAddHelpBody("- CONFIRMAR: libera a trava; automação pode ligar sozinha.");
-   PanelAddHelpBody("- Posição ou ordem ativa no símbolo pausa o polling e entradas.");
+   PanelAddHelpBody("- Com posição, polling pausa salvo Feedback ligado.");
 
    PanelAddHelpHeader("ABA CONFIGURAÇÕES: CAMPOS");
    PanelAddHelpBody("- RR (1:2/1:3) e Stop máximo em pontos de mercado (1 ponto=1,0).");
    PanelAddHelpBody("- Custo/contratos vão ao backend; mudar risco/volume invalida sinal.");
-   PanelAddHelpBody("- Polling (30-300 s): local; tick_flow usa mín. 60 s. Decimal: ponto.");
-   PanelAddHelpBody("- Perda diária (pts-contrato): trava entradas sem fechar posição.");
+   PanelAddHelpBody("- Polling local (30-300 s); perda diária trava sem fechar posição.");
+   PanelAddHelpBody("- Feedback de posição: revisa posição; CLOSE sai, HOLD mantém.");
 
    PanelAddHelpHeader("PROPRIEDADES DO EA (ENTRADAS ANTES DE INICIAR)");
    PanelAddHelpBody("- InpBackendUrl (padrão 127.0.0.1:9000): liberar em WebRequest.");
@@ -662,7 +663,8 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
 
 void PanelCreate(const double initial_volume, const int initial_interval_seconds, const bool automation_enabled,
                  const string initial_risk_reward, const double stop_distance_points,
-                 const double round_trip_cost, const double daily_loss_limit)
+                 const double round_trip_cost, const double daily_loss_limit,
+                 const bool position_feedback_enabled)
   {
    // Sweep stale ATEA_* objects restored from chart profiles/templates or left
    // by an abrupt terminal close (including legacy scrollbar objects).
@@ -672,8 +674,10 @@ void PanelCreate(const double initial_volume, const int initial_interval_seconds
    g_separated_candles_chart_id = 0;
    g_panel_action_message = "";
    PanelBuildContent(initial_volume, initial_interval_seconds, initial_risk_reward,
-                     stop_distance_points, round_trip_cost, daily_loss_limit);
+                     stop_distance_points, round_trip_cost, daily_loss_limit,
+                     position_feedback_enabled);
    PanelSetAutomation(automation_enabled);
+   PanelSetPositionFeedback(position_feedback_enabled);
    PanelApplyDedicatedHostChart();
    PanelApplyChrome(true);
   }
@@ -687,6 +691,17 @@ void PanelSetAutomation(const bool enabled)
    PanelSetColorProp("AUTO", OBJPROP_BGCOLOR, (enabled ? clrDarkGreen : C'120,45,45'));
    PanelSetSelectable("AUTO", true);
    PanelResetButtonState("AUTO");
+  }
+
+void PanelSetPositionFeedback(const bool enabled)
+  {
+   string button_name = PanelFullName("POSITION_FEEDBACK");
+   if(ObjectFind(0, button_name) < 0)
+      return;
+   PanelSetText("POSITION_FEEDBACK", (enabled ? "FEEDBACK DE POSIÇÃO: LIGADO" : "FEEDBACK DE POSIÇÃO: DESLIGADO"));
+   PanelSetColorProp("POSITION_FEEDBACK", OBJPROP_BGCOLOR, (enabled ? C'30,105,85' : C'65,70,76'));
+   PanelSetSelectable("POSITION_FEEDBACK", true);
+   PanelResetButtonState("POSITION_FEEDBACK");
   }
 
 void PanelSetActionAvailability(const bool analysis_enabled, const bool apply_enabled,
@@ -779,10 +794,17 @@ bool PanelHandleNavigationEvent(const int id, const long lparam, const double dp
 bool PanelHandleChartEvent(const int id, const string object_name, bool &automation_enabled,
                            double &volume, int &interval_seconds, string &risk_reward,
                            double &stop_distance_points, double &round_trip_cost, double &daily_loss_limit,
+                           bool &position_feedback_enabled,
                            bool &manual_analysis_requested, bool &manual_apply_requested)
   {
    manual_analysis_requested = false;
    manual_apply_requested = false;
+   if(id == CHARTEVENT_OBJECT_CLICK && object_name == PanelFullName("POSITION_FEEDBACK"))
+     {
+      position_feedback_enabled = !position_feedback_enabled;
+      PanelSetPositionFeedback(position_feedback_enabled);
+      return true;
+     }
    if(id == CHARTEVENT_OBJECT_CLICK && object_name == PanelFullName("ANALYZE"))
      {
       manual_analysis_requested = true;
@@ -875,7 +897,7 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
                  const bool analysis_in_progress, const bool execution_pending,
                  const bool manual_actions_allowed,
                  const double stop_distance_points, const string risk_reward_preference,
-                 const bool history_confirmed)
+                 const bool history_confirmed, const bool position_feedback_enabled)
   {
    string display_status = status;
    PanelSetText("SYMBOL", LogicalSymbolName() + " → " + symbol + " · M5 · janela " +
@@ -889,7 +911,20 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    string sources_full = "Fontes: —";
    if(analysis.valid)
      {
-      if(analysis.actionable)
+      if(analysis.position_feedback)
+        {
+         decision = (analysis.close_position ? "Feedback: SAIR da posição (CLOSE)" : "Feedback: MANTER posição (HOLD)");
+         if(analysis.close_position)
+            levels = "Saída a mercado da posição · ordem sem SL/TP novo";
+         else
+            levels = "Manter posição com SL/TP atuais · nenhuma ordem";
+         levels_sub = "Ref. análise " + DoubleToString(analysis.reference_price, (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS)) +
+                      " · preço final só no envio";
+         scenario = "Cenário: " + analysis.scenario;
+         confidence = "Confiança: " + analysis.confidence + " · expira " + TimeToString(analysis.expires_at, TIME_MINUTES | TIME_SECONDS);
+         sources_full = "Fontes: " + analysis.sources_summary;
+        }
+      else if(analysis.actionable)
         {
          decision = "Decisão: " + analysis.direction + " · mercado · RR " + analysis.risk_reward;
          levels = PanelLevelsPreview(symbol, analysis, stop_distance_points, risk_reward_preference);
@@ -924,7 +959,9 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    else if(execution_pending)
       display_status = "Execução enviada · aguardando confirmação do servidor";
    color decision_color = C'180,190,200';
-   if(analysis.valid && analysis.actionable)
+   if(analysis.valid && analysis.position_feedback)
+      decision_color = (analysis.close_position ? C'255,120,100' : C'70,220,135');
+   else if(analysis.valid && analysis.actionable)
       decision_color = (analysis.direction == "BUY" ? C'70,220,135' : C'255,105,105');
    else if(analysis.valid)
       decision_color = C'255,196,90';
@@ -949,7 +986,7 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    PanelSetColorProp("DECISION", OBJPROP_COLOR, decision_color);
    PanelSetText("DECISION", StringSubstr(decision, 0, 72));
    string scenario_full = scenario;
-   if(analysis.valid && analysis.actionable && StringLen(scenario_full) > 74)
+   if(analysis.valid && (analysis.actionable || analysis.position_feedback) && StringLen(scenario_full) > 74)
      {
       reason_detail = StringSubstr(scenario_full, 74, 74);
       scenario_full = StringSubstr(scenario_full, 0, 74);
@@ -965,11 +1002,23 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    PanelSetText("SOURCES_2", (StringLen(sources_full) > 74 ? StringSubstr(sources_full, 74, 74) : ""));
    string poll_state = (automation_enabled ? "Automação ativa · polling a cada " + IntegerToString(interval_seconds) + " s" : "Automação desligada");
    if(position_open)
-      poll_state = "Polling pausado · posição aberta no símbolo";
+     {
+      if(position_feedback_enabled)
+         poll_state = (automation_enabled
+                       ? "Feedback de posição ativo · revisa a cada " + IntegerToString(interval_seconds) + " s"
+                       : "Feedback ligado · revisão manual com automação desligada");
+      else
+         poll_state = "Polling pausado · posição aberta no símbolo";
+     }
    if(execution_blocked && !position_open)
       poll_state = "Novas entradas bloqueadas · confira o estado e o histórico";
    PanelSetText("POLL", poll_state);
-   PanelSetText("POSITION", (position_open ? "Posição/ordem existente: nenhuma nova entrada será enviada" : "Sem posição ou ordem ativa no símbolo"));
+   string position_state = "Sem posição ou ordem ativa no símbolo";
+   if(position_open)
+      position_state = (position_feedback_enabled
+                        ? "Posição aberta: feedback revisa; nenhuma entrada nova"
+                        : "Posição/ordem existente: nenhuma nova entrada será enviada");
+   PanelSetText("POSITION", position_state);
    PanelSetText("DAILY_PNL", StringFormat("Resultado diário realizado: %.2f pontos-contrato", daily_realized));
    PanelSetText("DAILY_STATE", StringFormat("Limite diário %.2f · estado: %s",
                                             daily_limit, (daily_blocked ? "BLOQUEADO" : "normal")));
@@ -984,15 +1033,31 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
 
    bool has_current_actionable = (analysis.valid && analysis.actionable && !analysis.fixture &&
                                   analysis.symbol == symbol && analysis.expires_at > TimeGMT());
+   bool has_current_close = (position_open && analysis.valid && analysis.position_feedback &&
+                             analysis.close_position && !analysis.fixture &&
+                             analysis.symbol == symbol && analysis.expires_at > TimeGMT());
    bool analyze_enabled = manual_actions_allowed && !automation_enabled && !analysis_in_progress &&
-                          !position_open && !execution_pending && !execution_blocked;
+                          (!position_open || position_feedback_enabled) &&
+                          !execution_pending && !execution_blocked;
    bool apply_enabled = manual_actions_allowed && !automation_enabled && !analysis_in_progress &&
-                        !position_open && !execution_pending &&
-                        !execution_blocked && has_current_actionable;
+                        !execution_pending && !execution_blocked &&
+                        ((has_current_actionable && !position_open) || has_current_close);
    string analyze_text = (analysis_in_progress ? "ANÁLISE EM ANDAMENTO" : "ANÁLISE MANUAL");
-   string apply_text = (has_current_actionable ? "APLICAR ANÁLISE" : "SEM RECOMENDAÇÃO VÁLIDA");
+   string apply_text = (has_current_actionable && !position_open ? "APLICAR ANÁLISE" : "SEM RECOMENDAÇÃO VÁLIDA");
+   if(position_open && position_feedback_enabled)
+     {
+      analyze_text = (analysis_in_progress ? "ANÁLISE EM ANDAMENTO" : "REVISAR POSIÇÃO");
+      if(analysis_in_progress)
+         apply_text = "AGUARDANDO ANÁLISE";
+      else if(has_current_close)
+         apply_text = "FECHAR POSIÇÃO";
+      else if(analysis.valid && analysis.position_feedback)
+         apply_text = "MANTER POSIÇÃO · SEM ORDEM";
+      else
+         apply_text = "AGUARDAR REVISÃO DE SAÍDA";
+     }
    if(automation_enabled) { analyze_text = "DESLIGUE AUTOMAÇÃO"; apply_text = "MODO MANUAL DESATIVADO"; }
-   else if(position_open) { analyze_text = "EXPOSIÇÃO ATIVA"; apply_text = "EXPOSIÇÃO ATIVA"; }
+   else if(position_open && !position_feedback_enabled) { analyze_text = "EXPOSIÇÃO ATIVA"; apply_text = "EXPOSIÇÃO ATIVA"; }
    else if(execution_pending) { analyze_text = "AGUARDANDO EXECUÇÃO"; apply_text = "AGUARDANDO EXECUÇÃO"; }
    else if(analysis_in_progress) { apply_text = "AGUARDANDO ANÁLISE"; }
    else if(daily_blocked) { analyze_text = "LIMITE DIÁRIO ATINGIDO"; apply_text = "LIMITE DIÁRIO ATINGIDO"; }

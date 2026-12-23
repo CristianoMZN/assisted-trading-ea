@@ -18,7 +18,7 @@ O EA SHALL coletar candles M5 da janela móvel configurada pelo operador, com pa
 - **THEN** o EA indica a deficiência e não envia o conjunto como snapshot íntegro
 
 ### Requirement: Backend é a única camada de análise e decisão
-O EA SHALL enviar dados locais ao endpoint configurado e SHALL apresentar a análise e decisão recebidas sem calcular direção ou substituir resposta ausente por análise própria. Para o fluxo online atual, o backend SHALL combinar indicadores determinísticos e interpretação técnica do snapshot antes de solicitar ao agente DECISION a decisão final. Pesquisa macroeconômica, notícias e mercados de previsão não fazem parte deste fluxo.
+O EA SHALL enviar dados locais ao endpoint configurado e apresentar a resposta sem calcular direção própria. Na entrada, o backend combina indicadores e análise gráfica antes do DECISION. Com Feedback de posição ligado e posição elegível, o EA envia `position_feedback` junto ao histórico M5 para o mesmo `POST /v1/analyze` e recebe `HOLD`/`CLOSE` ou `no_signal`, nunca direção de entrada nova nesse modo.
 
 #### Scenario: Backend devolve uma decisão válida
 - **WHEN** o EA recebe uma resposta atual e compatível com o contrato

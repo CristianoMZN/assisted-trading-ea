@@ -97,6 +97,16 @@ DECISION_SCHEMA = {
     },
     "required": ["action", "confidence", "scenario"],
 }
+POSITION_FEEDBACK_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "action": {"type": "string", "enum": ["HOLD", "CLOSE"]},
+        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "scenario": {"type": "string", "maxLength": 240},
+    },
+    "required": ["action", "confidence", "scenario"],
+}
 TECHNICAL_INTERPRETATION_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
@@ -254,6 +264,24 @@ def validate_candidate(value: Any) -> dict:
     return value
 
 
+def validate_position_feedback_candidate(value: Any) -> dict:
+    if not isinstance(value, dict) or set(value) != set(POSITION_FEEDBACK_SCHEMA["properties"]):
+        raise OpenAIApiError("invalid_model_output", "Position feedback output does not match the required schema.", retryable=False)
+    action = value.get("action")
+    if action not in ("HOLD", "CLOSE"):
+        raise OpenAIApiError("invalid_model_output", "Position feedback action must be HOLD or CLOSE.", retryable=False)
+    if value.get("confidence") not in ("low", "medium", "high"):
+        raise OpenAIApiError("invalid_model_output", "Position feedback contains an unsupported confidence value.", retryable=False)
+    scenario = value.get("scenario")
+    if not isinstance(scenario, str):
+        raise OpenAIApiError("invalid_model_output", "Position feedback scenario must be a string.", retryable=False)
+    if not scenario.strip():
+        raise OpenAIApiError("invalid_model_output", "Position feedback scenario must be non-empty.", retryable=False)
+    if len(scenario) > 240:
+        raise OpenAIApiError("invalid_model_output", "Position feedback scenario exceeds 240 characters.", retryable=False)
+    return value
+
+
 def _model_json(content: Any) -> Any:
     """Return the JSON object of a model answer, tolerating a code fence.
 
@@ -313,6 +341,7 @@ class OpenAIApiClient:
         model: str | None = None,
         macro_model: str | None = None,
         technical_model: str | None = None,
+        position_feedback_model: str | None = None,
         timeout_seconds: float | None = None,
         base_url: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
@@ -324,6 +353,11 @@ class OpenAIApiClient:
             technical_model
             if technical_model is not None
             else (model if model is not None else openai_api_model("technical_interpretation"))
+        )
+        self.position_feedback_model = (
+            position_feedback_model
+            if position_feedback_model is not None
+            else (model if model is not None else openai_api_model("position_feedback"))
         )
         self.timeout_seconds = timeout_seconds if timeout_seconds is not None else openai_api_timeout_seconds()
         self.base_url = (base_url if base_url is not None else openai_api_base_url()).strip().rstrip("/")
@@ -366,6 +400,7 @@ class OpenAIApiClient:
                 "macro_analysis": "OPENAI_MODEL_MACRO_ANALYSIS",
                 "technical_interpretation": "OPENAI_MODEL_TECHNICAL_INTERPRETATION",
                 "decision": "OPENAI_MODEL_DECISION",
+                "position_feedback": "OPENAI_MODEL_POSITION_FEEDBACK",
             }
             setting_name = setting_by_agent[agent]
             raise OpenAIApiError("model_not_configured", f"{setting_name} is not configured.", retryable=False)
@@ -404,6 +439,8 @@ class OpenAIApiClient:
         candidate = _model_json(content)
         if agent == "decision":
             result = validate_candidate(candidate)
+        elif agent == "position_feedback":
+            result = validate_position_feedback_candidate(candidate)
         elif agent == "technical_interpretation":
             result = validate_technical_interpretation(candidate)
         elif validator is not None:
@@ -555,6 +592,31 @@ class OpenAIApiClient:
             prompt=load_prompt("decision"),
             schema_name="trading_decision_candidate",
         )
+
+    async def review_position(self, context: dict) -> dict:
+        prompt = load_prompt("position_feedback")
+
+        async def complete_with_prompt(instructions: str) -> dict:
+            return await self._complete(
+                context,
+                agent="position_feedback",
+                model=self.position_feedback_model,
+                schema=POSITION_FEEDBACK_SCHEMA,
+                prompt=instructions,
+                schema_name="position_feedback_review",
+            )
+
+        try:
+            return await complete_with_prompt(prompt)
+        except OpenAIApiError as exc:
+            if exc.code != "invalid_model_output":
+                raise
+            corrected_prompt = (
+                prompt + "\n\nA resposta anterior foi rejeitada por formato: " + exc.message +
+                " Retorne novamente apenas o JSON exigido com action (HOLD ou CLOSE), confidence "
+                "(low, medium ou high) e scenario em português com 1 a 240 caracteres."
+            )
+            return await complete_with_prompt(corrected_prompt)
 
 
 def validate_technical_interpretation(value: Any) -> dict:

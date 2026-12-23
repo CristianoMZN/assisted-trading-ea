@@ -153,6 +153,8 @@ def validate_request(payload: object) -> None:
             _require(value is None or (isinstance(value, int) and not isinstance(value, bool) and value >= 0), f"candles[{index}].{name} must be a non-negative integer or null")
     unavailable = request["unavailable_fields"]
     _require(isinstance(unavailable, list) and all(isinstance(item, str) for item in unavailable), "unavailable_fields must be an array of strings")
+    if "position_feedback" in request:
+        _position_feedback(request["position_feedback"], sent_at)
 
     terminal = _object(request["terminal_indicators"], "terminal_indicators")
     _required(terminal, ("source", "timeframe", "definitions", "values"), "terminal_indicators")
@@ -193,6 +195,38 @@ def validate_request(payload: object) -> None:
              "terminal indicator series must end at the latest closed candle")
 
 
+def _position_feedback(value: object, sent_at: datetime) -> dict:
+    feedback = _object(value, "position_feedback")
+    fields = (
+        "position_id", "direction", "volume", "entry_price", "stop_loss",
+        "take_profit", "opened_at", "unrealized_profit", "daily_realized_points",
+    )
+    _required(feedback, fields, "position_feedback")
+    position_id = feedback["position_id"]
+    _require(
+        isinstance(position_id, str) and 1 <= len(position_id) <= 20
+        and position_id.isascii() and position_id.isdigit() and int(position_id) > 0,
+        "position_feedback.position_id must be a positive decimal integer string",
+    )
+    _require(feedback["direction"] in ("BUY", "SELL"), "position_feedback.direction must be BUY or SELL")
+    for name in ("volume", "entry_price"):
+        number = feedback[name]
+        _require(isinstance(number, (int, float)) and not isinstance(number, bool) and math.isfinite(number) and number > 0,
+                 f"position_feedback.{name} must be a finite positive number")
+    for name in ("stop_loss", "take_profit"):
+        level = feedback[name]
+        _require(level is None or (
+            isinstance(level, (int, float)) and not isinstance(level, bool) and math.isfinite(level) and level > 0
+        ), f"position_feedback.{name} must be a finite positive number or null")
+    opened_at = _timestamp(feedback["opened_at"], "position_feedback.opened_at")
+    _require(opened_at <= sent_at, "position_feedback.opened_at must be no later than sent_at")
+    for name in ("unrealized_profit", "daily_realized_points"):
+        number = feedback[name]
+        _require(isinstance(number, (int, float)) and not isinstance(number, bool) and math.isfinite(number),
+                 f"position_feedback.{name} must be a finite number")
+    return feedback
+
+
 def validate_response(
     payload: object,
     *,
@@ -200,6 +234,7 @@ def validate_response(
     expected_request_id: str,
     expected_instrument: dict,
     tick_size: float,
+    expected_position_feedback: dict | None = None,
 ) -> None:
     response = _object(payload, "response")
     _required(response, ("schema_version", "message_type", "request_id", "created_at", "expires_at", "instrument", "status", "decision", "reason_code", "reason", "sources"), "response")
@@ -223,11 +258,41 @@ def validate_response(
         _timestamp(source["valid_until"], f"sources[{index}].valid_until")
 
     if response["status"] == "no_signal":
+        _require(response.get("position_feedback") is None, "no_signal response must not include position_feedback")
         _require(response["decision"] is None, "no_signal response must have decision=null")
         _require(isinstance(response["reason_code"], str) and response["reason_code"].strip() and response["reason_code"].replace("_", "").isalnum() and response["reason_code"] == response["reason_code"].lower(), "no_signal reason_code must be stable snake_case text")
         _require(isinstance(response["reason"], str) and response["reason"].strip(), "no_signal reason must be non-empty text")
         return
 
+    if expected_position_feedback is not None:
+        _require(response["status"] == "position_feedback",
+                 "position feedback response status must be position_feedback or no_signal")
+        _require(response["decision"] is None, "position_feedback response must have decision=null")
+        _require(response["reason_code"] is None and response["reason"] is None,
+                 "position_feedback response must not include a no_signal reason")
+        review = _object(response.get("position_feedback"), "position_feedback")
+        _required(review, ("action", "position_id", "direction", "reference_price", "confidence", "scenario"),
+                  "position_feedback")
+        _require(review["action"] in ("HOLD", "CLOSE"), "position_feedback.action must be HOLD or CLOSE")
+        _require(review["position_id"] == expected_position_feedback["position_id"],
+                 "position_feedback.position_id does not match request")
+        _require(review["direction"] in ("BUY", "SELL") and review["direction"] == expected_position_feedback["direction"],
+                 "position_feedback.direction does not match position")
+        _require(review["confidence"] in ("low", "medium", "high"), "position_feedback.confidence is unsupported")
+        scenario = review["scenario"]
+        _require(isinstance(scenario, str) and scenario.strip() and len(scenario) <= 240,
+                 "position_feedback.scenario must be non-empty text up to 240 characters")
+        reference = review["reference_price"]
+        _require(isinstance(reference, (int, float)) and not isinstance(reference, bool)
+                 and math.isfinite(reference) and reference > 0,
+                 "position_feedback.reference_price must be a finite positive number")
+        _require(isinstance(tick_size, (int, float)) and tick_size > 0, "tick_size must be positive")
+        reference_steps = reference / tick_size
+        _require(abs(reference_steps - round(reference_steps)) <= 1e-6,
+                 "position_feedback.reference_price must respect the tick size")
+        return
+
+    _require(response.get("position_feedback") is None, "non-feedback response must not include position_feedback")
     _require(response["status"] == "actionable", "status must be actionable or no_signal")
     _require(response["reason_code"] is None and response["reason"] is None, "actionable response must not include a no_signal reason")
     decision = _object(response["decision"], "decision")

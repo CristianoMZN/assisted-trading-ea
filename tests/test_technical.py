@@ -80,8 +80,13 @@ class TechnicalAnalysisTests(unittest.TestCase):
         self.assertEqual(MACRO_ANALYSIS_PROMPT_VERSIONS["WDO"], "macroeconomic-analysis-wdo-v1")
         self.assertIn(PROMPT_VERSIONS["decision"], load_prompt("decision"))
         self.assertIn(PROMPT_VERSIONS["technical_interpretation"], load_prompt("technical_interpretation"))
-        self.assertEqual(len(version_records()), 4)
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v6")
+        self.assertEqual(PROMPT_VERSIONS["position_feedback"], "position-feedback-v1")
+        self.assertEqual(prompt_version("position_feedback"), "position-feedback-v1")
+        self.assertIn(PROMPT_VERSIONS["position_feedback"], load_prompt("position_feedback"))
+        self.assertEqual(len(version_records()), 5)
         self.assertIn({"component": "technical_indicators", "version": "technical-indicators-v2"}, version_records())
+        self.assertIn({"component": "position_feedback", "version": "position-feedback-v1"}, version_records())
 
 
 if __name__ == "__main__":

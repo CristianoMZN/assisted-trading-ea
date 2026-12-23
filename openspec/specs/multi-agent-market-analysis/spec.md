@@ -21,7 +21,7 @@ A análise técnica determinística SHALL derivar indicadores do snapshot recebi
 - **THEN** o backend calcula os indicadores possíveis, marca os demais ausentes (`partial`) e nenhuma resposta é acionável
 
 ### Requirement: O agente de análise gráfica avalia picos, saturação e timing da entrada
-Quando habilitado, o agente de análise gráfica (`technical_interpretation`) SHALL receber os candles M5 do MT5, cotação, indicadores do backend e indicadores do terminal, e SHALL responder JSON validado localmente com trend, momentum, saturation, structure, support, resistance, entry_timing, summary e rationale, sem definir ordem, entrada, stop ou alvo e sem usar notícias.
+Quando habilitado, o agente de análise gráfica (`technical_interpretation`, prompt `technical-interpretation-v6`) SHALL receber candles M5, cotação e indicadores e responder JSON validado com `trend`, `momentum`, `saturation`, `structure`, `support`, `resistance`, `entry_timing`, `summary` e `rationale`, sem definir ordem, entrada, stop ou alvo nem usar notícias. Com `snapshot.position_feedback`, o schema não muda e os textos indicam se a leitura favorece a posição ou virou contra ela.
 
 #### Scenario: Estrutura, saturação e timing chegam ao DECISION
 - **WHEN** a análise gráfica está habilitada e o modelo responde conforme o schema
@@ -161,3 +161,30 @@ Com dados técnicos suficientes, o backend SHALL rodar a análise gráfica antes
 #### Scenario: Dados técnicos insuficientes
 - **WHEN** o snapshot não permite calcular os indicadores exigidos
 - **THEN** o backend retorna `no_signal` sem acionar os modelos técnico e de decisão e sem exigir uma nova pesquisa macroeconômica
+
+### Requirement: Revisão cética de posição aberta usa prompt e schema próprios validados fail-closed
+Com `position_feedback` no request, o backend SHALL chamar `client.review_position` em vez de `decide`, com prompt `position-feedback-v1` (`PROMPT_VERSIONS["position_feedback"]`) e validador `validate_position_feedback_candidate` fail-closed (`action` em `HOLD`/`CLOSE`, `confidence` e `scenario` 1–240), sem tools nem pesquisa web. Usa `AGENT_DECISION_ENABLED` e recebe `position_metrics` determinísticos.
+
+#### Scenario: Schema e postura do revisor são fechados
+- **WHEN** o modelo devolve chave extra, falta `action`/`confidence`/`scenario`, `action` fora de `HOLD`/`CLOSE` (como `BUY`, `SELL` ou `NO_SIGNAL`), `confidence` fora do enum ou `scenario` vazio/maior que 240 caracteres
+- **THEN** `validate_position_feedback_candidate` rejeita com `OpenAIApiError` código `invalid_model_output`, `review_position` faz **no máximo 1 retry** de formato com o diagnóstico (máximo 2 chamadas LLM do revisor) e, persistindo erro, propaga `invalid_model_output` para a resposta HTTP 503 sem criar decisão de saída
+
+#### Scenario: Prompt exige ceticismo sem ancoragem nem preços
+- **WHEN** o prompt `position-feedback-v1` for carregado
+- **THEN** ele instrui revisão cética da posição a partir do preço atual (risco e retorno restantes até SL/TP, estrutura, momentum, saturação, suporte/resistência e `position_metrics` incluindo MFE/MAE e `giveback_from_mfe_points`), proíbe segurar apenas para voltar ao preço de entrada ou por esperança, proíbe fechar por ruído isolado sem deterioração, proíbe propor preços/stops/alvos, abrir, adicionar ou reverter posição, trata `entry_timing` como leitura de entrada nova e não como veto automático de posição boa, e exige `scenario` em português brasileiro
+
+#### Scenario: Modelo do revisor tem cadeia de fallback e flag compartilhada
+- **WHEN** `OPENAI_MODEL_POSITION_FEEDBACK` está definido e não vazio, ou está vazio/ausente
+- **THEN** `openai_api_model("position_feedback")` usa `OPENAI_MODEL_POSITION_FEEDBACK` quando preenchido (ignorando strings booleanas), senão `OPENAI_MODEL_DECISION` e por fim `OPENAI_MODEL`; se `AGENT_DECISION_ENABLED` for falso a revisão não roda (`decision_agent_disabled`) e `/health` mantém exatamente os três booleanos em `agents`
+
+#### Scenario: Métricas determinísticas de posição são objetivas e auditáveis
+- **WHEN** `build_position_metrics` recebe uma requisição com `position_feedback`
+- **THEN** calcula `reference_exit_price` (bid para BUY, ask para SELL), `unrealized_points` direcional em pontos (1 ponto = 1,0 preço), `mfe_points` e `mae_points` não negativos sobre candles cuja barra M5 se sobrepõe após `opened_at` mais a cotação atual, `giveback_from_mfe_points = max(0, mfe - unrealized)`, `stop_buffer_points`, `take_profit_remaining_points`, `remaining_reward_risk_ratio` (quando risco restante > 0), `minutes_open`, `candles_since_open`, `unrealized_profit` e `daily_realized_points`, sem exigir campos ausentes inventados (`null` preservado)
+
+#### Scenario: Contexto da revisão inclui gráfica e macro opcional ponderado por idade
+- **WHEN** a revisão roda com análise gráfica e/ou contexto macro persistido habilitados
+- **THEN** o revisor recebe `subagent_outputs.technical_interpretation` (quando análise gráfica rodou) e `macro_context` (com `available`, `age_minutes` e `stale`) nas mesmas condições do DECISION, e a evidência macro não decide sozinha `CLOSE` ou `HOLD`
+
+#### Scenario: Versões e estado persistidos refletem a revisão e não entrada
+- **WHEN** uma análise de feedback é persistida com resposta `position_feedback`
+- **THEN** `versions` inclui componente `position_feedback` com a versão do prompt e `position_feedback_model` com `model_id`, sem `decision`/`decision_model` de entrada, e o repositório local grava `state` `"position_feedback"` com o objeto da revisão na coluna `decision`

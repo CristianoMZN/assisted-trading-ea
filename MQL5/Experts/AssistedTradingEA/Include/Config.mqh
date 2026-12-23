@@ -24,6 +24,7 @@ input bool InpUseFixture = false; // Usar fixture (somente teste)
 input bool InpFixtureNoSignal = false; // Fixture retorna sem sinal
 input string InpLogFileName = "AssistedTradingEA.jsonl"; // Arquivo de auditoria
 input bool InpDedicatedBoletaWindow = false; // Janela hospedeira exibe só a boleta (oculta candles do host)
+input bool InpPositionFeedbackEnabled = false; // Feedback de posição: revisar posição aberta (ajustável em Configurações)
 
 bool ValidateSnapshotWindowHours(const int hours, string &error)
   {

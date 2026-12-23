@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.5",
+  "message_type": "market_snapshot",
+  "request_id": "123e4567-e89b-42d3-a456-426614174000",
+  "sent_at": "2026-11-25T14:05:00Z",
+  "instrument": {
+    "logical_symbol": "WDO",
+    "broker_symbol": "WDOZ26"
+  },
+  "symbol_properties": {
+    "point": 0.01,
+    "tick_size": 0.5,
+    "tick_value_loss": 0.5,
+    "tick_value_profit": 0.5,
+    "stops_level_points": 0,
+    "digits": 1
+  },
+  "timeframe": "M5",
+  "window": {
+    "from": "2026-11-24T14:05:00Z",
+    "to": "2026-11-25T14:05:00Z"
+  },
+  "server_utc_offset_seconds": -10800,
+  "history_first_available_at": "2026-11-24T14:00:00Z",
+  "current_quote": {
+    "timestamp": "2026-11-25T14:05:00Z",
+    "bid": 5422.0,
+    "ask": 5422.5,
+    "last": 5422.5,
+    "volume": 1,
+    "volume_real": null,
+    "flags": 6
+  },
+  "tick_flow": {
+    "from": "2026-11-25T14:04:00Z",
+    "to": "2026-11-25T14:05:00Z",
+    "classification_available": false,
+    "buy_volume": null,
+    "sell_volume": null
+  },
+  "candles": [
+    {
+      "timestamp": "2026-11-25T14:00:00Z",
+      "open": 5421.0,
+      "high": 5423.0,
+      "low": 5419.5,
+      "close": 5422.5,
+      "tick_volume": 128,
+      "real_volume": null,
+      "buy_volume": null,
+      "sell_volume": null
+    }
+  ],
+  "terminal_indicators": {
+    "source": "MetaTrader5",
+    "timeframe": "M5",
+    "definitions": {
+      "ema_9": "iMA(MODE_EMA, PRICE_CLOSE, 9)",
+      "ema_20": "iMA(MODE_EMA, PRICE_CLOSE, 20)",
+      "ema_50": "iMA(MODE_EMA, PRICE_CLOSE, 50)",
+      "rsi_14": "iRSI(PRICE_CLOSE, 14)",
+      "atr_14": "iATR(14)",
+      "daily_vwap": "Daily_VWAP: typical price weighted by tick_volume (minimum 1), reset by broker server day"
+    },
+    "values": [
+      {
+        "timestamp": "2026-11-25T14:00:00Z",
+        "ema_9": null,
+        "ema_20": null,
+        "ema_50": null,
+        "rsi_14": null,
+        "atr_14": null,
+        "daily_vwap": null
+      }
+    ]
+  },
+  "unavailable_fields": [
+    "real_volume",
+    "buy_volume",
+    "sell_volume",
+    "terminal_indicators.ema_9",
+    "terminal_indicators.ema_20",
+    "terminal_indicators.ema_50",
+    "terminal_indicators.rsi_14",
+    "terminal_indicators.atr_14",
+    "terminal_indicators.daily_vwap"
+  ],
+  "preferences": {
+    "risk_reward": "1:2",
+    "stop_distance_points": 10.0,
+    "round_trip_cost_per_contract": 1.5,
+    "contracts": 1.0,
+    "entry_strictness": 50
+  },
+  "position_feedback": {
+    "position_id": "582134967",
+    "direction": "BUY",
+    "volume": 1.0,
+    "entry_price": 5415.0,
+    "stop_loss": 5405.0,
+    "take_profit": 5435.0,
+    "opened_at": "2026-11-25T14:00:00Z",
+    "unrealized_profit": 35.0,
+    "daily_realized_points": -12.5
+  }
+}

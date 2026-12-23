@@ -26,8 +26,9 @@ MACRO_ANALYSIS_PROMPT_FILES = {
 }
 PROMPT_VERSIONS = {
     "macro_analysis": MACRO_ANALYSIS_PROMPT_VERSIONS["WDO"],
-    "technical_interpretation": "technical-interpretation-v5",
+    "technical_interpretation": "technical-interpretation-v6",
     "decision": "market-decision-v11",
+    "position_feedback": "position-feedback-v1",
 }
 ANALYSIS_VERSIONS = {"technical_indicators": "technical-indicators-v2", **PROMPT_VERSIONS}
 PROMPT_DIR = Path(__file__).with_name("prompts")
@@ -57,8 +58,10 @@ def load_prompt(component: str, *, instrument: str | None = None) -> str:
         filename = MACRO_ANALYSIS_PROMPT_FILES[instrument]
     elif component == "decision":
         filename = "decision_v11.txt"
+    elif component == "position_feedback":
+        filename = "position_feedback_v1.txt"
     elif component == "technical_interpretation":
-        filename = "technical_interpretation_v5.txt"
+        filename = "technical_interpretation_v6.txt"
     else:
         filename = f"{component}_v1.txt"
     path = PROMPT_DIR / filename

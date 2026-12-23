@@ -70,8 +70,12 @@ O painel SHALL refletir o estado inicial configurado no código-fonte (ligado po
 - **THEN** o EA desliga a automação, impede novas ordens automáticas, preserva posições e SL/TP existentes e passa a permitir as ações manuais elegíveis
 
 #### Scenario: Posição aberta
-- **WHEN** existe posição ou ordem ativa no símbolo configurado
-- **THEN** o painel informa que o polling está pausado até cessar a exposição
+- **WHEN** existe posição ou ordem ativa no símbolo configurado e o Feedback de posição está desligado ou há ordem ativa
+- **THEN** o painel informa que o polling está pausado até cessar a exposição/ordem
+
+#### Scenario: Posição aberta com Feedback de posição ligado
+- **WHEN** existe posição aberta no símbolo e o Feedback de posição está ligado
+- **THEN** o painel informa o modo de feedback ativo (revisão automática a cada intervalo quando a automação está ligada, ou revisão manual quando desligada) e deixa explícito que nenhuma entrada nova será aberta
 
 #### Scenario: Intervalo de polling em segundos válido
 - **WHEN** o operador informa um número inteiro de 30 a 300 no campo Polling (segundos) da aba Configurações e conclui a edição
@@ -82,7 +86,7 @@ O painel SHALL refletir o estado inicial configurado no código-fonte (ligado po
 - **THEN** o EA desliga a automação, mostra o motivo no status e não agenda novas consultas com esse valor
 
 ### Requirement: Painel configura preferências de risco e custo
-Na aba **Configurações**, o painel SHALL permitir configurar RR 1:2 ou 1:3, distância de stop em pontos de mercado (rótulo **Stop máximo (pontos)**, enviada como `preferences.stop_distance_points`), custo ida e volta por contrato (rótulo **Custo por contrato (ida e volta)**), contratos e perda diária local em pontos-contrato, além do polling local em segundos. Não SHALL exigir limites financeiros diários ou por operação; perda diária e polling não são enviados em `preferences`.
+Na aba **Configurações**, o painel SHALL permitir configurar RR (`1:2`/`1:3`), Stop máximo (pontos de mercado, `stop_distance_points`), custo por contrato (ida e volta), contratos, perda diária local em pontos-contrato e polling local em segundos, além do botão **Feedback de posição** (`POSITION_FEEDBACK`) no cartão `CONFIG_INFO_SECTION` (sem mudar `cy`/`natural_h` do cartão). Perda diária, polling e feedback não vão em `preferences`.
 
 #### Scenario: Preferências válidas
 - **WHEN** o operador define valores válidos para os parâmetros
@@ -170,9 +174,17 @@ Na aba **Início**, o painel SHALL permitir que o operador solicite uma análise
 - **WHEN** uma consulta manual já está em andamento ou a automação está ligada
 - **THEN** o painel impede uma nova consulta manual e informa o estado que impede a ação
 
-#### Scenario: Sem posição disponível para análise manual
-- **WHEN** existe posição ou ordem ativa para o símbolo configurado
-- **THEN** o EA não envia o snapshot manual e informa que a análise está indisponível enquanto houver exposição ativa
+#### Scenario: Posição ativa com feedback desligado ou ordem ativa impede análise manual
+- **WHEN** existe posição para o símbolo configurado com Feedback de posição desligado, ou existe ordem ativa no símbolo
+- **THEN** o EA não envia o snapshot manual, exibe o botão como indisponível (`EXPOSIÇÃO ATIVA` quando posição sem feedback) e informa que a análise está indisponível enquanto houver exposição ativa
+
+#### Scenario: Revisão manual de posição com feedback ligado
+- **WHEN** há exatamente uma posição no símbolo, nenhuma ordem ativa, Feedback de posição ligado e automação desligada
+- **THEN** o botão de análise mostra **REVISAR POSIÇÃO** e solicita revisão manual sem fechar automaticamente; uma recomendação `CLOSE` vigente habilita o botão **FECHAR POSIÇÃO**, enquanto `HOLD` mantém o segundo botão desabilitado (`MANTER POSIÇÃO · SEM ORDEM`) e ausência de `CLOSE` vigente o mantém desabilitado
+
+#### Scenario: Painel apresenta resultado de Feedback de posição
+- **WHEN** chega resposta válida `status: "position_feedback"`
+- **THEN** o painel mostra `Feedback: MANTER posição (HOLD)` ou `Feedback: SAIR da posição (CLOSE)` com cenário, confiança e validade no cartão de recomendação e textos de níveis específicos de manutenção/saída (sem níveis de entrada nova), nunca enviando ordem de entrada a partir desse estado
 
 ### Requirement: Painel em abas fixas sem rolagem
 O conteúdo de cada aba SHALL ser organizado em cartões fixos compactos (7 cartões no total: 4 em Início, 2 em Configurações e 1 em Ajuda), visíveis integralmente em janela interna com altura útil de pelo menos 570 px sem nenhuma forma de rolagem (sem barra lateral, polegar, botões de rolagem, offset de rolagem ou tratamento de roda do mouse pelo EA). A altura e o espaçamento interno de cada cartão SHALL permanecer fixos (cada item guarda `offset_y` relativo ao seu cartão, sem sobreposição); apenas a posição vertical dos cartões SHALL ser recalculada pela distribuição por altura disponível (`PanelComputeGroupPositions` via `PanelApplyChrome`), distribuindo vãos entre cartões (piso 2 px; bônus limitado a 28 px por vão) e centralizando o excedente quando houver altura sobrando. `PanelUpdate` SHALL NOT executar layout, chamar `PanelApplyChrome`/`PanelComputeGroupPositions`, escrever `OBJPROP_YDISTANCE`/`OBJPROP_XDISTANCE` nem alterar `OBJPROP_TIMEFRAMES`, atualizando apenas textos, cores e estados alterados com um único redraw. Posições de itens (`OBJPROP_YDISTANCE` com cache `applied_y`), visibilidade (`OBJPROP_TIMEFRAMES = OBJ_NO_PERIODS` em itens de abas inativas ou fora da altura visível, escrita só em mudança) e altura da moldura `BG` SHALL ser aplicadas apenas na criação, na troca de aba, em `CHARTEVENT_CHART_CHANGE` ou no clique de ajuste (`PanelApplyChrome`). O EA SHALL NOT habilitar, desabilitar ou restaurar `CHART_EVENT_MOUSE_WHEEL` e SHALL NOT tratar `CHARTEVENT_MOUSE_WHEEL`. Eventos de navegação tratados por `PanelHandleNavigationEvent` SHALL retornar imediatamente de `OnChartEvent` sem executar lógica operacional, permitindo apenas a gravação de `g_status` a partir de `g_panel_action_message` (com limpeza da mensagem e um único `UpdatePanel()`) quando o botão de janela gerar feedback. Na inicialização (`PanelCreate`), `PanelDeleteAllObjects()` SHALL apagar todos os objetos do gráfico com prefixo `ATEA_` **antes** de `PanelBuildContent` (e também ser usado por `PanelRemove`), removendo resíduos como objetos `ATEA_SCROLL_*` de versões anteriores restaurados do perfil/template ou deixados por encerramento sem `OnDeinit`. Em `OnInit` fora do Strategy Tester, o EA SHALL registrar `Print` indicando interface por abas sem rolagem e a data/hora da compilação via `TimeToString(__DATETIME__, TIME_DATE|TIME_MINUTES|TIME_SECONDS)` (sem usar `__TIME__`, inexistente no MQL5). A aba **Ajuda** SHALL apresentar um resumo em uma única tela sem rolagem, com o texto detalhado mantido em `INSTALL.md`.
@@ -183,7 +195,7 @@ O conteúdo de cada aba SHALL ser organizado em cartões fixos compactos (7 cart
 
 #### Scenario: Conteúdo completo sem rolagem em janela adequada
 - **WHEN** a janela interna tem altura útil igual ou superior a 570 px e qualquer uma das abas é selecionada
-- **THEN** todos os controles da aba Início, os seis campos de Configurações ou o resumo completo da Ajuda ficam visíveis sem rolar e sem objetos de barra de rolagem
+- **THEN** todos os controles da aba Início, os seis campos de Configurações e o botão de Feedback de posição, ou o resumo completo da Ajuda ficam visíveis sem rolar e sem objetos de barra de rolagem
 
 #### Scenario: Redimensionamento independente redistribui espaço sem sobreposição
 - **WHEN** a janela interna onde está a boleta tem sua altura alterada para cima ou para baixo

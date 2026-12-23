@@ -349,6 +349,7 @@ def openai_api_model(agent: str = "decision") -> str:
         "macro_analysis": "OPENAI_MODEL_MACRO_ANALYSIS",
         "technical_interpretation": "OPENAI_MODEL_TECHNICAL_INTERPRETATION",
         "decision": "OPENAI_MODEL_DECISION",
+        "position_feedback": "OPENAI_MODEL_POSITION_FEEDBACK",
     }
     try:
         setting_name = setting_by_agent[agent]
@@ -359,6 +360,10 @@ def openai_api_model(agent: str = "decision") -> str:
         configured = ""
     if configured:
         return configured
+    if agent == "position_feedback":
+        # Position feedback reviews an open position for the decision flow:
+        # without its own model override, it uses the DECISION model.
+        return openai_api_model("decision")
     return os.getenv("OPENAI_MODEL", "").strip()
 
 

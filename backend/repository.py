@@ -45,12 +45,14 @@ class AnalysisRepository:
         instrument = request["instrument"]
         status = response.get("status")
         decision = response.get("decision")
+        if decision is None and isinstance(response.get("position_feedback"), dict):
+            decision = response["position_feedback"]
         error = response.get("error") if isinstance(response.get("error"), dict) else {}
         reason_code = response.get("reason_code") or error.get("code")
         reason = response.get("reason") or error.get("message")
         created_at = _parse_timestamp(response.get("created_at")) or datetime.now(timezone.utc)
         expires_at = _parse_timestamp(response.get("expires_at"))
-        state = status if status in ("actionable", "no_signal") else "failed"
+        state = status if status in ("actionable", "no_signal", "position_feedback") else "failed"
 
         evidence_items = evidence if evidence is not None else response.get("sources", [])
         version_items = versions if versions is not None else response.get("versions", [])

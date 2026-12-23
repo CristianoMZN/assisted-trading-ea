@@ -116,11 +116,86 @@ string MarketIndicatorJson(const double value, const bool copied, const int inde
    return DoubleToString(value, 8);
   }
 
+// Serializes the optional position_feedback object for contract 1.5. Requires
+// exactly one open position on symbol matching expected_position_identifier
+// and zero active orders on symbol; never serializes daily_loss_limit.
+bool BuildPositionFeedbackJson(const string symbol, const double daily_realized_points,
+                               const ulong expected_position_identifier, const datetime to_time,
+                               const int server_utc_offset, string &fragment, string &error)
+  {
+   fragment = "";
+   if(expected_position_identifier == 0 || !MathIsValidNumber(daily_realized_points))
+     {
+      error = "Identificador ou realizado diário inválido para feedback de posição";
+      return false;
+     }
+   int matches = 0;
+   ulong selected_ticket = 0;
+   ulong found_identifier = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) != symbol)
+         continue;
+      matches++;
+      selected_ticket = ticket;
+      found_identifier = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+     }
+   if(matches != 1 || selected_ticket == 0 || found_identifier != expected_position_identifier)
+     {
+      error = "Posição para feedback mudou ou não é única no símbolo; captura cancelada";
+      return false;
+     }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+     {
+      ulong order_ticket = OrderGetTicket(i);
+      if(order_ticket > 0 && OrderGetString(ORDER_SYMBOL) == symbol)
+        {
+         error = "Existe ordem ativa no símbolo; feedback de posição não enviado";
+         return false;
+        }
+     }
+   if(!PositionSelectByTicket(selected_ticket))
+     {
+      error = "Não foi possível selecionar a posição para feedback de posição";
+      return false;
+     }
+
+   string direction = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "BUY" : "SELL");
+   double volume = PositionGetDouble(POSITION_VOLUME);
+   double entry_price = PositionGetDouble(POSITION_PRICE_OPEN);
+   double sl = PositionGetDouble(POSITION_SL);
+   double tp = PositionGetDouble(POSITION_TP);
+   double profit = PositionGetDouble(POSITION_PROFIT);
+   datetime opened_utc = (datetime)PositionGetInteger(POSITION_TIME) - server_utc_offset;
+   if(!MathIsValidNumber(volume) || volume <= 0.0 || !MathIsValidNumber(entry_price) || entry_price <= 0.0 ||
+      !MathIsValidNumber(profit) || opened_utc <= 0 || opened_utc > to_time)
+     {
+      error = "Dados da posição aberta inconsistentes para feedback de posição";
+      return false;
+     }
+   string sl_text = (sl > 0.0 && MathIsValidNumber(sl) ? DoubleToString(sl, 8) : "null");
+   string tp_text = (tp > 0.0 && MathIsValidNumber(tp) ? DoubleToString(tp, 8) : "null");
+   fragment = ",\"position_feedback\":{\"position_id\":\"" + IntegerToString((long)found_identifier) +
+              "\",\"direction\":\"" + direction + "\",\"volume\":" + DoubleToString(volume, 8) +
+              ",\"entry_price\":" + DoubleToString(entry_price, 8) +
+              ",\"stop_loss\":" + sl_text + ",\"take_profit\":" + tp_text +
+              ",\"opened_at\":\"" + UtcIso8601(opened_utc) + "\"" +
+              ",\"unrealized_profit\":" + DoubleToString(profit, 2) +
+              ",\"daily_realized_points\":" + DoubleToString(daily_realized_points, 8) + "}";
+   return true;
+  }
+
 bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, const int window_hours,
                          const double contracts,
                          const string risk_reward_preference, const double stop_distance_points,
                          const double round_trip_cost,
-                         string &request_id, string &body, string &error)
+                         string &request_id, string &body, string &error,
+                         const bool include_position_feedback = false,
+                         const double daily_realized_points = 0.0,
+                         const ulong expected_position_identifier = 0)
   {
    error = "";
    if(!MathIsValidNumber(stop_distance_points) || stop_distance_points <= 0)
@@ -150,6 +225,11 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
    int server_utc_offset = (int)(TimeTradeServer() - TimeGMT());
    datetime from_server_time = from_time + server_utc_offset;
    datetime to_server_time = to_time + server_utc_offset;
+   string position_feedback_json = "";
+   if(include_position_feedback &&
+      !BuildPositionFeedbackJson(symbol, daily_realized_points, expected_position_identifier,
+                                 to_time, server_utc_offset, position_feedback_json, error))
+      return false;
    if(!SymbolSelect(symbol, true))
      {
       error = "Símbolo não disponível no terminal: " + symbol;
@@ -407,7 +487,7 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
    body += "],\"preferences\":{\"risk_reward\":\"" + JsonEscape(risk_reward_preference) +
            "\",\"stop_distance_points\":" + DoubleToString(stop_distance_points, 8) +
            ",\"round_trip_cost_per_contract\":" + DoubleToString(round_trip_cost, 8) +
-           ",\"contracts\":" + DoubleToString(contracts, 8) + "}}";
+           ",\"contracts\":" + DoubleToString(contracts, 8) + "}" + position_feedback_json + "}";
    return true;
   }
 

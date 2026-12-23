@@ -23,6 +23,33 @@ bool HasActiveOrderForSymbol(const string symbol)
    return false;
   }
 
+int CountPositionsForSymbol(const string symbol)
+  {
+   int count = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+      if(PositionGetSymbol(i) == symbol)
+         count++;
+   return count;
+  }
+
+// Selects the position on symbol whose POSITION_IDENTIFIER matches exactly.
+// Only reads PositionGet* after a true return value.
+bool SelectPositionByIdentifier(const string symbol, const ulong position_identifier)
+  {
+   if(position_identifier == 0 || StringLen(symbol) == 0)
+      return false;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if(PositionGetString(POSITION_SYMBOL) == symbol &&
+         (ulong)PositionGetInteger(POSITION_IDENTIFIER) == position_identifier)
+         return PositionSelectByTicket(ticket);
+     }
+   return false;
+  }
+
 bool AcquireExecutionLock(const string symbol, string &lock_name, double &lock_token)
   {
    string safe_symbol = symbol;
@@ -287,6 +314,136 @@ bool ValidateAndSendMarketOrder(const AnalysisData &analysis, const string symbo
        error = StringFormat("Servidor não confirmou execução (retcode %u): %s", result.retcode, result.comment);
        return false;
       }
+   return true;
+  }
+
+// Closes the exact reviewed position at market. Uses a TRADE_ACTION_DEAL order
+// with request.position set to the current POSITION_TICKET and the remaining
+// POSITION_VOLUME re-read immediately before sending. Never opens, increases,
+// reverses or modifies SL/TP of the position, and never attaches SL/TP to the
+// closing deal.
+bool SendReviewedPositionExit(const string symbol, const ulong expected_position_identifier,
+                                  const string expected_direction, const ulong magic,
+                                  const int deviation_points, const int max_quote_age_seconds,
+                                  MqlTradeResult &result, bool &ambiguous, string &error,
+                                  double &executed_price, double &executed_volume)
+  {
+   ZeroMemory(result);
+   ambiguous = false;
+   error = "";
+   executed_price = 0.0;
+   executed_volume = 0.0;
+   if(expected_position_identifier == 0 || StringLen(symbol) == 0 ||
+      (expected_direction != "BUY" && expected_direction != "SELL"))
+     {
+      error = "Identificador ou direção da posição inválido para fechamento";
+      return false;
+     }
+   if(!SymbolSelect(symbol, true) || SymbolInfoInteger(symbol, SYMBOL_SELECT) == 0)
+     {
+      error = "Símbolo do fechamento não está selecionado/disponível";
+      return false;
+     }
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) ||
+      !AccountInfoInteger(ACCOUNT_TRADE_ALLOWED))
+     {
+      error = "Negociação algorítmica não está habilitada no terminal/conta";
+      return false;
+     }
+   if(!SelectPositionByIdentifier(symbol, expected_position_identifier))
+     {
+      error = "Posição revisada não está mais aberta (position_id não encontrado)";
+      return false;
+     }
+
+   ulong position_ticket = (ulong)PositionGetInteger(POSITION_TICKET);
+   string position_direction = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "BUY" : "SELL");
+   double volume = PositionGetDouble(POSITION_VOLUME);
+   if(position_ticket == 0 || position_direction != expected_direction ||
+      !MathIsValidNumber(volume) || volume <= 0.0)
+     {
+      error = "Posição mudou de direção, volume ou ticket desde a revisão; fechamento cancelado";
+      return false;
+     }
+
+   MqlTick tick;
+   if(!SymbolInfoTick(symbol, tick) || tick.bid <= 0 || tick.ask < tick.bid)
+     {
+      error = "Cotação atual indisponível ou inconsistente para fechamento";
+      return false;
+     }
+   datetime current_utc = TimeGMT();
+   int server_utc_offset = (int)(TimeTradeServer() - current_utc);
+   datetime tick_utc = tick.time - server_utc_offset;
+   if(tick_utc <= 0 || current_utc - tick_utc > max_quote_age_seconds)
+     {
+      error = "Cotação ficou desatualizada antes do fechamento";
+      return false;
+     }
+   int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   long order_modes = SymbolInfoInteger(symbol, SYMBOL_ORDER_MODE);
+   long fill_mode = SymbolInfoInteger(symbol, SYMBOL_FILLING_MODE);
+   if((order_modes & SYMBOL_ORDER_MARKET) != SYMBOL_ORDER_MARKET)
+     {
+      error = "Símbolo não permite ordem a mercado para saída da posição";
+      return false;
+     }
+
+   bool close_buy_position = (position_direction == "BUY");
+   ENUM_ORDER_TYPE order_type = (close_buy_position ? ORDER_TYPE_SELL : ORDER_TYPE_BUY);
+   double price = NormalizeDouble((close_buy_position ? tick.bid : tick.ask), digits);
+   if(price <= 0.0 || !MathIsValidNumber(price))
+     {
+      error = "Preço de saída a mercado inválido";
+      return false;
+     }
+
+   MqlTradeRequest request;
+   MqlTradeCheckResult check;
+   ZeroMemory(request);
+   ZeroMemory(check);
+   request.action = TRADE_ACTION_DEAL;
+   request.symbol = symbol;
+   request.position = position_ticket;
+   request.magic = magic;
+   request.volume = volume;
+   request.type = order_type;
+   request.price = price;
+   request.deviation = deviation_points;
+   request.comment = "FeedbackPosicao";
+   if((fill_mode & SYMBOL_FILLING_FOK) == SYMBOL_FILLING_FOK)
+      request.type_filling = ORDER_FILLING_FOK;
+   else if((fill_mode & SYMBOL_FILLING_IOC) == SYMBOL_FILLING_IOC)
+      request.type_filling = ORDER_FILLING_IOC;
+   else
+     {
+      error = "Broker não oferece política FOK/IOC para fechamento a mercado";
+      return false;
+     }
+
+   if(!OrderCheck(request, check) || check.retcode != 0)
+     {
+      error = StringFormat("OrderCheck rejeitou o fechamento (%u): %s", check.retcode, check.comment);
+      return false;
+     }
+
+   ResetLastError();
+   bool sent = OrderSend(request, result);
+   if(!sent)
+     {
+      ambiguous = true;
+      error = StringFormat("OrderSend de fechamento falhou (%d, retcode %u): %s", GetLastError(), result.retcode, result.comment);
+      return false;
+     }
+   if(result.retcode != TRADE_RETCODE_DONE && result.retcode != TRADE_RETCODE_DONE_PARTIAL)
+     {
+      ambiguous = (result.retcode == TRADE_RETCODE_PLACED || result.retcode == TRADE_RETCODE_TIMEOUT ||
+                   result.retcode == TRADE_RETCODE_CONNECTION);
+      error = StringFormat("Servidor não confirmou fechamento (retcode %u): %s", result.retcode, result.comment);
+      return false;
+     }
+   executed_price = result.price;
+   executed_volume = result.volume;
    return true;
   }
 

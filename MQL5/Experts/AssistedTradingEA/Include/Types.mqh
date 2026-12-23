@@ -23,6 +23,11 @@ struct AnalysisData
    datetime created_at;
    datetime expires_at;
    string sources_summary;
+   // Position feedback results carry direction of the open position, never a
+   // new entry: actionable stays false so entry paths cannot execute them.
+   bool position_feedback;
+   bool close_position;
+   ulong position_identifier;
   };
 
 #endif

@@ -32,6 +32,10 @@ string g_risk_reward_preference = "1:2";
 double g_stop_distance_points = 0.0;
 double g_round_trip_cost_per_contract = 0.0;
 double g_daily_loss_limit = 0.0;
+bool g_position_feedback_enabled = false;
+bool g_pending_is_close = false;
+ulong g_close_position_identifier = 0;
+string g_close_expected_direction = "";
 double g_daily_realized_pnl = 0.0;
 double g_daily_floating_pnl = 0.0;
 double g_daily_total_pnl = 0.0;
@@ -396,9 +400,19 @@ bool CanEnableAutomation(string &error)
       error = "Símbolo negociável não está selecionado/disponível";
       return false;
      }
-   if(HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
+   if(HasActiveOrderForSymbol(g_symbol))
+     {
+      error = "Existe ordem ativa no símbolo";
+      return false;
+     }
+   if(HasPositionForSymbol(g_symbol) && !g_position_feedback_enabled)
      {
       error = "Existe posição ou ordem ativa no símbolo";
+      return false;
+     }
+   if(HasPositionForSymbol(g_symbol) && CountPositionsForSymbol(g_symbol) != 1)
+     {
+      error = "Feedback de posição exige posição única no símbolo";
       return false;
      }
    if(!ValidateRiskPreferences(error))
@@ -418,18 +432,30 @@ void UpdatePanel()
   {
    if(g_analysis.valid && !g_analysis.fixture && g_analysis.expires_at > 0 && TimeGMT() >= g_analysis.expires_at)
      {
+      bool expired_feedback = g_analysis.position_feedback;
       g_analysis.valid = false;
       g_analysis.actionable = false;
-      g_status = "Análise expirada · solicite uma nova análise";
+      g_analysis.position_feedback = false;
+      g_analysis.close_position = false;
+      g_status = (expired_feedback ? "Revisão de feedback expirada · aguardando nova revisão" :
+                  "Análise expirada · solicite uma nova análise");
      }
-   bool position_open = (StringLen(g_symbol) > 0 && (HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol)));
+   bool has_position = (StringLen(g_symbol) > 0 && HasPositionForSymbol(g_symbol));
+   if(g_analysis.valid && g_analysis.position_feedback && !has_position)
+     {
+      ZeroMemory(g_analysis);
+      if(!g_execution_pending)
+         g_status = "Posição encerrada · polling de entrada segue as travas";
+     }
+   bool position_open = (StringLen(g_symbol) > 0 && (has_position || HasActiveOrderForSymbol(g_symbol)));
    PanelUpdate(g_symbol, g_status, g_analysis, g_automation_enabled, g_poll_interval_seconds,
                g_contracts, position_open, (g_execution_blocked || !g_history_confirmed),
                g_daily_realized_pnl, g_daily_floating_pnl, g_daily_total_pnl,
                g_daily_loss_limit, g_daily_limit_reached, g_daily_close_failure,
                g_analysis_in_progress, g_execution_pending,
                (!InpUseFixture && StringLen(InpBackendUrl) > 0 && !g_daily_limit_reached),
-               g_stop_distance_points, g_risk_reward_preference, g_history_confirmed);
+               g_stop_distance_points, g_risk_reward_preference, g_history_confirmed,
+               g_position_feedback_enabled);
   }
 
 void InvalidateAnalysisForChangedSettings()
@@ -522,7 +548,7 @@ bool ApplyCurrentAnalysis(const bool manual)
       UpdatePanel();
       return false;
      }
-   if(!g_analysis.valid || !g_analysis.actionable || g_analysis.fixture || g_analysis.symbol != g_symbol ||
+   if(!g_analysis.valid || !g_analysis.actionable || g_analysis.position_feedback || g_analysis.fixture || g_analysis.symbol != g_symbol ||
       g_analysis.request_id == "")
      {
       g_status = (!g_analysis.valid || !g_analysis.actionable ? "Aplicação bloqueada: recomendação sem sinal ou inválida" :
@@ -617,14 +643,157 @@ bool ApplyCurrentAnalysis(const bool manual)
    return true;
   }
 
+bool ApplyReviewedPositionExit(const bool manual)
+  {
+   string source = (manual ? "manual" : "automatic");
+   UpdateDailyRisk();
+   if(!g_analysis.valid || !g_analysis.position_feedback || !g_analysis.close_position ||
+      g_analysis.fixture || g_analysis.symbol != g_symbol || g_analysis.position_identifier == 0 ||
+      (g_analysis.direction != "BUY" && g_analysis.direction != "SELL") || g_analysis.request_id == "")
+     {
+      g_status = "Fechamento bloqueado: recomendação de saída inválida ou não é CLOSE";
+      UpdatePanel();
+      return false;
+     }
+   if(g_execution_blocked || !g_history_confirmed || g_daily_limit_reached || g_execution_pending ||
+      (!manual && !g_automation_enabled) || (manual && g_automation_enabled))
+     {
+      g_status = "Fechamento bloqueado: estado da automação, trava diária ou execução não permite";
+      UpdatePanel();
+      return false;
+     }
+   if(TimeGMT() >= g_analysis.expires_at)
+     {
+      g_status = "Fechamento bloqueado: recomendação de feedback expirada";
+      UpdatePanel();
+      return false;
+     }
+   if(InpUseFixture || StringLen(InpBackendUrl) == 0)
+     {
+      g_status = "Fechamento indisponível na fixture ou sem URL de backend";
+      UpdatePanel();
+      return false;
+     }
+
+   ulong target_identifier = g_analysis.position_identifier;
+   string expected_direction = g_analysis.direction;
+   string request_id = g_analysis.request_id;
+
+   string lock_name;
+   double lock_token = 0.0;
+   if(!AcquireExecutionLock(g_symbol, lock_name, lock_token))
+     {
+      g_status = "Outra instância está processando uma ordem para este símbolo";
+      RecordEvent(manual ? "manual_close_blocked" : "close_lock_unavailable", request_id, g_status);
+      UpdatePanel();
+      return false;
+     }
+
+   // Revalidate exposure, daily lock, automation and position identity right before send.
+   UpdateDailyRisk();
+   if(g_execution_blocked || !g_history_confirmed || g_daily_limit_reached || g_execution_pending ||
+      (!manual && !g_automation_enabled) || (manual && g_automation_enabled) ||
+      HasActiveOrderForSymbol(g_symbol) || CountPositionsForSymbol(g_symbol) != 1 ||
+      !SelectPositionByIdentifier(g_symbol, target_identifier))
+     {
+      ReleaseExecutionLock(lock_name, lock_token);
+      g_status = "Fechamento cancelado: estado ou posição mudou antes do envio";
+      RecordEvent(manual ? "manual_close_blocked" : "close_state_changed", request_id, g_status);
+      UpdatePanel();
+      return false;
+     }
+   string live_direction = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "BUY" : "SELL");
+   double live_volume = PositionGetDouble(POSITION_VOLUME);
+   if(live_direction != expected_direction || TimeGMT() >= g_analysis.expires_at)
+     {
+      ReleaseExecutionLock(lock_name, lock_token);
+      g_status = (live_direction != expected_direction ? "Fechamento cancelado: direção da posição mudou" :
+                  "Fechamento cancelado: recomendação expirou antes do envio");
+      RecordEvent(manual ? "manual_close_blocked" : "close_pre_send_invalid", request_id, g_status);
+      UpdatePanel();
+      return false;
+     }
+
+   // Never send a closing order whose intent could not be written to local audit.
+   if(!RecordEvent("close_requested", request_id,
+                   StringFormat("source=%s; position_id=%I64u; direction=%s; volume=%s; ref=%s",
+                                source, target_identifier, expected_direction,
+                                DoubleToString(live_volume, 4),
+                                DoubleToString(g_analysis.reference_price, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)))))
+     {
+      ReleaseExecutionLock(lock_name, lock_token);
+      UpdatePanel();
+      return false;
+     }
+
+   MqlTradeResult result;
+   bool ambiguous;
+   string execution_error;
+   double executed_price = 0.0;
+   double executed_volume = 0.0;
+   bool sent = SendReviewedPositionExit(g_symbol, target_identifier, expected_direction,
+                                        InpMagicNumber, InpDeviationPoints,
+                                        (g_poll_interval_seconds > 60 ? g_poll_interval_seconds : 60),
+                                        result, ambiguous, execution_error, executed_price, executed_volume);
+   if(!sent)
+     {
+      ReleaseExecutionLock(lock_name, lock_token);
+      g_analysis.valid = false;
+      g_analysis.position_feedback = false;
+      g_analysis.close_position = false;
+      if(ambiguous)
+        {
+         // Ambiguous close stops automation and blocks further operations until checked.
+         g_execution_blocked = true;
+         g_automation_enabled = false;
+         PanelSetAutomation(false);
+         RecordEvent(manual ? "manual_close_ambiguous" : "close_ambiguous", request_id,
+                     execution_error + "; retcode=" + IntegerToString((int)result.retcode));
+         g_status = "Fechamento ambíguo: confira a posição no terminal; automação/ordens bloqueadas";
+        }
+      else
+        {
+         RecordEvent(manual ? "manual_close_rejected" : "close_rejected", request_id,
+                     execution_error + "; retcode=" + IntegerToString((int)result.retcode));
+         if(!g_execution_blocked)
+            g_status = "Fechamento bloqueado/rejeitado: " + execution_error;
+        }
+      UpdatePanel();
+      return false;
+     }
+
+   ZeroMemory(g_analysis);
+   g_execution_pending = true;
+   g_pending_is_close = true;
+   g_close_position_identifier = target_identifier;
+   g_close_expected_direction = expected_direction;
+   g_manual_execution_pending = manual;
+   g_execution_lock_name = lock_name;
+   g_execution_lock_token = lock_token;
+   g_pending_order_ticket = result.order;
+   g_pending_deal_ticket = result.deal;
+   bool logged_accept = RecordEvent(manual ? "manual_close_accepted" : "close_order_accepted", request_id,
+                                    StringFormat("source=%s; position_id=%I64u; direction=%s; volume=%s; price=%s; retcode=%u; order=%I64u; deal=%I64u; %s",
+                                                 source, target_identifier, expected_direction, DoubleToString(executed_volume, 4),
+                                                 DoubleToString(executed_price, (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS)),
+                                                 result.retcode, result.order, result.deal, result.comment));
+   if(logged_accept && !g_execution_blocked)
+      g_status = "Saída aceita pelo servidor · aguardando confirmação da posição";
+   UpdatePanel();
+   return true;
+  }
+
 void RunAnalysis(const bool manual)
   {
    // Do not start even a backend query using a stale daily-risk snapshot.
    UpdateDailyRisk();
+   int open_positions = (StringLen(g_symbol) > 0 ? CountPositionsForSymbol(g_symbol) : 0);
+   bool active_order = (StringLen(g_symbol) > 0 && HasActiveOrderForSymbol(g_symbol));
+   bool review_mode = (open_positions == 1 && !active_order && g_position_feedback_enabled);
    if(manual)
      {
-      if(g_automation_enabled || g_analysis_in_progress || g_execution_pending ||
-         HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
+      if(g_automation_enabled || g_analysis_in_progress || g_execution_pending || active_order ||
+         (open_positions > 0 && !review_mode))
         {
          if(g_automation_enabled)
             g_status = "Análise manual indisponível com automação ligada";
@@ -632,6 +801,10 @@ void RunAnalysis(const bool manual)
             g_status = "Análise manual já está em andamento";
          else if(g_execution_pending)
             g_status = "Análise manual indisponível: execução pendente";
+         else if(active_order)
+            g_status = "Análise manual indisponível: ordem ativa no símbolo";
+         else if(open_positions > 1)
+            g_status = "Análise manual indisponível: múltiplas posições no símbolo";
          else
             g_status = "Análise manual indisponível: posição ou ordem ativa";
          UpdatePanel();
@@ -673,7 +846,20 @@ void RunAnalysis(const bool manual)
       UpdatePanel();
       return;
      }
-   if(HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
+   if(active_order)
+     {
+      g_status = "Ordem ativa no símbolo; polling pausado";
+      UpdatePanel();
+      return;
+     }
+   if(open_positions > 1)
+     {
+      g_status = (g_position_feedback_enabled ? "Múltiplas posições no símbolo; feedback pausado" :
+                  "Posição/ordem ativa; polling pausado");
+      UpdatePanel();
+      return;
+     }
+   if(open_positions == 1 && !review_mode)
      {
       g_status = "Posição/ordem ativa; polling pausado";
       UpdatePanel();
@@ -694,15 +880,38 @@ void RunAnalysis(const bool manual)
       return;
      }
 
+   ulong review_identifier = 0;
+   string review_direction = "";
+   if(review_mode)
+     {
+      for(int i = PositionsTotal() - 1; i >= 0; i--)
+        {
+         ulong ticket = PositionGetTicket(i);
+         if(ticket > 0 && PositionGetString(POSITION_SYMBOL) == g_symbol)
+           {
+            review_identifier = (ulong)PositionGetInteger(POSITION_IDENTIFIER);
+            review_direction = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "BUY" : "SELL");
+            break;
+           }
+        }
+      if(review_identifier == 0)
+        {
+         g_status = "Posição para feedback não encontrada antes da captura";
+         UpdatePanel();
+         return;
+        }
+     }
+
    g_analysis_in_progress = true;
    ZeroMemory(g_analysis);
-   g_status = (manual ? "Análise manual pendente · aguardando backend" : "Consulta automática pendente");
+   g_status = (review_mode ? (manual ? "Feedback manual pendente · aguardando backend" : "Feedback de posição pendente · aguardando backend") :
+               (manual ? "Análise manual pendente · aguardando backend" : "Consulta automática pendente"));
    UpdatePanel();
    string body;
    string build_error;
    if(!BuildMarketSnapshot(g_symbol, g_poll_interval_seconds, InpSnapshotWindowHours, g_contracts,
                            g_risk_reward_preference, g_stop_distance_points, g_round_trip_cost_per_contract,
-                           g_last_request_id, body, build_error))
+                           g_last_request_id, body, build_error, review_mode, g_daily_realized_pnl, review_identifier))
      {
       ZeroMemory(g_analysis);
       g_analysis_in_progress = false;
@@ -720,7 +929,8 @@ void RunAnalysis(const bool manual)
      }
    if(!RecordEvent(manual ? "manual_analysis_requested" : "snapshot_sent", g_last_request_id,
                     "POST snapshot M5/" + IntegerToString(InpSnapshotWindowHours) +
-                    "h; payload_chars=" + IntegerToString(StringLen(body))))
+                    "h; mode=" + (review_mode ? "position_feedback" : "entry") +
+                    "; payload_chars=" + IntegerToString(StringLen(body))))
      {
       g_analysis_in_progress = false;
       UpdatePanel();
@@ -739,9 +949,9 @@ void RunAnalysis(const bool manual)
        g_status = "Erro do backend: " + http_error;
        RecordEvent(manual ? "manual_backend_error" : "backend_error", g_last_request_id,
                    http_error + "; " + http_diagnostic);
-      UpdatePanel();
-      return;
-     }
+       UpdatePanel();
+       return;
+      }
     if(!RecordEvent(manual ? "manual_backend_response" : "backend_response", g_last_request_id,
                     "HTTP " + IntegerToString(http_status) + "; " + http_diagnostic + "; response=" + response))
      {
@@ -752,7 +962,8 @@ void RunAnalysis(const bool manual)
 
    string parse_error;
    double tick_size = SymbolInfoDouble(g_symbol, SYMBOL_TRADE_TICK_SIZE);
-   if(!ParseAnalysisResponse(response, g_last_request_id, g_symbol, tick_size, g_analysis, parse_error))
+   if(!ParseAnalysisResponse(response, g_last_request_id, g_symbol, tick_size, g_analysis, parse_error,
+                             review_mode, review_identifier, review_direction))
      {
       ZeroMemory(g_analysis);
       g_analysis_in_progress = false;
@@ -762,9 +973,10 @@ void RunAnalysis(const bool manual)
       return;
      }
    g_analysis_in_progress = false;
-   if(!g_analysis.actionable)
+   if(!g_analysis.actionable && !g_analysis.position_feedback)
      {
-      g_status = "Sem sinal · " + g_analysis.reason_code + ": " + g_analysis.reason;
+      g_status = (review_mode ? "Feedback sem saída · " : "Sem sinal · ") +
+                 g_analysis.reason_code + ": " + g_analysis.reason;
       RecordEvent(manual ? "manual_no_signal" : "no_signal", g_last_request_id, g_analysis.sources_summary);
       UpdatePanel();
       return;
@@ -773,6 +985,34 @@ void RunAnalysis(const bool manual)
    if(!RecordEvent("decision_payload", g_last_request_id, "request=" + body + "; response=" + response))
      {
       UpdatePanel();
+      return;
+     }
+
+   if(g_analysis.position_feedback)
+     {
+      if(!review_mode || !HasPositionForSymbol(g_symbol))
+        {
+         ZeroMemory(g_analysis);
+         g_status = "Posição revisada não está mais aberta; resultado de feedback descartado";
+         UpdatePanel();
+         return;
+        }
+      if(!g_analysis.close_position)
+        {
+         string hold_scenario = g_analysis.scenario;
+         if(RecordEvent("position_feedback_hold", g_last_request_id,
+                        "position_id=" + IntegerToString((long)review_identifier) + "; direction=" + review_direction))
+            g_status = "Feedback: manter posição · " + hold_scenario;
+         UpdatePanel();
+         return;
+        }
+      if(manual)
+        {
+         g_status = "Feedback: sair recomendado · clique em FECHAR POSIÇÃO para confirmar";
+         UpdatePanel();
+         return;
+        }
+      ApplyReviewedPositionExit(false);
       return;
      }
 
@@ -831,6 +1071,10 @@ int OnInit()
    g_stop_distance_points = InpStopDistancePoints;
    g_round_trip_cost_per_contract = InpRoundTripCostPerContract;
    g_daily_loss_limit = InpDailyLossLimit;
+   g_position_feedback_enabled = InpPositionFeedbackEnabled;
+   g_pending_is_close = false;
+   g_close_position_identifier = 0;
+   g_close_expected_direction = "";
    string symbol_error;
    if(!ResolveConfiguredSymbol(g_symbol, symbol_error))
       g_status = symbol_error;
@@ -846,7 +1090,8 @@ int OnInit()
       g_status = interval_init_error;
    PanelCreate(g_contracts, g_poll_interval_seconds, g_automation_enabled,
                 g_risk_reward_preference, g_stop_distance_points,
-                g_round_trip_cost_per_contract, g_daily_loss_limit);
+                g_round_trip_cost_per_contract, g_daily_loss_limit,
+                g_position_feedback_enabled);
     string daily_name = DailyBlockGlobalName();
     bool state_exists = GlobalVariableCheck(daily_name);
     bool state_partial = GlobalVariableCheck(daily_name + "_base") || GlobalVariableCheck(daily_name + "_block");
@@ -1010,11 +1255,12 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    double requested_cost = g_round_trip_cost_per_contract;
    double requested_daily_loss = g_daily_loss_limit;
    bool was_enabled = g_automation_enabled;
+   bool requested_feedback = g_position_feedback_enabled;
    bool manual_analysis_requested = false;
    bool manual_apply_requested = false;
    if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
                              requested_risk_reward, requested_stop_distance,
-                             requested_cost, requested_daily_loss,
+                             requested_cost, requested_daily_loss, requested_feedback,
                              manual_analysis_requested, manual_apply_requested))
       return;
    if(manual_analysis_requested)
@@ -1025,7 +1271,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
          UpdatePanel();
          return;
         }
-      if(HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol))
+      if((HasPositionForSymbol(g_symbol) || HasActiveOrderForSymbol(g_symbol)) && !g_position_feedback_enabled)
         {
          g_status = "Análise manual indisponível enquanto houver posição ou ordem ativa";
          UpdatePanel();
@@ -1036,7 +1282,24 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      }
    if(manual_apply_requested)
      {
-      ApplyCurrentAnalysis(true);
+      if(g_analysis.valid && g_analysis.position_feedback)
+         ApplyReviewedPositionExit(true);
+      else
+         ApplyCurrentAnalysis(true);
+      return;
+     }
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_POSITION_FEEDBACK" &&
+      requested_feedback != g_position_feedback_enabled)
+     {
+      g_position_feedback_enabled = requested_feedback;
+      PanelSetPositionFeedback(g_position_feedback_enabled);
+      InvalidateAnalysisForChangedSettings();
+      if(RecordEvent("position_feedback_changed", g_last_request_id,
+                     "enabled=" + (g_position_feedback_enabled ? "true" : "false")))
+         g_status = (g_position_feedback_enabled
+                     ? "Feedback de posição ligado · revisa posição aberta sem abrir novas entradas"
+                     : "Feedback de posição desligado · polling pausa com posição aberta");
+      UpdatePanel();
       return;
      }
    bool risk_setting_changed = (id == CHARTEVENT_OBJECT_ENDEDIT &&
@@ -1195,8 +1458,50 @@ void OnTradeTransaction(const MqlTradeTransaction &transaction, const MqlTradeRe
                              DoubleToString(HistoryDealGetDouble(transaction.deal, DEAL_SWAP), 2),
                              (ulong)HistoryDealGetInteger(transaction.deal, DEAL_MAGIC));
      }
-   string transaction_request_id = (g_execution_pending ? g_analysis.request_id : g_last_request_id);
+   string transaction_request_id = (g_execution_pending && !g_pending_is_close ? g_analysis.request_id : g_last_request_id);
    bool transaction_logged = RecordEvent("trade_transaction", transaction_request_id, detail);
+   if(g_execution_pending && g_pending_is_close)
+     {
+      bool close_position_gone = !SelectPositionByIdentifier(g_symbol, g_close_position_identifier);
+      bool close_deal_seen = false;
+      if(!close_position_gone && transaction.type == TRADE_TRANSACTION_DEAL_ADD && transaction.deal > 0 &&
+         HistoryDealSelect(transaction.deal))
+        {
+         ulong deal_position_id = (ulong)HistoryDealGetInteger(transaction.deal, DEAL_POSITION_ID);
+         long deal_entry = HistoryDealGetInteger(transaction.deal, DEAL_ENTRY);
+         if(HistoryDealGetString(transaction.deal, DEAL_SYMBOL) == g_symbol &&
+            deal_position_id == g_close_position_identifier &&
+            (deal_entry == DEAL_ENTRY_OUT || deal_entry == DEAL_ENTRY_OUT_BY))
+            close_deal_seen = true;
+        }
+      if(close_position_gone || close_deal_seen)
+        {
+         ulong closed_identifier = g_close_position_identifier;
+         double remaining_volume = 0.0;
+         if(!close_position_gone && SelectPositionByIdentifier(g_symbol, g_close_position_identifier))
+            remaining_volume = PositionGetDouble(POSITION_VOLUME);
+         g_execution_pending = false;
+         g_pending_is_close = false;
+         g_close_position_identifier = 0;
+         g_close_expected_direction = "";
+         g_manual_execution_pending = false;
+         g_pending_order_ticket = 0;
+         g_pending_deal_ticket = 0;
+         ReleaseExecutionLock(g_execution_lock_name, g_execution_lock_token);
+         g_execution_lock_name = "";
+         g_execution_lock_token = 0.0;
+         ZeroMemory(g_analysis);
+         RecordEvent(close_position_gone ? "position_close_confirmed" : "position_close_partial",
+                     transaction_request_id,
+                     StringFormat("position_id=%I64u; remaining_volume=%s",
+                                  closed_identifier, DoubleToString(remaining_volume, 4)));
+         if(!g_execution_blocked)
+            g_status = (close_position_gone ? "Posição encerrada por feedback de posição · polling de entrada segue as travas" :
+                        StringFormat("Saída parcial confirmada · restam %s contratos com SL/TP atuais", DoubleToString(remaining_volume, 2)));
+        }
+      UpdatePanel();
+      return;
+     }
    bool matching_transaction = ((g_pending_order_ticket > 0 && transaction.order == g_pending_order_ticket) ||
                                 (g_pending_deal_ticket > 0 && transaction.deal == g_pending_deal_ticket) ||
                                 (g_pending_order_ticket == 0 && g_pending_deal_ticket == 0 && transaction.type == TRADE_TRANSACTION_DEAL_ADD));
@@ -1209,6 +1514,7 @@ void OnTradeTransaction(const MqlTradeTransaction &transaction, const MqlTradeRe
                                  MathAbs(actual_sl - g_analysis.execution_sl) <= tolerance &&
                                  MathAbs(actual_tp - g_analysis.execution_tp) <= tolerance);
       g_execution_pending = false;
+      g_pending_is_close = false;
       g_pending_order_ticket = 0;
       g_pending_deal_ticket = 0;
       if(!protected_position)
