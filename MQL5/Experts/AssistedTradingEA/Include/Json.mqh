@@ -57,9 +57,9 @@ bool JsonReadString(const string text, int &position, string &value)
          else if(escaped == 116)
             value += "\t";
          else if(escaped == 98)
-            value += "\b";
+            value += ShortToString(8);
          else if(escaped == 102)
-            value += "\f";
+            value += ShortToString(12);
          else if(escaped == 117)
            {
             if(position + 4 > length)

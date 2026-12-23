@@ -429,11 +429,26 @@ class MqlTesterSnapshotTests(unittest.TestCase):
         remove_fn = panel[panel.index("void PanelRemove()"):]
         self.assertIn("PanelDeleteAllObjects();", remove_fn)
         self.assertIn("interface por abas sem rolagem", source)
-        self.assertIn("__DATE__", source)
-        self.assertIn("__TIME__", source)
+        self.assertIn("__DATETIME__", source)
+        self.assertIn("TIME_DATE|TIME_MINUTES|TIME_SECONDS", source)
+        self.assertNotIn("__TIME__", source)
         self.assertIn("PanelDeleteAllObjects", install)
         self.assertIn("ATEA_SCROLL_", install)
         self.assertIn("Ctrl+B", install)
+
+    def test_mql_sources_avoid_c_only_time_macro_and_unsupported_escapes(self):
+        root = EA
+        sources = list(root.rglob("*.mq5")) + list(root.rglob("*.mqh"))
+        self.assertGreater(len(sources), 5)
+        for path in sources:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(path=str(path.relative_to(root))):
+                self.assertNotIn("__TIME__", text)
+                self.assertNotIn(r'"\b"', text)
+                self.assertNotIn(r'"\f"', text)
+        json_mqh = (EA / "Include/Json.mqh").read_text(encoding="utf-8")
+        self.assertIn("value += ShortToString(8);", json_mqh)
+        self.assertIn("value += ShortToString(12);", json_mqh)
 
     def test_history_confirmation_shows_acceptance_or_block_reason(self):
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")

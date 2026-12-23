@@ -818,7 +818,8 @@ int OnInit()
       Print("Strategy Tester: somente exportação de snapshot; sem backend ou ordens");
       return INIT_SUCCEEDED;
      }
-   Print("AssistedTradingEA iniciado: interface por abas sem rolagem; compilado em ", __DATE__, " ", __TIME__);
+   Print("AssistedTradingEA iniciado: interface por abas sem rolagem; compilado em ",
+         TimeToString(__DATETIME__, TIME_DATE|TIME_MINUTES|TIME_SECONDS));
    g_automation_enabled = false;
    g_execution_blocked = false;
    g_execution_pending = false;
