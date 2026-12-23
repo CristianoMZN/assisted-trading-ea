@@ -11,7 +11,7 @@ input ENUM_LOGICAL_INSTRUMENT InpLogicalInstrument = LOGICAL_WDO; // Ativo lógi
 input string InpBrokerSymbol = ""; // Símbolo do broker (vazio = gráfico)
 input string InpBackendUrl = "http://127.0.0.1:9000/v1/analyze"; // URL da API FastAPI
 input int InpPollingIntervalSeconds = 60; // Intervalo da análise automática (segundos; 30 a 300)
-input int InpSnapshotWindowHours = 24; // Histórico M5 enviado (horas; 24 a 168)
+input int InpSnapshotWindowHours = 24; // Janela M5 inicial em horas (24 a 168); editável em Configurações
 input int InpHttpTimeoutMs = 30000; // Timeout da API (ms)
 input string InpRiskRewardPreference = "1:2"; // RR geométrico (1:2 ou 1:3)
 input double InpStopDistancePoints = 10.0; // Stop Loss (pontos de mercado; 1 ponto = 1.0 unidade de preço)

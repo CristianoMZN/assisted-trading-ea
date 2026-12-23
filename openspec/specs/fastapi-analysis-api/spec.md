@@ -13,15 +13,26 @@ O serviço SHALL expor uma rota de health que informe se a API está operacional
 - **THEN** a resposta indica estado operacional, versão do serviço e flags ativos dos agentes
 
 ### Requirement: API valida e analisa snapshots do EA
-A rota de análise SHALL aceitar apenas snapshots compatíveis com a versão do contrato, validar campos obrigatórios e retornar uma resposta versionada com decisão, evidências e parâmetros da boleta quando aplicável. Um snapshot tecnicamente suficiente SHALL seguir a interpretação técnica e a decisão, sem exigir pesquisa ou contexto macroeconômico. A duração da janela M5 SHALL ser configurável entre 24 horas e 7 dias, inclusive. O fim da janela SHALL ser anterior ou igual a `sent_at`, com atraso máximo de cinco minutos.
+A rota de análise SHALL aceitar apenas snapshots compatíveis com a versão do contrato, validar campos obrigatórios e retornar uma resposta versionada com decisão, evidências e parâmetros da boleta quando aplicável. Um snapshot tecnicamente suficiente SHALL seguir a interpretação técnica e a decisão, sem exigir pesquisa ou contexto macroeconômico. A duração da janela M5 SHALL ser configurável entre 24 horas e 7 dias, inclusive. O fim da janela SHALL ser anterior ou igual a `sent_at`, com atraso máximo de cinco minutos. O contrato 1.5 aceita adicionalmente o objeto raiz **opcional** `forming_candle` (barra M5 ainda em formação e seus `indicators` instantâneos), validado de forma estrita sempre que a chave estiver presente, e exige `terminal_indicators` com série de até 288 barras M5 fechadas terminando em `candles[-1]`. O objeto opcional `forming_candle` SHALL exigir: `timestamp` com `window.from <= timestamp <= sent_at`, `timestamp > candles[-1].timestamp` e `timestamp + 5 min > sent_at` (podendo ser maior que `window.to` quando `window.to` está até 5 min atrás de `sent_at`); OHLC finito coerente; volumes inteiros ≥ 0 ou `null`; `indicators` objeto com as seis chaves (`ema_9`, `ema_20`, `ema_50`, `rsi_14`, `atr_14`, `daily_vwap`) finitas ou `null` (RSI 0–100, demais ≥ 0).
 
 #### Scenario: Snapshot válido
-- **WHEN** a requisição contém snapshot e preferências válidos para a versão declarada
+- **WHEN** a requisição contém snapshot e preferências válidos para a versão declarada (com ou sem `forming_candle` válido)
 - **THEN** a API executa o fluxo técnico seguido da decisão e devolve resposta correlacionada compatível com o contrato
 
 #### Scenario: Snapshot inválido ou versão incompatível
 - **WHEN** faltam campos obrigatórios ou a versão não é suportada
 - **THEN** a API retorna erro estruturado e não produz recomendação acionável
+
+#### Scenario: `forming_candle` presente e inválido é rejeitado com 422 `invalid_request`
+- **WHEN** o request traz `forming_candle` como `null`/não objeto, ou com timestamp ≤ `candles[-1].timestamp`, `timestamp + 5 min <= sent_at` (já fechada), timestamp fora de `[window.from, sent_at]`, OHLC incoerente, volumes negativos/fracionários ou `indicators` ausente/inválido
+- **THEN** a rota responde HTTP 422 no envelope de erro `invalid_request` sem chamar modelos
+
+### Requirement: Registro HTTP de debug preserva a superfície de duas rotas
+O middleware de logs HTTP (`http_request_logs` no SQLite local) SHALL operar na camada HTTP do ASGI sem registrar rotas adicionais e sem alterar corpos, headers, status HTTP ou envelope de erros/health. A aplicação SHALL continuar expondo somente `GET /health` e `POST /v1/analyze`, com `/docs`, `/redoc` e `/openapi.json` desativados.
+
+#### Scenario: Log HTTP não altera respostas nem cria endpoints
+- **WHEN** `HTTP_REQUEST_LOG_ENABLED` está ligado (padrão) ou desligado
+- **THEN** os status, corpos e headers devolvidos por `/health` e `/v1/analyze` são idênticos ao comportamento sem log, `/docs`, `/redoc` e `/openapi.json` continuam inexistentes e nenhum endpoint de leitura de logs passa a existir
 
 ### Requirement: Contrato 1.5 define pontos de mercado sem ambiguidade
 O endpoint único `POST /v1/analyze` SHALL aceitar snapshots schema 1.5, nos quais `preferences.stop_distance_points` usa pontos de mercado, com 1 ponto igual a 1,0 unidade de preço. As propriedades técnicas `symbol_properties.point`, `tick_size` e `stops_level_points` SHALL manter suas unidades de terminal/broker e não SHALL ser reinterpretadas como pontos de mercado.

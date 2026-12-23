@@ -511,6 +511,7 @@ void PanelHandleDockButton()
   }
 
 void PanelBuildContent(const double initial_volume, const int initial_interval_seconds,
+                       const int initial_snapshot_window_hours,
                        const string initial_risk_reward, const double stop_distance_points,
                        const double round_trip_cost, const double daily_loss_limit,
                        const bool initial_position_feedback_enabled,
@@ -564,45 +565,49 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddButtonField(PANEL_TAB_INICIO, "ANALYZE", 26, 408, 456, 26, "ANÁLISE MANUAL", C'35,91,130', 10);
    PanelAddButtonField(PANEL_TAB_INICIO, "APPLY", 26, 438, 456, 26, "APLICAR ANÁLISE", C'30,115,75', 10);
 
-   // Aba Configurações: 2 cards (groups 4..5).
-   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 348);
+   // Aba Configurações: 2 cards (groups 4..5). Seven numeric fields at 44 px
+   // pitch plus the order-type selector keep 7 fixed cards and no overlap,
+   // fitting in full inside a >= 614 px chart window.
+   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 392);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_HEADER", 26, 10,
                  "ANÁLISE, RISCO, TIPOS DE ORDEM E POLLING", clrLightSkyBlue, 9, 14);
 
-   string cfg_labels[6];
+   string cfg_labels[7];
    cfg_labels[0] = "RR (1:2 ou 1:3):";
    cfg_labels[1] = "Stop máximo (pontos):";
    cfg_labels[2] = "Custo por contrato (ida e volta):";
    cfg_labels[3] = "Contratos:";
    cfg_labels[4] = "Polling (segundos):";
    cfg_labels[5] = "Perda diária (pontos-contrato):";
+   cfg_labels[6] = "Janela de candles (horas):";
 
-   string cfg_names[6];
+   string cfg_names[7];
    cfg_names[0] = "RR";
    cfg_names[1] = "STOP_LOSS";
    cfg_names[2] = "ROUND_TRIP_COST";
    cfg_names[3] = "VOLUME";
    cfg_names[4] = "INTERVAL";
    cfg_names[5] = "DAILY_LOSS";
+   cfg_names[6] = "WINDOW_HOURS";
 
-   string cfg_values[6];
+   string cfg_values[7];
    cfg_values[0] = initial_risk_reward;
    cfg_values[1] = DoubleToString(stop_distance_points, 2);
    cfg_values[2] = DoubleToString(round_trip_cost, 2);
    cfg_values[3] = DoubleToString(initial_volume, 2);
    cfg_values[4] = IntegerToString(initial_interval_seconds);
    cfg_values[5] = DoubleToString(daily_loss_limit, 2);
+   cfg_values[6] = IntegerToString(initial_snapshot_window_hours);
 
-   string cfg_notes[6];
+   string cfg_notes[7];
    cfg_notes[0] = "Relação entre alvo (TP) e stop (SL). Enviada ao backend.";
    cfg_notes[1] = "Distância entrada-SL em pontos de mercado (1 ponto = 1,0 preço).";
    cfg_notes[2] = "Custo total entrada + saída por contrato, na moeda da conta (>= 0).";
    cfg_notes[3] = "Quantidade por ordem; respeita mínimo, máximo e passo do símbolo.";
    cfg_notes[4] = "Inteiro de 30 a 300 s (padrão 60). Local; tick_flow usa mín. 60 s.";
    cfg_notes[5] = "Em pontos-contrato. Atingir cancela pendentes do EA sem fechar posição.";
-   // Compact 44 px row pitch keeps all 6 numeric fields plus the order-type
-   // selector inside CONFIG_SECTION without overlap or card height changes.
-   for(int i = 0; i < 6; i++)
+   cfg_notes[6] = "Inteiro de 24 a 168 h (padrão 24). Local; vai no snapshot M5.";
+   for(int i = 0; i < 7; i++)
      {
       int base_cy = 26 + i * 44;
       PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_LABEL", 26, base_cy, cfg_labels[i], clrWhite, 9, 14);
@@ -610,25 +615,23 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
       PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_NOTE", 26, base_cy + 22, cfg_notes[i], C'170,185,200', 9, 13);
      }
 
-   PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_LABEL", 26, 286,
+   PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_LABEL", 26, 330,
                  "Tipos de ordem gerados (mínimo 1):", clrWhite, 9, 14);
-   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_MARKET", 26, 304, 148, 24, "MERCADO: SIM", C'30,115,75', 9);
-   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_LIMIT", 180, 304, 148, 24, "LIMIT: SIM", C'30,115,75', 9);
-   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_STOP", 334, 304, 148, 24, "STOP: SIM", C'30,115,75', 9);
-   PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_NOTE", 26, 332,
+   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_MARKET", 26, 348, 148, 24, "MERCADO: SIM", C'30,115,75', 9);
+   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_LIMIT", 180, 348, 148, 24, "LIMIT: SIM", C'30,115,75', 9);
+   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_STOP", 334, 348, 148, 24, "STOP: SIM", C'30,115,75', 9);
+   PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_NOTE", 26, 376,
                  "LIMIT = Buy/Sell Limit no recuo · STOP = Buy/Sell Stop no romp.",
                  C'170,185,200', 9, 13);
 
-   // Keep this card's natural_h and natural_cy unchanged so Configurações still
-   // fits in full inside a >= 570 px window with the same 7 fixed cards.
-   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 356, 116);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_1", 26, 362,
-                 "Alterar risco, volume, perda ou tipos invalida a análise.", C'255,205,120', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_2", 26, 380,
-                 "Decimal com ponto. Polling só muda o timer local do EA.", C'255,205,120', 9, 15);
-   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_3", 26, 398,
+   PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 400, 116);
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_1", 26, 406,
+                 "Alterar risco, janela ou tipos invalida a análise.", C'255,205,120', 9, 15);
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_2", 26, 424,
+                 "Polling (30–300 s) só muda o timer local do EA.", C'255,205,120', 9, 15);
+   PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_3", 26, 442,
                  "Feedback nunca abre nova entrada nem remove SL/TP da posição.", C'170,185,200', 9, 15);
-   PanelAddButtonField(PANEL_TAB_CONFIG, "POSITION_FEEDBACK", 26, 420, 456, 26,
+   PanelAddButtonField(PANEL_TAB_CONFIG, "POSITION_FEEDBACK", 26, 464, 456, 26,
                        "FEEDBACK DE POSIÇÃO: DESLIGADO", C'65,70,76', 9);
 
    // Aba Ajuda: 1 card (group 6) com resumo de uma única tela, sem rolagem.
@@ -651,7 +654,7 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
 
    PanelAddHelpHeader("ABA CONFIGURAÇÕES: CAMPOS");
    PanelAddHelpBody("- RR (1:2/1:3) e Stop máximo em pontos de mercado (1 ponto=1,0).");
-   PanelAddHelpBody("- Custo/contratos ao backend; mudar risco/tipos invalida sinal.");
+   PanelAddHelpBody("- Janela 24–168 h, risco ou tipos alterados invalidam sinal.");
    PanelAddHelpBody("- Botões MERCADO/LIMIT/STOP escolhem tipos permitidos (mín. 1).");
    PanelAddHelpBody("- Pendente expira no broker; Feedback revisa só posição aberta.");
 
@@ -673,7 +676,8 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddHelpBody("- Contrato schema 1.5 (atualize EA e backend); valide em demo.");
   }
 
-void PanelCreate(const double initial_volume, const int initial_interval_seconds, const bool automation_enabled,
+void PanelCreate(const double initial_volume, const int initial_interval_seconds,
+                 const int initial_snapshot_window_hours, const bool automation_enabled,
                  const string initial_risk_reward, const double stop_distance_points,
                  const double round_trip_cost, const double daily_loss_limit,
                  const bool position_feedback_enabled, const int initial_entry_types_mask)
@@ -685,8 +689,8 @@ void PanelCreate(const double initial_volume, const int initial_interval_seconds
    g_separation_active = InpDedicatedBoletaWindow;
    g_separated_candles_chart_id = 0;
    g_panel_action_message = "";
-   PanelBuildContent(initial_volume, initial_interval_seconds, initial_risk_reward,
-                     stop_distance_points, round_trip_cost, daily_loss_limit,
+   PanelBuildContent(initial_volume, initial_interval_seconds, initial_snapshot_window_hours,
+                     initial_risk_reward, stop_distance_points, round_trip_cost, daily_loss_limit,
                      position_feedback_enabled, initial_entry_types_mask);
    PanelSetAutomation(automation_enabled);
    PanelSetPositionFeedback(position_feedback_enabled);
@@ -793,6 +797,17 @@ int PanelReadInterval()
    return (int)number;
   }
 
+int PanelReadWindowHours()
+  {
+   string value = ObjectGetString(0, PanelFullName("WINDOW_HOURS"), OBJPROP_TEXT);
+   if(!JsonIsNumberLiteral(value))
+      return -1;
+   double number = StringToDouble(value);
+   if(!MathIsValidNumber(number) || number < 24 || number > 168 || number != MathRound(number))
+      return -1;
+   return (int)number;
+  }
+
 bool PanelHandleNavigationEvent(const int id, const long lparam, const double dparam, const string object_name)
   {
    if(id == CHARTEVENT_CHART_CHANGE)
@@ -827,7 +842,8 @@ bool PanelHandleNavigationEvent(const int id, const long lparam, const double dp
   }
 
 bool PanelHandleChartEvent(const int id, const string object_name, bool &automation_enabled,
-                           double &volume, int &interval_seconds, string &risk_reward,
+                           double &volume, int &interval_seconds, int &snapshot_window_hours,
+                           string &risk_reward,
                            double &stop_distance_points, double &round_trip_cost, double &daily_loss_limit,
                            bool &position_feedback_enabled, int &entry_types_mask,
                            bool &entry_types_min_blocked,
@@ -887,6 +903,11 @@ bool PanelHandleChartEvent(const int id, const string object_name, bool &automat
    if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PanelFullName("INTERVAL"))
      {
       interval_seconds = PanelReadInterval();
+      return true;
+     }
+   if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PanelFullName("WINDOW_HOURS"))
+     {
+      snapshot_window_hours = PanelReadWindowHours();
       return true;
      }
    if(id == CHARTEVENT_OBJECT_ENDEDIT && object_name == PanelFullName("RR"))
@@ -976,7 +997,8 @@ string PanelPendingDistancePreview(const string symbol, const AnalysisData &anal
   }
 
 void PanelUpdate(const string symbol, const string status, const AnalysisData &analysis,
-                 const bool automation_enabled, const int interval_seconds, const double volume,
+                 const bool automation_enabled, const int interval_seconds, const int snapshot_window_hours,
+                 const double volume,
                  const bool position_open, const bool execution_blocked,
                  const double daily_realized, const double daily_floating,
                  const double daily_total, const double daily_limit,
@@ -989,7 +1011,7 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
   {
    string display_status = status;
    PanelSetText("SYMBOL", LogicalSymbolName() + " → " + symbol + " · M5 · janela " +
-                IntegerToString(InpSnapshotWindowHours) + "h · vol " + DoubleToString(volume, 2));
+                IntegerToString(snapshot_window_hours) + "h · vol " + DoubleToString(volume, 2));
    string decision = "Decisão: sem sinal";
    string levels = "Entrada: —  |  Stop Loss: —  |  Take Profit: —";
    string levels_sub = "Sem plano executável vigente no momento";

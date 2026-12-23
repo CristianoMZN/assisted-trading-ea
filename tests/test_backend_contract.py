@@ -174,6 +174,48 @@ class BackendContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "missing required fields: close"):
             validate_request(request)
 
+    def test_forming_candle_is_optional_and_validated_when_present(self):
+        without_forming = copy.deepcopy(self.request)
+        del without_forming["forming_candle"]
+        validate_request(without_forming)
+
+        validate_request(copy.deepcopy(self.request))
+        nullable_indicators = copy.deepcopy(self.request)
+        nullable_indicators["forming_candle"]["indicators"] = {
+            name: None for name in ("ema_9", "ema_20", "ema_50", "rsi_14", "atr_14", "daily_vwap")
+        }
+        validate_request(nullable_indicators)
+
+        for bad_value in (None, "forming", [], 1):
+            bad = copy.deepcopy(self.request)
+            bad["forming_candle"] = bad_value
+            with self.subTest(bad=bad_value), self.assertRaisesRegex(ContractError, "forming_candle must be an object"):
+                validate_request(bad)
+
+        def expect(mutator, pattern):
+            req = copy.deepcopy(self.request)
+            mutator(req)
+            with self.assertRaisesRegex(ContractError, pattern):
+                validate_request(req)
+
+        expect(lambda r: r["forming_candle"].pop("indicators"), "missing required fields: indicators")
+        expect(lambda r: r["forming_candle"].update({"timestamp": "2026-11-25T14:00:00Z"}), "after latest closed candle")
+        # Open later than sent_at.
+        expect(lambda r: r["forming_candle"].update({"timestamp": "2026-11-25T14:05:30Z"}), "outside window or after sent_at")
+        # Candidate after last closed candle, but already closed by sent_at.
+        def stale_forming(r):
+            r["candles"][-1]["timestamp"] = "2026-11-25T13:50:00Z"
+            r["terminal_indicators"]["values"][-1]["timestamp"] = "2026-11-25T13:50:00Z"
+            r["forming_candle"]["timestamp"] = "2026-11-25T13:55:00Z"
+        expect(stale_forming, "still forming at sent_at")
+        expect(lambda r: r["forming_candle"].update({"low": r["forming_candle"]["high"] + 1}), "OHLC values are inconsistent")
+        expect(lambda r: r["forming_candle"].update({"tick_volume": -1}), "tick_volume must be a non-negative integer or null")
+        expect(lambda r: r["forming_candle"].update({"tick_volume": 1.5}), "tick_volume must be a non-negative integer or null")
+        expect(lambda r: r["forming_candle"]["indicators"].update({"rsi_14": 100.5}), "between 0 and 100")
+        expect(lambda r: r["forming_candle"]["indicators"].update({"rsi_14": True}), "must be finite or null")
+        expect(lambda r: r["forming_candle"]["indicators"].update({"atr_14": -0.1}), "must be non-negative")
+        expect(lambda r: r["forming_candle"]["indicators"].update({"ema_9": float("nan")}), "must be finite or null")
+
     def test_terminal_indicator_block_is_required(self):
         request = copy.deepcopy(self.request)
         del request["terminal_indicators"]

@@ -7,15 +7,30 @@ Captura contexto de mercado local no MetaTrader 5 e o envia ao backend Python pa
 ## Requirements
 
 ### Requirement: EA coleta os dados locais definidos
-O EA SHALL coletar candles M5 da janela móvel configurada pelo operador, com padrão de 24 horas e intervalo de 24 a 168 horas inteiras, para o símbolo configurado. SHALL incluir dados de ticks e volume disponíveis no terminal, identificando campos indisponíveis sem inventar valores.
+O EA SHALL coletar candles M5 **fechados** da janela móvel `window_hours` (campo de configuração da janela em horas, inicializado por `InpSnapshotWindowHours` com padrão de 24 horas e intervalo de 24 a 168 horas inteiras, editável em runtime na boleta e guardado em memória de sessão), para o símbolo configurado (`g_symbol`). A janela enviada em `window` SHALL ser `from = sent_at - window_hours h` e `to = sent_at`, com `candles` contendo somente barras M5 cuja abertura está em `window` e cujo fechamento (`time + 300 s`) é `<= sent_at`. O EA SHALL enviar também o bloco separado `forming_candle` para a barra M5 atual **ainda em formação** (abertura `timestamp` mais nova que o último candle de `candles`, com `timestamp + 5 min > sent_at`), contendo OHLC/volumes vivos da barra 0 (`CopyRates` shift 0) e `indicators` instantâneos da barra 0 (`CopyBuffer` shift 0 para `ema_9`, `ema_20`, `ema_50`, `rsi_14`, `atr_14` e `daily_vwap` calculada). `candles` permanece exclusivamente com candles fechados. O EA SHALL incluir `current_quote` e dados de ticks e volume disponíveis no terminal (`tick_flow` terminando exatamente em `sent_at` e cobrindo `flow_seconds` de 60 a 300 s), identificando campos indisponíveis em `unavailable_fields` e `null` sem inventar zeros. O EA SHALL garantir `current_quote.timestamp <= sent_at` (ajustando `to_time = max(TimeGMT(), quote_utc_time, forming_open_utc)` após as leituras vivas) para não produzir `422 invalid_request` quando um tick chega durante a captura. Símbolo e timeframe do snapshot são `g_symbol` (de `InpBrokerSymbol` ou `_Symbol`) e `M5` fixos — o agente recebe dados M5 desse símbolo, não um screenshot nem o timeframe/indicadores visuais arbitrários que o usuário tenha desenhado na tela.
 
 #### Scenario: Histórico completo disponível
 - **WHEN** o histórico do símbolo cobre a janela configurada
-- **THEN** a requisição contém candles M5, timestamps e os campos de tick/volume disponíveis, associados ao símbolo e período
+- **THEN** a requisição contém candles M5 fechados em `candles`, timestamps e os campos de tick/volume disponíveis, associados ao símbolo e período M5, `forming_candle` com a barra viva atual, `current_quote` com `timestamp <= sent_at` e `tick_flow.to == sent_at`
+
+#### Scenario: Barra em formação separada de candles fechados
+- **WHEN** a captura ocorre no meio de uma barra M5 (por exemplo 10:03:20)
+- **THEN** o último candle de `candles` e a última linha de `terminal_indicators` correspondem à última barra fechada (09:55), enquanto `forming_candle.timestamp` é a abertura da barra atual (10:00) com OHLC vivo e `forming_candle.indicators` da barra 0 — sem misturar a barra viva em `candles` nem nas âncoras de `risk.py`
 
 #### Scenario: Histórico insuficiente ou inconsistente
-- **WHEN** faltam candles, timestamps ou campos essenciais, ou os dados locais são inconsistentes
+- **WHEN** faltam candles, timestamps ou campos essenciais, os dados locais são inconsistentes, o candle em formação tem OHLC inválido ou a última cotação tem idade superior a `flow_seconds`
 - **THEN** o EA indica a deficiência e não envia o conjunto como snapshot íntegro
+
+### Requirement: Indicadores do terminal e Daily VWAP calculada pelo EA
+O EA SHALL enviar `terminal_indicators` com `source: "MetaTrader5"`, `timeframe: "M5"`, as seis strings fixas em `definitions` e `values` com de **1 a 288** barras M5 fechadas finais de `candles` (alinhadas por `timestamp`, terminando na última linha em `candles[-1]`), contendo `ema_9`, `ema_20`, `ema_50` (`iMA` `MODE_EMA` `PRICE_CLOSE`), `rsi_14` (`iRSI` 14), `atr_14` (`iATR` 14) e `daily_vwap`. A `daily_vwap` SHALL ser calculada deterministicamente pelo próprio EA em M5 sem `iCustom` nem plugin externo: preço típico `(high + low + close) / 3` ponderado por `max(tick_volume, 1)`, acumulado desde 00:00 do dia do servidor do broker com reset ao mudar o dia — para cada linha histórica usando o acumulado do **dia daquela barra** até ela, e para `forming_candle` somando as barras fechadas do dia atual ao preço típico/peso atuais da barra em formação. Indicadores individuais indisponíveis SHALL ir como `null` (nunca zero) com identificação em `unavailable_fields` (`terminal_indicators.<nome>` na linha final ou `forming_candle.indicators.<nome>` na barra viva).
+
+#### Scenario: VWAP histórica de dois dias não se mistura
+- **WHEN** a série de `terminal_indicators.values` inclui barras de dois dias distintos do servidor do broker
+- **THEN** cada linha de um dia usa apenas o acumulado daquele dia até aquela barra (com reinício no início do novo dia), sem misturar preço/volume de ontem com o de hoje e sem reacumular barra recalculada a cada tick
+
+#### Scenario: Ausência de indicador não é inventada
+- **WHEN** `CopyBuffer` de um indicador falha ou `CopyRates` necessário para VWAP falha ou retorna valor inválido
+- **THEN** o valor correspondente é serializado como `null` e incluído em `unavailable_fields` (`terminal_indicators.daily_vwap` ou `forming_candle.indicators.*`), sem substituir por zero
 
 ### Requirement: Backend é a única camada de análise e decisão
 O EA SHALL enviar dados locais ao endpoint configurado e apresentar a resposta sem calcular direção própria. Na entrada, o backend combina indicadores e análise gráfica antes do DECISION. Com Feedback de posição ligado e posição elegível, o EA envia `position_feedback` junto ao histórico M5 para o mesmo `POST /v1/analyze` e recebe `HOLD`/`CLOSE` ou `no_signal`, nunca direção de entrada nova nesse modo.

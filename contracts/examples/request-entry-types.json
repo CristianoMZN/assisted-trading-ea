@@ -134,6 +134,25 @@
       }
     ]
   },
+  "forming_candle": {
+    "timestamp": "2026-11-25T14:05:00Z",
+    "open": 5422.5,
+    "high": 5423.0,
+    "low": 5422.0,
+    "close": 5422.5,
+    "tick_volume": 24,
+    "real_volume": null,
+    "buy_volume": null,
+    "sell_volume": null,
+    "indicators": {
+      "ema_9": 5422.3,
+      "ema_20": 5422.1,
+      "ema_50": 5421.8,
+      "rsi_14": 54.2,
+      "atr_14": 2.4,
+      "daily_vwap": 5422.4
+    }
+  },
   "unavailable_fields": [
     "real_volume",
     "buy_volume",

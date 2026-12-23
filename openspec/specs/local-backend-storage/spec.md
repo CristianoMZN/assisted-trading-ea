@@ -44,3 +44,30 @@ As alterações no esquema de persistência SHALL ser aplicáveis de forma versi
 #### Scenario: Atualização do esquema
 - **WHEN** uma nova versão do backend requer mudança de esquema
 - **THEN** a instalação pode aplicar uma migração identificável sobre os dados existentes
+
+### Requirement: Logs HTTP de debug são persistidos localmente sem rotas novas
+Por padrão (`HTTP_REQUEST_LOG_ENABLED=true`), o backend SHALL gravar no banco local configurado a tabela `http_request_logs` cada requisição HTTP recebida e sua resposta por meio de um middleware ASGI, sem adicionar rotas HTTP, sem alterar corpos, headers ou status de tráfego e sem alterar `GET /health`. Cada linha SHALL guardar `received_at` (timestamp de recebimento em UTC, indexado), `endpoint` (path, indexado), `method`, `request_type` (`message_type` do JSON quando presente, senão `Content-Type` base), `request_headers`, `request_body` (texto bruto UTF-8 preservado mesmo quando JSON inválido), `response_status`, `response_headers`, `response_body` (texto bruto), `completed_at` e `duration_ms`. Os logs HTTP SHALL ser criados por migração Alembic versionada (`0008_http_request_logs`, aplicável via `make migrate`) e distinguem-se de `analyses`, que só guarda resultados que chegaram ao estágio de persistência de domínio. Chamadas Python diretas às funções de rota em testes unitários não passam pelo middleware HTTP.
+
+#### Scenario: Troca HTTP completa gravada para sucesso e rejeições
+- **WHEN** chegam por HTTP requisições válidas, requisições com 400/422 (inclusive contrato `invalid_request` e `detail` do FastAPI para JSON malformado), 503, 404 de URL inexistente, 405, `GET /health` ou exceções internas 500
+- **THEN** `http_request_logs` guarda uma linha por requisição com status HTTP, headers e corpos de ida e volta e duração em ms, mesmo quando nenhuma linha correspondente existe em `analyses`
+- **AND** exceções internas não tratadas são registradas com status 500 e tipo/mensagem da exceção e relançadas para o framework responder normalmente
+
+#### Scenario: Cabeçalhos de autenticação omitidos nos logs HTTP
+- **WHEN** uma requisição ou resposta contém `authorization`, `proxy-authorization`, `x-api-key`, `api-key`, `cookie` ou `set-cookie`
+- **THEN** esses cabeçalhos são omitidos dos mapas `request_headers`/`response_headers` persistidos, enquanto os demais cabeçalhos (como `content-type`) e os corpos permanecem íntegros
+
+#### Scenario: Falha ao gravar log HTTP nunca altera a resposta
+- **WHEN** a tabela `http_request_logs` ainda não foi migrada ou ocorre erro de escrita/prune no banco
+- **THEN** o middleware registra apenas um aviso (`WARNING`) no log do servidor e devolve a resposta HTTP normal da análise ou do health check
+
+### Requirement: Retenção configurável dos logs HTTP com janela maior permitida
+O backend SHALL oferecer `HTTP_REQUEST_LOG_RETENTION_DAYS` com **padrão de 31 dias** e faixa aceita de inteiros de **1 a 3650 dias** (incluindo janelas maiores que 31, como 45, 60 ou 90 dias), e `HTTP_REQUEST_LOG_ENABLED` (padrão `true`, mesmo parser booleano das flags do backend). Valores fora da faixa ou não inteiros em `HTTP_REQUEST_LOG_RETENTION_DAYS` SHALL ser rejeitados com `ValueError` na leitura da configuração. A remoção de linhas antigas por `received_at` SHALL ocorrer de forma best-effort com intervalo máximo de uma vez por hora por processo, sem bloquear nem alterar respostas em caso de falha.
+
+#### Scenario: Padrão de 31 dias e janela maior configurada
+- **WHEN** `HTTP_REQUEST_LOG_RETENTION_DAYS` está ausente ou definida como `31` ou como valor maior permitido (ex.: `60`)
+- **THEN** a configuração efetiva usa 31 no padrão ou o valor informado, mantendo registros mais recentes que esse limite e removendo apenas os mais antigos no prune
+
+#### Scenario: Retenção inválida ou log desligado
+- **WHEN** `HTTP_REQUEST_LOG_RETENTION_DAYS` recebe `0`, valor negativo, fracionário, texto não numérico ou valor acima de 3650, ou `HTTP_REQUEST_LOG_ENABLED` está desligada
+- **THEN** a leitura da retenção inválida falha com `ValueError` e, com o log desligado, nenhuma linha é gravada em `http_request_logs`

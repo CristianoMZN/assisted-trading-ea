@@ -115,6 +115,25 @@ def analysis_retention_days() -> int:
     return days
 
 
+def http_request_log_enabled() -> bool:
+    setting_name = "HTTP_REQUEST_LOG_ENABLED"
+    configured = os.getenv(setting_name, "true")
+    value = _BOOLEAN_VALUES.get(configured.strip().lower())
+    if value is None:
+        raise ValueError(f"{setting_name} must be a boolean value")
+    return value
+
+
+def http_request_log_retention_days() -> int:
+    try:
+        days = int(os.getenv("HTTP_REQUEST_LOG_RETENTION_DAYS", "31"))
+    except ValueError as exc:
+        raise ValueError("HTTP_REQUEST_LOG_RETENTION_DAYS must be an integer") from exc
+    if not 1 <= days <= 3650:
+        raise ValueError("HTTP_REQUEST_LOG_RETENTION_DAYS must be between 1 and 3650")
+    return days
+
+
 def macro_validity_minutes() -> int:
     try:
         minutes = int(os.getenv("MACRO_VALIDITY_MINUTES", "90"))
@@ -306,7 +325,7 @@ def macro_correlation_url() -> str:
 
 def market_snapshot_max_age_seconds() -> int:
     try:
-        seconds = int(os.getenv("MARKET_SNAPSHOT_MAX_AGE_SECONDS", "30"))
+        seconds = int(os.getenv("MARKET_SNAPSHOT_MAX_AGE_SECONDS", "60"))
     except ValueError as exc:
         raise ValueError("MARKET_SNAPSHOT_MAX_AGE_SECONDS must be an integer") from exc
     if not 1 <= seconds <= 300:

@@ -96,3 +96,26 @@ class MacroExecution(Base):
     prompt_version: Mapped[str | None] = mapped_column(String(128), nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(96), nullable=True)
     error_detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class HttpRequestLog(Base):
+    """Raw HTTP request/response exchange recorded locally for debugging."""
+
+    __tablename__ = "http_request_logs"
+    __table_args__ = (
+        Index("ix_http_request_logs_received_at", "received_at"),
+        Index("ix_http_request_logs_endpoint", "endpoint"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    endpoint: Mapped[str] = mapped_column(String(255), nullable=False)
+    method: Mapped[str] = mapped_column(String(16), nullable=False)
+    request_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    request_headers: Mapped[dict] = mapped_column(JSON, nullable=False)
+    request_body: Mapped[str] = mapped_column(Text, nullable=False)
+    response_status: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_headers: Mapped[dict] = mapped_column(JSON, nullable=False)
+    response_body: Mapped[str] = mapped_column(Text, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

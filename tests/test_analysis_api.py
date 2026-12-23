@@ -82,6 +82,19 @@ def market_request(*, instrument="WDO", candles=20, age_seconds=0, window_minute
         }
         for candle in request["candles"][-288:]
     ]
+    if "forming_candle" in request:
+        last_candle = request["candles"][-1] if request["candles"] else {
+            "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "tick_volume": 1,
+        }
+        request["forming_candle"].update({
+            "timestamp": stamp(end),
+            "open": last_candle["close"],
+            "high": last_candle["high"],
+            "low": last_candle["low"],
+            "close": last_candle["close"],
+            "tick_volume": last_candle["tick_volume"],
+            "real_volume": None,
+        })
     request["unavailable_fields"] = list(dict.fromkeys([
         *request["unavailable_fields"],
         "terminal_indicators.ema_9", "terminal_indicators.ema_20",
@@ -241,6 +254,9 @@ class AnalysisApiTests(unittest.TestCase):
         self.assertEqual([name for name, _ in provider.calls], ["technical", "decision"])
         self.assertEqual(provider.calls[0][1]["snapshot"]["terminal_indicators"],
                          request["terminal_indicators"])
+        self.assertEqual(provider.calls[0][1]["terminal_indicators"], request["terminal_indicators"])
+        self.assertEqual(provider.calls[0][1]["snapshot"]["forming_candle"], request["forming_candle"])
+        self.assertEqual(provider.calls[1][1]["snapshot"]["forming_candle"], request["forming_candle"])
         self.assertEqual(provider.calls[1][1]["snapshot"]["terminal_indicators"],
                          request["terminal_indicators"])
         self.assertEqual(provider.calls[1][1]["active_subagents"], ["technical_interpretation"])

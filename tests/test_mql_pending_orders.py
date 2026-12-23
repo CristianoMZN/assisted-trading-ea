@@ -46,37 +46,36 @@ class MqlPendingConfigAndPanelTests(unittest.TestCase):
     def test_config_tab_layout_keeps_seven_cards_and_no_overlap(self):
         panel = read_source("Include/Panel.mqh")
         self.assertEqual(panel.count("PanelAddCard(PANEL_TAB_"), 7)
-        self.assertIn('PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 348)', panel)
-        self.assertIn('PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 356, 116)', panel)
+        self.assertIn('PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 392)', panel)
+        self.assertIn('PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 400, 116)', panel)
 
-        # Minimum window height remains 570 px: content_top + stack + bottom margin.
+        # Minimum window height for all items is 614 px: content_top + stack + bottom margin.
         content_top = int(re.search(r"#define PANEL_CONTENT_TOP (\d+)", panel).group(1))
         bottom_margin = int(re.search(r"#define PANEL_BOTTOM_MARGIN (\d+)", panel).group(1))
         top_offset = int(re.search(r"#define PANEL_TOP_OFFSET (\d+)", panel).group(1))
-        stack_h = 348 + 4 + 116
-        self.assertEqual(content_top + top_offset + stack_h + bottom_margin, 570)
+        stack_h = 392 + 4 + 116
+        self.assertEqual(content_top + top_offset + stack_h + bottom_margin, 614)
 
-        # Six numeric rows at 44 px pitch: label (14h), edit (24h from cy-3), note (13h from cy+22).
+        # Seven numeric rows at 44 px pitch: label (14h), edit (24h from cy-3), note (13h from cy+22).
+        self.assertIn("for(int i = 0; i < 7; i++)", panel)
+        self.assertIn('cfg_names[6] = "WINDOW_HOURS";', panel)
         self.assertIn("int base_cy = 26 + i * 44;", panel)
         previous_note_bottom = 0
-        for i in range(6):
+        for i in range(7):
             base_cy = 26 + i * 44
             label_top, label_bottom = base_cy, base_cy + 14
             edit_top, edit_bottom = base_cy - 3, base_cy + 21
             note_top, note_bottom = base_cy + 22, base_cy + 35
             self.assertLessEqual(label_bottom, edit_bottom + 1)
             self.assertGreaterEqual(note_top, edit_top)
-            # Edit (ends cy+21) and note (starts cy+22) never overlap vertically in their own columns;
-            # label spans x 26..250 and edit starts at x=250 -> check label vs edit vertical overlap separately:
-            # note starts after edit bottom so note never overlaps the edit above it.
             self.assertGreaterEqual(note_top, edit_bottom)
             self.assertLess(previous_note_bottom, label_top)
             previous_note_bottom = note_bottom
         last_note_bottom = previous_note_bottom
-        self.assertLess(last_note_bottom, 286)  # ENTRY_TYPE_LABEL cy
+        self.assertLess(last_note_bottom, 330)  # WINDOW_HOURS note ends at 325; ENTRY_TYPE_LABEL cy = 330
 
-        # Selector label, 3 buttons, and note inside CONFIG_SECTION (card bottom = 4 + 348 = 352).
-        self.assertIn('PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_LABEL", 26, 286,', panel)
+        # Selector label, 3 buttons, and note inside CONFIG_SECTION (card bottom = 4 + 392 = 396).
+        self.assertIn('PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_LABEL", 26, 330,', panel)
         boxes = []
         for name in ("ENTRY_MARKET", "ENTRY_LIMIT", "ENTRY_STOP"):
             m = re.search(
@@ -85,16 +84,18 @@ class MqlPendingConfigAndPanelTests(unittest.TestCase):
             )
             self.assertIsNotNone(m, name)
             x, cy, w, h = (int(g) for g in m.groups())
-            self.assertEqual((cy, h), (304, 24))
-            self.assertGreaterEqual(cy, 286 + 14)
+            self.assertEqual((cy, h), (348, 24))
+            self.assertGreaterEqual(cy, 330 + 14)
             self.assertLessEqual(x + w, 492)
             boxes.append((x, cy, x + w, cy + h))
         boxes.sort()
         for left, right in zip(boxes, boxes[1:]):
             self.assertLessEqual(left[2], right[0])  # no horizontal overlap between buttons
-        self.assertIn('PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_NOTE", 26, 332,', panel)
-        self.assertLess(304 + 24, 332)  # buttons end before note starts
-        self.assertLessEqual(332 + 13, 4 + 348)
+        self.assertIn('PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_NOTE", 26, 376,', panel)
+        self.assertLess(348 + 24, 376)  # buttons end before note starts
+        self.assertLessEqual(376 + 13, 4 + 392)
+        self.assertIn("object_name == PanelFullName(\"WINDOW_HOURS\")", panel)
+        self.assertIn("number < 24 || number > 168 || number != MathRound(number)", panel)
 
     def test_panel_setters_handlers_and_help_invariants(self):
         panel = read_source("Include/Panel.mqh")

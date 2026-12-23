@@ -22,17 +22,17 @@ class MqlPositionFeedbackPanelTests(unittest.TestCase):
     def test_config_toggle_keeps_fixed_cards_and_bounds(self):
         panel = read_source("Include/Panel.mqh")
         self.assertEqual(panel.count("PanelAddCard(PANEL_TAB_"), 7)
-        # Card CONFIG_INFO_SECTION stays at cy=356, natural_h=116.
-        self.assertIn('PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 356, 116)', panel)
+        # Card CONFIG_INFO_SECTION sits at cy=400, natural_h=116 below CONFIG_SECTION.
+        self.assertIn('PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 400, 116)', panel)
         match = re.search(
             r'PanelAddButtonField\(PANEL_TAB_CONFIG,\s*"POSITION_FEEDBACK",\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+),',
             panel,
         )
         self.assertIsNotNone(match)
         x, cy, w, h = (int(g) for g in match.groups())
-        self.assertGreaterEqual(cy, 356)
-        self.assertLessEqual(cy + h, 356 + 116)
-        self.assertGreater(cy, 398 + 13, "button must not overlap the 3 info labels above it")
+        self.assertGreaterEqual(cy, 400)
+        self.assertLessEqual(cy + h, 400 + 116)
+        self.assertGreater(cy, 442 + 13, "button must not overlap the 3 info labels above it")
         self.assertLessEqual(x + w, 492)
 
         self.assertIn("void PanelSetPositionFeedback(const bool enabled)", panel)

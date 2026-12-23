@@ -53,8 +53,9 @@ def build_position_metrics(payload: dict) -> dict:
 
     ``mfe_points`` and ``mae_points`` are non-negative magnitudes in market
     points (1 point = 1.0 price unit): the best unrealized gain and the worst
-    unrealized drawdown observed since ``opened_at`` using candles whose M5 bar
-    overlaps the position life, also bounded by the current exit reference
+    unrealized drawdown observed since ``opened_at`` using closed candles (plus
+    ``forming_candle`` when present and overlapping the position life) whose M5
+    bar overlaps the position life, also bounded by the current exit reference
     quote. ``giveback_from_mfe_points`` is how far price has retreated from the
     maximum favorable excursion (``mfe_points - unrealized_points``, >= 0).
     """
@@ -74,9 +75,20 @@ def build_position_metrics(payload: dict) -> dict:
         candle for candle in payload["candles"]
         if _timestamp(candle["timestamp"]) + BAR_DURATION > opened_at
     ]
-    if overlapping:
+    forming = payload.get("forming_candle")
+    include_forming = (
+        isinstance(forming, dict)
+        and _timestamp(forming["timestamp"]) <= sent_at
+        and _timestamp(forming["timestamp"]) + BAR_DURATION > opened_at
+        and _finite_positive(forming.get("high"))
+        and _finite_positive(forming.get("low"))
+    )
+    if overlapping or include_forming:
         highs = [float(candle["high"]) for candle in overlapping] + [exit_price]
         lows = [float(candle["low"]) for candle in overlapping] + [exit_price]
+        if include_forming:
+            highs.append(float(forming["high"]))
+            lows.append(float(forming["low"]))
         if is_buy:
             mfe_points = round(max(highs) - entry, digits)
             mae_points = round(entry - min(lows), digits)

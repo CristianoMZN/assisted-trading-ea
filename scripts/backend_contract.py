@@ -201,6 +201,47 @@ def validate_request(payload: object) -> None:
                 _require(value >= 0, f"terminal_indicators.values[{index}].{name} must be non-negative")
     _require(previous_indicator_stamp == _timestamp(candles[-1]["timestamp"], "candles[-1].timestamp"),
              "terminal indicator series must end at the latest closed candle")
+    if "forming_candle" in request:
+        _forming_candle(request["forming_candle"], start, sent_at,
+                        _timestamp(candles[-1]["timestamp"], "candles[-1].timestamp"))
+
+
+def _validate_indicator_values(container: dict, context: str) -> None:
+    for name in ("ema_9", "ema_20", "ema_50", "rsi_14", "atr_14", "daily_vwap"):
+        value = container[name]
+        _require(value is None or (
+            isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        ), f"{context}.{name} must be finite or null")
+        if value is not None and name == "rsi_14":
+            _require(0 <= value <= 100, f"{context}.{name} must be between 0 and 100")
+        if value is not None and name != "rsi_14":
+            _require(value >= 0, f"{context}.{name} must be non-negative")
+
+
+def _forming_candle(value: object, start: datetime, sent_at: datetime,
+                    last_candle_stamp: datetime) -> None:
+    forming = _object(value, "forming_candle")
+    _required(forming, (
+        "timestamp", "open", "high", "low", "close", "tick_volume", "real_volume",
+        "buy_volume", "sell_volume", "indicators",
+    ), "forming_candle")
+    stamp = _timestamp(forming["timestamp"], "forming_candle.timestamp")
+    _require(start <= stamp <= sent_at, "forming_candle.timestamp is outside window or after sent_at")
+    _require(stamp > last_candle_stamp, "forming_candle.timestamp must be after latest closed candle")
+    _require(stamp + timedelta(minutes=5) > sent_at, "forming_candle must describe an open candle still forming at sent_at")
+    prices = [forming[name] for name in ("open", "high", "low", "close")]
+    _require(all(isinstance(price, (int, float)) and not isinstance(price, bool) and math.isfinite(price)
+                 for price in prices), "forming_candle prices must be finite numbers")
+    opening, high, low, close = prices
+    _require(low <= min(opening, close) <= max(opening, close) <= high, "forming_candle OHLC values are inconsistent")
+    for name in ("tick_volume", "real_volume", "buy_volume", "sell_volume"):
+        item = forming[name]
+        _require(item is None or (isinstance(item, int) and not isinstance(item, bool) and item >= 0),
+                 f"forming_candle.{name} must be a non-negative integer or null")
+    indicators = _object(forming["indicators"], "forming_candle.indicators")
+    _required(indicators, ("ema_9", "ema_20", "ema_50", "rsi_14", "atr_14", "daily_vwap"),
+              "forming_candle.indicators")
+    _validate_indicator_values(indicators, "forming_candle.indicators")
 
 
 def _position_feedback(value: object, sent_at: datetime) -> dict:

@@ -19,11 +19,14 @@ from sqlalchemy.orm import Session
 from backend.config import (
     CONTRACT_VERSION,
     SERVICE_VERSION,
+    http_request_log_enabled,
+    http_request_log_retention_days,
     macro_context_enabled,
     online_agent_enabled as agent_enabled,
     decision_entry_strictness,
 )
 from backend.database import get_session_factory
+from backend.http_logs import HttpRequestLogMiddleware
 from backend.macro_repository import MacroRepository
 from backend.openai_api import MACRO_REPORT_VERSION, OpenAIApiClient, OpenAIApiError
 from backend.position_feedback import (
@@ -54,6 +57,15 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+)
+# Debug HTTP exchange log stored in SQLite; adds no routes and never changes
+# request/response bodies, headers or status codes. session_factory is resolved
+# lazily from this module so tests patching backend.main.get_session_factory apply.
+app.add_middleware(
+    HttpRequestLogMiddleware,
+    session_factory_provider=lambda: get_session_factory(),
+    enabled_provider=http_request_log_enabled,
+    retention_days_provider=http_request_log_retention_days,
 )
 # Uvicorn configures this logger for console output at INFO level. Reusing it
 # keeps progress, warning, and error messages in the server terminal only.
@@ -498,7 +510,11 @@ async def _analyze(payload: Any) -> JSONResponse:
             log_model_event(request_id, provider_stage, "START", client.technical_model,
                             prompt_version=PROMPT_VERSIONS["technical_interpretation"])
             technical_interpretation = await client.interpret_technical(
-                {**context, "evidence": [technical_evidence]}
+                {
+                    **context,
+                    "terminal_indicators": payload["terminal_indicators"],
+                    "evidence": [technical_evidence],
+                }
             )
             log_analysis_stage(request_id, provider_stage, "completed", provider_started)
             log_model_event(request_id, provider_stage, "RESULT", technical_interpretation.get("model_id", client.technical_model),

@@ -258,7 +258,7 @@ class PositionFeedbackModelAndConfigTests(unittest.TestCase):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
 
         self.assertEqual(PROMPT_VERSIONS["position_feedback"], "position-feedback-v1")
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v6")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v7")
         self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
         prompt = load_prompt("position_feedback")
         self.assertTrue(prompt.startswith("VERSION: position-feedback-v1\n"))
@@ -266,9 +266,11 @@ class PositionFeedbackModelAndConfigTests(unittest.TestCase):
                        "voltar ao preço de entrada", "daily_realized_points", "1 a 240 caracteres", "macro_context"):
             self.assertIn(marker, prompt)
         tech = load_prompt("technical_interpretation")
-        self.assertTrue(tech.startswith("VERSION: technical-interpretation-v6\n"))
+        self.assertTrue(tech.startswith("VERSION: technical-interpretation-v7\n"))
         self.assertIn("snapshot.position_feedback", tech)
+        self.assertIn("snapshot.forming_candle", tech)
         self.assertTrue((ROOT / "backend/prompts/technical_interpretation_v5.txt").exists())
+        self.assertTrue((ROOT / "backend/prompts/technical_interpretation_v6.txt").exists())
 
     def test_model_fallback_chain(self):
         with patch.dict("os.environ", {
@@ -355,6 +357,24 @@ class PositionMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(metrics["remaining_reward_risk_ratio"], 0.75, places=4)
         self.assertEqual(metrics["minutes_open"], 16.0)
         self.assertEqual(metrics["daily_realized_points"], -15.0)
+
+    def test_forming_candle_extremes_contribute_to_mfe_and_mae(self):
+        req = feedback_request(direction="BUY", candles=30)
+        sent = datetime.fromisoformat(req["sent_at"].replace("Z", "+00:00"))
+        req["position_feedback"]["opened_at"] = stamp(sent - timedelta(minutes=16))
+        req["position_feedback"]["entry_price"] = 120.0
+        baseline = build_position_metrics(req)
+        req["forming_candle"]["high"] = 135.0
+        req["forming_candle"]["low"] = 111.0
+        updated = build_position_metrics(req)
+        self.assertEqual(updated["mfe_points"], 15.0)  # 135 - 120
+        self.assertEqual(updated["mae_points"], 9.0)  # 120 - 111
+        self.assertEqual(updated["candles_since_open"], baseline["candles_since_open"])
+
+        # Forming bar opened after sent_at is ignored defensively by metrics.
+        req["forming_candle"]["timestamp"] = stamp(sent + timedelta(minutes=5))
+        ignored = build_position_metrics(req)
+        self.assertEqual(ignored["mfe_points"], baseline["mfe_points"])
 
     def test_sell_metrics_and_null_levels(self):
         req = feedback_request(direction="SELL", candles=30)
@@ -626,7 +646,7 @@ class PositionFeedbackRouteTests(unittest.TestCase):
         # Two HTTP calls to the provider: technical interpretation then position review.
         self.assertEqual(len(http_bodies), 2)
         self.assertEqual(http_bodies[0]["model"], "test/tech-model")
-        self.assertIn("technical-interpretation-v6", http_bodies[0]["messages"][0]["content"])
+        self.assertIn("technical-interpretation-v7", http_bodies[0]["messages"][0]["content"])
         self.assertEqual(http_bodies[1]["model"], "test/review-model")
         self.assertIn("position-feedback-v1", http_bodies[1]["messages"][0]["content"])
 

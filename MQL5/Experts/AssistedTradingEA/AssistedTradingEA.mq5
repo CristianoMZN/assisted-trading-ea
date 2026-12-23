@@ -1,7 +1,6 @@
 #property strict
 #property version   "1.00"
 #property description "Captura dados M5, consulta backend FastAPI e executa decisões após ativação manual."
-#property tester_indicator "Daily_VWAP.ex5"
 
 #include "Include/Config.mqh"
 #include "Include/Types.mqh"
@@ -28,6 +27,7 @@ string g_execution_lock_name = "";
 double g_execution_lock_token = 0.0;
 double g_contracts = 0.0;
 int g_poll_interval_seconds = 60;
+int g_snapshot_window_hours = 24;
 string g_risk_reward_preference = "1:2";
 double g_stop_distance_points = 0.0;
 double g_round_trip_cost_per_contract = 0.0;
@@ -59,7 +59,7 @@ void ExportTesterSnapshot()
       return;
    g_tester_last_attempt = now;
    string request_id, body, error;
-   if(!BuildMarketSnapshot(g_symbol, InpPollingIntervalSeconds, InpSnapshotWindowHours,
+   if(!BuildMarketSnapshot(g_symbol, InpPollingIntervalSeconds, g_snapshot_window_hours,
                             InpInitialContracts, InpRiskRewardPreference, InpStopDistancePoints,
                            InpRoundTripCostPerContract, ParseAllowedEntryTypesMask(InpAllowedEntryTypes),
                            request_id, body, error))
@@ -257,6 +257,8 @@ bool ValidateRiskPreferences(string &error)
      }
    if(!ValidatePendingExpirationMinutes(g_pending_expiration_minutes, error))
       return false;
+   if(!ValidateSnapshotWindowHours(g_snapshot_window_hours, error))
+      return false;
    return true;
   }
 
@@ -418,7 +420,7 @@ bool CanEnableAutomation(string &error)
      }
    if(!ValidatePollIntervalSeconds(g_poll_interval_seconds, error))
       return false;
-   if(!ValidateSnapshotWindowHours(InpSnapshotWindowHours, error))
+   if(!ValidateSnapshotWindowHours(g_snapshot_window_hours, error))
       return false;
    if(InpHttpTimeoutMs < 250 || InpHttpTimeoutMs > 30000)
      {
@@ -485,7 +487,7 @@ void UpdatePanel()
    bool position_open = (StringLen(g_symbol) > 0 && (has_position || HasActiveOrderForSymbol(g_symbol)));
    string active_order_summary = (StringLen(g_symbol) > 0 ? ActivePendingOrderSummary(g_symbol) : "");
    PanelUpdate(g_symbol, g_status, g_analysis, g_automation_enabled, g_poll_interval_seconds,
-               g_contracts, position_open, (g_execution_blocked || !g_history_confirmed),
+               g_snapshot_window_hours, g_contracts, position_open, (g_execution_blocked || !g_history_confirmed),
                g_daily_realized_pnl, g_daily_floating_pnl, g_daily_total_pnl,
                g_daily_loss_limit, g_daily_limit_reached, g_daily_close_failure,
                g_analysis_in_progress, g_execution_pending,
@@ -981,6 +983,14 @@ void RunAnalysis(const bool manual)
       UpdatePanel();
       return;
      }
+   if(!ValidateSnapshotWindowHours(g_snapshot_window_hours, entry_config_error))
+     {
+      g_status = entry_config_error;
+      g_automation_enabled = false;
+      PanelSetAutomation(false);
+      UpdatePanel();
+      return;
+     }
 
    if(InpUseFixture)
      {
@@ -1018,7 +1028,7 @@ void RunAnalysis(const bool manual)
    UpdatePanel();
    string body;
    string build_error;
-   if(!BuildMarketSnapshot(g_symbol, g_poll_interval_seconds, InpSnapshotWindowHours, g_contracts,
+   if(!BuildMarketSnapshot(g_symbol, g_poll_interval_seconds, g_snapshot_window_hours, g_contracts,
                            g_risk_reward_preference, g_stop_distance_points, g_round_trip_cost_per_contract,
                            g_allowed_entry_types_mask,
                            g_last_request_id, body, build_error, review_mode, g_daily_realized_pnl, review_identifier))
@@ -1038,7 +1048,7 @@ void RunAnalysis(const bool manual)
       return;
      }
    if(!RecordEvent(manual ? "manual_analysis_requested" : "snapshot_sent", g_last_request_id,
-                    "POST snapshot M5/" + IntegerToString(InpSnapshotWindowHours) +
+                    "POST snapshot M5/" + IntegerToString(g_snapshot_window_hours) +
                     "h; mode=" + (review_mode ? "position_feedback" : "entry") +
                     "; payload_chars=" + IntegerToString(StringLen(body))))
      {
@@ -1155,6 +1165,7 @@ void RunAnalysis(const bool manual)
 
 int OnInit()
   {
+   g_snapshot_window_hours = InpSnapshotWindowHours;
    if(MQLInfoInteger(MQL_TESTER))
      {
       if(MQLInfoInteger(MQL_OPTIMIZATION))
@@ -1188,6 +1199,7 @@ int OnInit()
    g_pending_deal_ticket = 0;
    g_contracts = InpInitialContracts;
    g_poll_interval_seconds = InpPollingIntervalSeconds;
+   g_snapshot_window_hours = InpSnapshotWindowHours;
    g_risk_reward_preference = InpRiskRewardPreference;
    g_stop_distance_points = InpStopDistancePoints;
    g_round_trip_cost_per_contract = InpRoundTripCostPerContract;
@@ -1212,12 +1224,15 @@ int OnInit()
    string interval_init_error;
    if(!ValidatePollIntervalSeconds(g_poll_interval_seconds, interval_init_error))
       g_status = interval_init_error;
+   string window_init_error;
+   if(!ValidateSnapshotWindowHours(g_snapshot_window_hours, window_init_error))
+      g_status = window_init_error;
    string entry_types_init_error;
    if(!IsValidEntryTypesMask(g_allowed_entry_types_mask))
       g_status = "InpAllowedEntryTypes inválido: use MARKET, LIMIT e/ou STOP separados por vírgula (ao menos 1)";
    else if(!ValidatePendingExpirationMinutes(g_pending_expiration_minutes, entry_types_init_error))
       g_status = entry_types_init_error;
-   PanelCreate(g_contracts, g_poll_interval_seconds, g_automation_enabled,
+   PanelCreate(g_contracts, g_poll_interval_seconds, g_snapshot_window_hours, g_automation_enabled,
                 g_risk_reward_preference, g_stop_distance_points,
                 g_round_trip_cost_per_contract, g_daily_loss_limit,
                 g_position_feedback_enabled, g_allowed_entry_types_mask);
@@ -1379,6 +1394,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
      }
    double requested_volume = g_contracts;
    int requested_interval = g_poll_interval_seconds;
+   int requested_window_hours = g_snapshot_window_hours;
    string requested_risk_reward = g_risk_reward_preference;
    double requested_stop_distance = g_stop_distance_points;
    double requested_cost = g_round_trip_cost_per_contract;
@@ -1390,7 +1406,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    bool manual_analysis_requested = false;
    bool manual_apply_requested = false;
    if(!PanelHandleChartEvent(id, sparam, g_automation_enabled, requested_volume, requested_interval,
-                             requested_risk_reward, requested_stop_distance,
+                             requested_window_hours, requested_risk_reward, requested_stop_distance,
                              requested_cost, requested_daily_loss, requested_feedback,
                              requested_entry_types_mask, entry_types_min_blocked,
                              manual_analysis_requested, manual_apply_requested))
@@ -1535,6 +1551,37 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
             g_status = "Intervalo de polling definido para " + IntegerToString(g_poll_interval_seconds) + " segundo(s)";
          RecordEvent("poll_interval_changed", "", "interval_seconds=" + IntegerToString(g_poll_interval_seconds));
         }
+     }
+   if(id == CHARTEVENT_OBJECT_ENDEDIT && sparam == "ATEA_WINDOW_HOURS")
+     {
+      string raw_window_text = ObjectGetString(0, PanelFullName("WINDOW_HOURS"), OBJPROP_TEXT);
+      string window_error;
+      if(!ValidateSnapshotWindowHours(requested_window_hours, window_error))
+        {
+         InvalidateAnalysisForChangedSettings();
+         PanelSetText("WINDOW_HOURS", IntegerToString(g_snapshot_window_hours));
+         g_automation_enabled = false;
+         PanelSetAutomation(false);
+         RecordEvent("window_hours_change_rejected", g_last_request_id,
+                     "input=" + raw_window_text + "; kept_hours=" + IntegerToString(g_snapshot_window_hours));
+         g_status = "Janela de candles inválida: use inteiro de 24 a 168 horas (mantido " +
+                    IntegerToString(g_snapshot_window_hours) + " h; automação desligada)";
+         UpdatePanel();
+         return;
+        }
+      if(requested_window_hours != g_snapshot_window_hours)
+        {
+         g_snapshot_window_hours = requested_window_hours;
+         InvalidateAnalysisForChangedSettings();
+         RecordEvent("window_hours_changed", g_last_request_id,
+                     "window_hours=" + IntegerToString(g_snapshot_window_hours));
+         g_status = "Janela de candles definida para " + IntegerToString(g_snapshot_window_hours) +
+                    (g_automation_enabled ? " h · automação usa a nova janela" : " h · solicite nova análise");
+        }
+      else
+         g_status = "Janela de candles conferida: " + IntegerToString(g_snapshot_window_hours) + " h";
+      UpdatePanel();
+      return;
      }
    if(g_automation_enabled && !was_enabled)
      {
