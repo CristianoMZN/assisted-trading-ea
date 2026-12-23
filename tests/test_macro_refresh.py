@@ -246,6 +246,12 @@ class MacroRefreshTests(unittest.TestCase):
             self.assertEqual(main([]), 0)
             run.assert_called_once()
 
+    def test_generate_test_request_command_is_removed(self):
+        with patch("backend.__main__.uvicorn.run") as run:
+            with self.assertRaises(SystemExit):
+                main(["generate-test-request", "--instrument", "WDO"])
+            run.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

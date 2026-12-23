@@ -5,7 +5,7 @@ override PROJECT_EA_DIR := $(PROJECT_ROOT)/MQL5/Experts
 override MT5_MQL5_DIR := /home/past/.mt5/drive_c/Program Files/MetaTrader 5/MQL5
 override MT5_EXPERTS_DIR := $(MT5_MQL5_DIR)/Experts
 
-.PHONY: help backend migrate test snapshot macro-analysis macro macro-check searxng searxng-down deploy-mt5
+.PHONY: help backend migrate test macro-analysis macro macro-check searxng searxng-down deploy-mt5
 
 help:
 	@printf '%s\n' \
@@ -13,7 +13,6 @@ help:
 	  '  make backend      Start at 127.0.0.1:9000 in the foreground; press Ctrl+C to stop it.' \
 	  '  make migrate      Apply pending local database migrations.' \
 	  '  make test         Run the complete Python unittest suite.' \
-	  '  make snapshot     Generate a synthetic request for Hoppscotch (set INSTRUMENT, BROKER_SYMBOL, BID, ASK).' \
 	  '  make macro-analysis  Run the macroeconomic report for an instrument (set INSTRUMENT=WIN or WDO).' \
 	  '                   The report is researched, validated and stored in the local SQLite database.' \
 	  '  make macro-check  Verify SearXNG and the macro model structured JSON output without a full run.' \
@@ -33,19 +32,6 @@ migrate:
 test:
 	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }
 	@cd "$(PROJECT_ROOT)" && .venv/bin/python -m unittest discover -s tests
-
-snapshot:
-	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }
-	@test -n "$(INSTRUMENT)" || { echo 'Set INSTRUMENT=WIN or WDO.' >&2; exit 1; }
-	@test -n "$(BROKER_SYMBOL)" || { echo 'Set BROKER_SYMBOL to the broker symbol.' >&2; exit 1; }
-	@test -n "$(BID)" || { echo 'Set BID to the current bid.' >&2; exit 1; }
-	@test -n "$(ASK)" || { echo 'Set ASK to the current ask.' >&2; exit 1; }
-	@cd "$(PROJECT_ROOT)" && .venv/bin/python -m backend generate-test-request \
-		--instrument "$(INSTRUMENT)" --broker-symbol "$(BROKER_SYMBOL)" \
-		--bid "$(BID)" --ask "$(ASK)" \
-		$(if $(WINDOW_MINUTES),--window-minutes "$(WINDOW_MINUTES)") \
-		$(if $(ENTRY_STRICTNESS),--entry-strictness "$(ENTRY_STRICTNESS)") \
-		$(if $(ENTRY_TYPES),--entry-types "$(ENTRY_TYPES)")
 
 macro-analysis:
 	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }

@@ -1,8 +1,6 @@
 import asyncio
 import copy
 import json
-import subprocess
-import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,7 +22,6 @@ from backend.openai_api import (
 from backend.risk import RiskValidationError, validate_operational_candidate
 from backend.repository import AnalysisRepository
 from scripts.backend_contract import ContractError, validate_request, validate_response
-from scripts.hopscotch_snapshot import make_snapshot, parse_entry_types
 from tests.test_analysis_api import market_request, stamp
 
 
@@ -497,36 +494,6 @@ class EntryTypesApiTests(unittest.TestCase):
         self.assertEqual(body["position_feedback"]["action"], "HOLD")
         self.assertIsNone(body["decision"])
         self.assertNotIn("decision", [name for name, _ in provider.calls])
-
-
-class GeneratorEntryTypesTests(unittest.TestCase):
-    def test_make_snapshot_allowed_entry_types_and_default(self):
-        default_body = make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5)
-        self.assertNotIn("allowed_entry_types", default_body["preferences"])
-        body = make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5, allowed_entry_types="limit,stop")
-        self.assertEqual(body["preferences"]["allowed_entry_types"], ["LIMIT", "STOP"])
-        validate_request(body)
-        body2 = make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5, allowed_entry_types=["MARKET", "LIMIT"])
-        self.assertEqual(body2["preferences"]["allowed_entry_types"], ["MARKET", "LIMIT"])
-        again_default = make_snapshot("WDO", "WDOZ26", 5422.0, 5422.5)
-        self.assertNotIn("allowed_entry_types", again_default["preferences"])
-
-    def test_parse_entry_types_rejects_invalid_values(self):
-        for value in ("", "LIMIT,MARKET,LIMIT", "STOP_LIMIT", "BUY_LIMIT", "LIMIT,,STOP"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                parse_entry_types(value)
-
-    def test_generate_test_request_cli_with_entry_types(self):
-        proc = subprocess.run(
-            [sys.executable, "-m", "backend", "generate-test-request",
-             "--instrument", "WDO", "--broker-symbol", "WDOZ26",
-             "--bid", "5422.0", "--ask", "5422.5", "--entry-types", "LIMIT,STOP"],
-            cwd=str(ROOT), capture_output=True, text=True, check=True,
-        )
-        payload = json.loads(proc.stdout)
-        self.assertEqual(payload["preferences"]["allowed_entry_types"], ["LIMIT", "STOP"])
-        self.assertEqual(payload["message_type"], "market_snapshot")
-        validate_request(payload)
 
 
 if __name__ == "__main__":

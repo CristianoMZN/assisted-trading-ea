@@ -272,13 +272,6 @@ async def analyze(payload: Any = Body(...)) -> JSONResponse:
 
 
 async def _analyze(payload: Any) -> JSONResponse:
-    # Some API clients expand a JSON variable as a quoted JSON string.
-    # Decode that one transport layer before applying the snapshot contract.
-    if isinstance(payload, str):
-        try:
-            payload = json.loads(payload)
-        except json.JSONDecodeError:
-            return error_response(None, "invalid_request", "Request body must contain a JSON object.", False, 422)
     if not isinstance(payload, dict):
         return error_response(None, "invalid_request", "Request body must contain a JSON object.", False, 422)
     request_id = payload.get("request_id")

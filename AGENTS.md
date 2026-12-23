@@ -4,7 +4,6 @@
 
 - Sempre que alterar o endpoint `POST /v1/analyze`, o validador do contrato, modelos, regras de risco, envelopes ou status de resposta, atualize na mesma mudança a documentação normativa em `contracts/backend-v1.md`, a documentação principal em `backend/README.md` e os exemplos em `contracts/examples/` afetados pela mudança.
 - Mantenha `contracts/backend-v1.md` fiel ao comportamento implementado: documente todos os campos de entrada e saída, tipos, obrigatoriedade, limites, regras de validação, códigos de `no_signal`, envelopes de erro e status HTTP. Não documente comportamento planejado como se já estivesse implementado.
-- Ao alterar o corpo de requisição esperado pelo endpoint, atualize também o gerador `scripts/hopscotch_snapshot.py` e o comando documentado para gerar um corpo de teste, quando forem afetados.
 - Antes de concluir uma mudança de contrato, compare a documentação e os exemplos com `scripts/backend_contract.py` e `backend/main.py`. Registre limitações ou diferenças reais entre validação do framework HTTP e validação de contrato.
 - Preserve a regra de uma única rota de análise: `POST /v1/analyze`. Ferramentas de geração e teste devem preparar corpos para essa rota; não crie endpoints alternativos de análise.
 
@@ -52,7 +51,7 @@ Com configuração válida, retorna HTTP 200 com JSON contendo `status` (`ok`), 
 
 ### `POST /v1/analyze`
 
-Enviar `Content-Type: application/json` e um objeto `market_snapshot` no body. A versão implementada é `schema_version: "1.5"`; `message_type` deve ser `market_snapshot`. O identificador `request_id` é UUID. A rota também aceita, por compatibilidade, uma camada de string contendo JSON válido. O request completo e um exemplo copiável estão em [`contracts/backend-v1.md`](contracts/backend-v1.md) e [`contracts/examples/request-valid.json`](contracts/examples/request-valid.json).
+Enviar `Content-Type: application/json` e um objeto `market_snapshot` no body. A versão implementada é `schema_version: "1.5"`; `message_type` deve ser `market_snapshot`. O identificador `request_id` é UUID. O corpo deve ser um objeto JSON; strings contendo JSON serializado são rejeitadas com HTTP 422 `invalid_request`. O request completo e um exemplo copiável estão em [`contracts/backend-v1.md`](contracts/backend-v1.md) e [`contracts/examples/request-valid.json`](contracts/examples/request-valid.json).
 
 Campos obrigatórios do objeto raiz:
 
@@ -87,7 +86,7 @@ Campos aninhados aceitos:
 | `preferences` | `risk_reward` (`1:2` ou `1:3`), `stop_distance_points` (> 0, pontos de mercado: distância da entrada efetiva até o SL que o EA aplicará), `round_trip_cost_per_contract` (≥ 0) e `contracts` (> 0). `entry_strictness` é opcional, inteiro de 0 a 100. Se omitido, usa `AGENT_DECISION_ENTRY_STRICTNESS` (padrão 50). `allowed_entry_types` é array opcional não vazio, sem duplicatas, de `"MARKET"`, `"LIMIT"` e/ou `"STOP"` (omitido = `["MARKET"]`; inválido retorna HTTP 422 `invalid_request`; validado mas ignorado em `position_feedback`). Números monetários usam a moeda da conta. |
 | `position_feedback` (opcional) | Objeto quando presente no JSON (`null` ou não objeto retorna 422 `invalid_request`); ausente = fluxo de entrada normal. Campos obrigatórios dentro do objeto: `position_id` (string de 1–20 dígitos ASCII representando inteiro > 0; no EA é `POSITION_IDENTIFIER`), `direction` (`BUY`/`SELL` da posição aberta), `volume` e `entry_price` (finitos > 0), `stop_loss` e `take_profit` (finitos > 0 ou `null`), `opened_at` (ISO 8601 com fuso, <= `sent_at`), `unrealized_profit` e `daily_realized_points` (finitos, aceitam negativos; realizado fechado do dia em pontos-contrato — o **limite diário não é enviado** e fica local). |
 
-Limites temporais e de candles, semântica de todos os campos e detalhes de validação estão no contrato normativo. O body não deve conter segredos ou credenciais. Para Hoppscotch/Postman, gere um snapshot novo antes de cada envio; não reutilize uma cotação antiga. O comando e as instruções estão em `backend/README.md`. Use a rota real `POST /v1/analyze`; o EA e a ferramenta de teste compartilham o mesmo contrato.
+Limites temporais e de candles, semântica de todos os campos e detalhes de validação estão no contrato normativo. O body não deve conter segredos ou credenciais. Não reutilize um corpo de um envio anterior com cotação antiga. Use a rota real `POST /v1/analyze`; o EA e qualquer teste compartilham o mesmo contrato.
 
 #### Respostas de `POST /v1/analyze`
 
@@ -220,7 +219,7 @@ As configurações iniciais dos campos que também aparecem na boleta vêm dessa
 - Se mudar a coleta web da macro (catálogo de consultas, SearXNG, orçamento, allowlist de fontes, user-agent, limites de texto no prompt, status de página ilegível ou regra de citação), atualize `backend/macro_research.py`, `backend/macro_refresh.py`, `backend/preflight.py`, `backend/research.py`, `backend/sources.py`, `backend/openai_api.py`, `backend/config.py`, `docker-compose.yml`, `deploy/searxng/settings.yml`, `.env.example`, `backend/README.md` e as especificações vivas na mesma alteração.
 - Redes sociais não são fonte do relatório: não crie leitura de publicações do X (ou de outra rede) nem regra de citação por tier; fontes de domínio social são rejeitadas na validação.
 - Se mudar o calendário econômico ou as cotações de contexto (fonte, moedas, instrumentos ou forma de uso pelo DECISION), atualize `backend/calendar.py`, `backend/correlation.py`, `backend/prompts.py`, `backend/README.md`, `.env.example` e as especificações vivas na mesma alteração.
-- Se mudar o request, confira também `scripts/hopscotch_snapshot.py`, o gerador CLI (`backend generate-test-request`) e os passos de teste em `backend/README.md`. Não adicione uma rota para facilitar testes.
+- Se mudar o request, confira também `contracts/examples/`, os exemplos e testes em `tests/` e as instruções em `backend/README.md`. Não adicione uma rota para facilitar testes.
 - Se mudar entradas, estados ou execução da boleta, atualize `MQL5/Experts/AssistedTradingEA/INSTALL.md` e as especificações vivas correspondentes em `openspec/specs/`.
 - Se mudar um system prompt, o arquivo versionado em `backend/prompts/` e `PROMPT_VERSIONS` mudam juntos; se mudar a montagem do user prompt em `backend/prompts.py`, atualize `backend/README.md` e as especificações vivas correspondentes na mesma alteração.
 - Não descreva análise de mercado ou emissão de ordem como concluída se não está no código. Não tente compilar MQL5 via Wine/local; validação final é feita pelo usuário no MetaEditor e terminal MT5.

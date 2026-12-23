@@ -38,17 +38,6 @@ O endpoint único `POST /v1/analyze` SHALL aceitar snapshots schema 1.5, nos qua
 - **WHEN** `point` difere de 1,0 e `tick_size` representa meio ponto de mercado
 - **THEN** `stop_distance_points` continua representando pontos de mercado, enquanto `stops_level_points` é convertido usando `symbol_properties.point`
 
-#### Scenario: Ferramenta gera snapshot de teste
-- **WHEN** o operador gera um snapshot com a ferramenta oficial
-- **THEN** o corpo usa schema 1.5 e passa pelo mesmo validador de `POST /v1/analyze`
-
-### Requirement: O snapshot de teste usa a rota de análise oficial
-O backend SHALL oferecer uma ferramenta de linha de comando que gere um `market_snapshot` sintético atualizado conforme o contrato. O operador SHALL enviar esse JSON a `POST /v1/analyze`, a única rota de análise, que executará o fluxo determinado pela configuração normal dos agentes.
-
-#### Scenario: Snapshot sintético enviado pelo Hoppscotch
-- **WHEN** o operador gera um snapshot válido e o envia para `POST /v1/analyze`
-- **THEN** a API processa a requisição pelo fluxo normal e correlaciona a resposta pelo `request_id`
-
 ### Requirement: Resposta sem operação explica a decisão
 Uma resposta `no_signal` SHALL incluir código de motivo estável e explicação curta voltada à operação, sem expor raciocínio privado do modelo.
 
@@ -134,10 +123,6 @@ O endpoint `POST /v1/analyze` (`schema_version` `"1.5"`) SHALL aceitar o objeto 
 - **WHEN** uma revisão de posição é concluída com `status: "position_feedback"`
 - **THEN** o registro local persiste `state` igual a `"position_feedback"`, grava o objeto do feedback na coluna `decision` para auditoria e registra as versões `position_feedback` e `position_feedback_model` em vez das de entrada; os exemplos `contracts/examples/request-position-feedback.json`, `response-position-feedback-hold.json` e `response-position-feedback-close.json` passam nos validadores oficiais
 
-#### Scenario: Gerador de snapshot de teste cobre feedback sem criar rota
-- **WHEN** o operador usa `python -m backend generate-test-request --with-position-feedback` (ou `scripts/hopscotch_snapshot.py` com `position_feedback`)
-- **THEN** o corpo gerado contém `position_feedback` válido para o mesmo `POST /v1/analyze`, validado antes de ser impresso
-
 ### Requirement: Contrato 1.5 suporta allowed_entry_types e decisões MARKET, LIMIT e STOP
 No `POST /v1/analyze` (schema `"1.5"`), `preferences.allowed_entry_types` SHALL ser array opcional de 1–3 valores únicos em `MARKET`/`LIMIT`/`STOP` (padrão `["MARKET"]`); inválido retorna 422 `invalid_request` sem modelos. Em `actionable` de entrada, `decision` SHALL ter `direction`, `entry_type` permitido e `entry_price` no tick, sem SL/TP, validada com `expected_entry_types`. Em feedback é validado e ignorado. Mantêm-se as 2 rotas.
 
@@ -165,6 +150,6 @@ No `POST /v1/analyze` (schema `"1.5"`), `preferences.allowed_entry_types` SHALL 
 - **WHEN** um request com `position_feedback` válido traz `preferences.allowed_entry_types: ["LIMIT"]`
 - **THEN** a rota executa apenas revisão de posição (`position_feedback` ou `no_signal`), não chama `decide` de entrada e mantém `expected_position_feedback` na validação de resposta
 
-#### Scenario: Exemplos e gerador oficial cobrem tipos permitidos
-- **WHEN** os exemplos `request-entry-types.json` e `response-buy-limit.json`/`response-sell-limit.json`/`response-buy-stop.json`/`response-sell-stop.json` são validados, ou quando o operador usa `python -m backend generate-test-request --entry-types LIMIT,STOP` (ou `make snapshot ... ENTRY_TYPES=LIMIT,STOP`)
-- **THEN** os exemplos passam em `validate_request`/`validate_response` e `entry_price` das respostas coincide com o cálculo determinístico de `validate_operational_candidate`; o gerador produz `preferences.allowed_entry_types` correspondente validado antes de imprimir, para envio ao mesmo `POST /v1/analyze` sem criar rota adicional
+#### Scenario: Exemplos cobrem tipos permitidos
+- **WHEN** os exemplos `request-entry-types.json` e `response-buy-limit.json`/`response-sell-limit.json`/`response-buy-stop.json`/`response-sell-stop.json` são validados
+- **THEN** os exemplos passam em `validate_request`/`validate_response` (com `expected_entry_types` correspondente) e `entry_price` das respostas coincide com o cálculo determinístico de `validate_operational_candidate`, sem criar rota adicional

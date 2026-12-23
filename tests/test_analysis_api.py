@@ -386,7 +386,7 @@ class AnalysisApiTests(unittest.TestCase):
                 self.assertFalse(provider.calls[1][1]["macro_context"]["available"])
                 self.assertIsNone(AnalysisRepository(self.factory).get(request["request_id"])["macro_execution_id"])
 
-    def test_json_string_body_on_full_route_does_not_require_macro(self):
+    def test_json_string_body_is_rejected_with_422_without_models(self):
         request = market_request(candles=288, window_minutes=24 * 60)
         provider = FakeProvider()
         async def send():
@@ -394,9 +394,11 @@ class AnalysisApiTests(unittest.TestCase):
                 return await client.post("/v1/analyze", json=json.dumps(request))
         with patch("backend.main.OpenAIApiClient", return_value=provider):
             response = asyncio.run(send())
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["status"], "actionable")
-        self.assertEqual(response.json()["request_id"], request["request_id"])
+        self.assertEqual(response.status_code, 422)
+        body = response.json()
+        self.assertEqual(body["message_type"], "error")
+        self.assertEqual(body["error"]["code"], "invalid_request")
+        self.assertEqual(provider.calls, [])
 
     def test_malformed_json_string_body_returns_contract_error(self):
         async def send():

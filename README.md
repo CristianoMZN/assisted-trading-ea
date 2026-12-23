@@ -45,7 +45,7 @@ O EA coleta do MetaTrader, junto ao snapshot, candles, volume e a série de indi
 
 ## Configuração inicial
 
-- Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas). O Hoppscotch usa os mesmos limites da API.
+- Período de coleta: sempre M5, com janela móvel de 24 horas a 7 dias. No EA, configure de 24 a 168 horas inteiras (padrão de 24 horas).
 - Estratégias de risco-retorno geométricas aceitas: 1:2 ou 1:3, selecionadas no painel e preservadas dentro de um tick.
 - A API v1.5 recebe indicadores capturados pelo MT5 junto ao snapshot e retorna evidências técnicas (incluindo a leitura do agente de análise gráfica); não há pesquisa macro nem coleta RSS dentro do fluxo online. O relatório do agente de análise macroeconômica é produzido por um comando manual separado (`make macro-analysis INSTRUMENT=WDO` ou `INSTRUMENT=WIN`): o backend busca no SearXNG (`make searxng`), abre as páginas permitidas e entrega os dados brutos ao modelo macro, que sintetiza o relatório em uma única chamada sem ferramentas. Quando habilitado, esse relatório é reutilizado pela rota sem nova pesquisa.
 - O backend escuta em `127.0.0.1:9000` por padrão. O timeout HTTP padrão e máximo são 30.000 ms; polling padrão de 60 segundos (intervalo editável de 30 a 300 segundos inteiros).
@@ -83,16 +83,9 @@ Execute os comandos na raiz do repositório, após criar `.venv` e instalar `req
 | `make backend` | Inicia o backend local em primeiro plano; encerre com `Ctrl+C`. |
 | `make migrate` | Aplica as migrações pendentes ao banco configurado. |
 | `make test` | Executa a suíte Python completa com `unittest`. |
-| `make snapshot INSTRUMENT=WDO BROKER_SYMBOL=WDOZ26 BID=5422.0 ASK=5422.5` | Gera em stdout um snapshot sintético atual para copiar ao Hoppscotch. |
 | `make deploy-mt5` | Faz backup e substitui o conteúdo de `MQL5/Experts` da instalação configurada pelos fontes do projeto. |
 
-No alvo `snapshot`, `INSTRUMENT`, `BROKER_SYMBOL`, `BID` e `ASK` são obrigatórios. `WINDOW_MINUTES` é opcional (24 horas por padrão; de 1440 a 10080 em passos de 5) e `ENTRY_STRICTNESS` também é opcional (0–100). Exemplo:
-
-```bash
-make snapshot INSTRUMENT=WIN BROKER_SYMBOL=WINZ26 BID=130000 ASK=130005 WINDOW_MINUTES=10080 ENTRY_STRICTNESS=50
-```
-
-O snapshot é sintético, serve apenas para validar transporte/contrato e não representa cotação real. **Atenção:** `make deploy-mt5` substitui a pasta `MQL5/Experts` inteira após criar um backup; confira o destino antes de executá-lo. Os fontes `.mq5` ainda precisam ser compilados no MetaEditor.
+**Atenção:** `make deploy-mt5` substitui a pasta `MQL5/Experts` inteira após criar um backup; confira o destino antes de executá-lo. Os fontes `.mq5` ainda precisam ser compilados no MetaEditor.
 
 ## Instalar e importar no MetaTrader 5
 

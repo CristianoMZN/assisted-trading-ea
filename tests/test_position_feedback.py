@@ -22,7 +22,6 @@ from backend.openai_api import (
 from backend.position_feedback import build_position_metrics
 from backend.repository import AnalysisRepository
 from scripts.backend_contract import ContractError, validate_request, validate_response
-from scripts.hopscotch_snapshot import make_snapshot
 from tests.test_analysis_api import market_request, stamp
 
 
@@ -648,38 +647,6 @@ class PositionFeedbackRouteTests(unittest.TestCase):
         paths = sorted({route.path for route in app.routes if route.path != "/" and not route.path.startswith("/openapi")})
         # Only explicit routes exist (docs/openapi are disabled).
         self.assertEqual(paths, ["/health", "/v1/analyze"])
-
-    def test_generator_supports_position_feedback_overrides_and_cli(self):
-        body = make_snapshot(
-            "WDO", "WDOZ26", 5422.0, 5422.5,
-            position_feedback={"direction": "SELL", "entry_price": 5440.0},
-            position_opened_minutes_ago=12.0,
-        )
-        validate_request(body)
-        self.assertEqual(body["position_feedback"]["direction"], "SELL")
-        self.assertEqual(body["position_feedback"]["entry_price"], 5440.0)
-        self.assertIn("stop_loss", body["position_feedback"])
-        self.assertIn("unrealized_profit", body["position_feedback"])
-        self.assertNotIn("daily_loss_limit", json.dumps(body))
-
-        from backend.__main__ import main as cli_main
-        import io
-        from contextlib import redirect_stdout
-
-        buffer = io.StringIO()
-        with redirect_stdout(buffer):
-            code = cli_main([
-                "generate-test-request", "--instrument", "WDO", "--broker-symbol", "WDOZ26",
-                "--bid", "5422.0", "--ask", "5422.5",
-                "--with-position-feedback", "--position-direction", "SELL",
-                "--position-entry-price", "5435.0", "--position-sl", "5445.0",
-                "--position-tp", "5415.0", "--position-daily-realized", "-20.5",
-            ])
-        self.assertEqual(code, 0)
-        cli_body = json.loads(buffer.getvalue())
-        validate_request(cli_body)
-        self.assertEqual(cli_body["position_feedback"]["direction"], "SELL")
-        self.assertEqual(cli_body["position_feedback"]["daily_realized_points"], -20.5)
 
 
 if __name__ == "__main__":
