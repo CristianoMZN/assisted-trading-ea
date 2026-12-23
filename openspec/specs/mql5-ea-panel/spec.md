@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Apresenta no gráfico do MetaTrader 5, organizado nas abas fixas sem rolagem Início, Configurações e Ajuda e com janela do gráfico acoplável/desacoplável pelo painel, o estado da captura e da decisão recebida do backend, os controles operacionais e o estado da automação e da execução.
+Apresenta no MetaTrader 5, organizado nas abas fixas sem rolagem Início, Configurações e Ajuda e opcionalmente em uma janela interna própria da boleta dentro do MT5 (independente do gráfico de candles), o estado da captura e da decisão recebida do backend, os controles operacionais e o estado da automação e da execução.
 
 ## Requirements
 
@@ -127,7 +127,7 @@ O EA SHALL aguardar até o timeout configurado pela resposta, SHALL manter um ú
 - **THEN** o EA não repete automaticamente a requisição e mantém identificadores que permitam correlacionar o resultado tardio
 
 ### Requirement: Ações do painel explicam seus efeitos
-O painel SHALL concentrar as ações principais na aba **Início** com rótulos legíveis sem corte e explicar uso, configuração e confirmação inicial na aba **Ajuda**. A confirmação inicial SHALL ter botão **CONFIRMAR** na aba **Início**. Trocar de aba, acoplar/desacoplar a janela ou abrir a Ajuda SHALL NOT confirmar histórico, consultar backend, alterar automação, invalidar análise ou enviar ordens.
+O painel SHALL concentrar as ações principais na aba **Início** com rótulos legíveis sem corte e explicar uso, configuração e confirmação inicial na aba **Ajuda**. A confirmação inicial SHALL ter botão **CONFIRMAR** na aba **Início**. Trocar de aba, ajustar o layout, reacoplar a janela ao MT5 ou abrir a Ajuda SHALL NOT confirmar histórico, consultar backend, alterar automação, invalidar análise ou enviar ordens.
 
 #### Scenario: Confirmação inicial do histórico
 - **WHEN** a confirmação é mostrada ao operador
@@ -175,18 +175,22 @@ Na aba **Início**, o painel SHALL permitir que o operador solicite uma análise
 - **THEN** o EA não envia o snapshot manual e informa que a análise está indisponível enquanto houver exposição ativa
 
 ### Requirement: Painel em abas fixas sem rolagem
-O conteúdo de cada aba SHALL usar posições fixas compactas por aba, visíveis integralmente em janela de gráfico com altura útil recomendada (>= 590 px) sem nenhuma forma de rolagem (sem barra lateral, polegar, botões de rolagem, offset por aba ou tratamento de roda do mouse pelo EA). O EA SHALL NOT habilitar, desabilitar ou restaurar `CHART_EVENT_MOUSE_WHEEL` e SHALL NOT tratar `CHARTEVENT_MOUSE_WHEEL`. Posições dos itens SHALL ser definidas uma única vez na criação e `PanelUpdate` SHALL NOT executar layout, reposicionar objetos nem alterar `OBJPROP_TIMEFRAMES`, atualizando apenas textos, cores e estados alterados com um único redraw. Visibilidade e altura da moldura SHALL ser aplicadas apenas na criação, na troca de aba e em `CHARTEVENT_CHART_CHANGE`, com `OBJPROP_TIMEFRAMES = OBJ_NO_PERIODS` em itens de abas inativas ou que ultrapassem a altura visível e escrita de `OBJPROP_TIMEFRAMES` somente quando o estado de visibilidade mudar. Eventos de navegação tratados por `PanelHandleNavigationEvent` SHALL retornar imediatamente de `OnChartEvent` sem chamar `UpdatePanel()`. A aba **Ajuda** SHALL apresentar um resumo em uma única tela sem rolagem, com o texto detalhado mantido em `INSTALL.md`.
+O conteúdo de cada aba SHALL ser organizado em cartões fixos compactos (7 cartões no total: 4 em Início, 2 em Configurações e 1 em Ajuda), visíveis integralmente em janela interna com altura útil de pelo menos 570 px sem nenhuma forma de rolagem (sem barra lateral, polegar, botões de rolagem, offset de rolagem ou tratamento de roda do mouse pelo EA). A altura e o espaçamento interno de cada cartão SHALL permanecer fixos (cada item guarda `offset_y` relativo ao seu cartão, sem sobreposição); apenas a posição vertical dos cartões SHALL ser recalculada pela distribuição por altura disponível (`PanelComputeGroupPositions` via `PanelApplyChrome`), distribuindo vãos entre cartões (piso 2 px; bônus limitado a 28 px por vão) e centralizando o excedente quando houver altura sobrando. `PanelUpdate` SHALL NOT executar layout, chamar `PanelApplyChrome`/`PanelComputeGroupPositions`, escrever `OBJPROP_YDISTANCE`/`OBJPROP_XDISTANCE` nem alterar `OBJPROP_TIMEFRAMES`, atualizando apenas textos, cores e estados alterados com um único redraw. Posições de itens (`OBJPROP_YDISTANCE` com cache `applied_y`), visibilidade (`OBJPROP_TIMEFRAMES = OBJ_NO_PERIODS` em itens de abas inativas ou fora da altura visível, escrita só em mudança) e altura da moldura `BG` SHALL ser aplicadas apenas na criação, na troca de aba, em `CHARTEVENT_CHART_CHANGE` ou no clique de ajuste (`PanelApplyChrome`). O EA SHALL NOT habilitar, desabilitar ou restaurar `CHART_EVENT_MOUSE_WHEEL` e SHALL NOT tratar `CHARTEVENT_MOUSE_WHEEL`. Eventos de navegação tratados por `PanelHandleNavigationEvent` SHALL retornar imediatamente de `OnChartEvent` sem chamar `UpdatePanel()`. A aba **Ajuda** SHALL apresentar um resumo em uma única tela sem rolagem, com o texto detalhado mantido em `INSTALL.md`.
 
 #### Scenario: Conteúdo completo sem rolagem em janela adequada
-- **WHEN** a janela do gráfico tem altura útil igual ou superior a 590 px e qualquer uma das abas é selecionada
+- **WHEN** a janela interna tem altura útil igual ou superior a 570 px e qualquer uma das abas é selecionada
 - **THEN** todos os controles da aba Início, os seis campos de Configurações ou o resumo completo da Ajuda ficam visíveis sem rolar e sem objetos de barra de rolagem
+
+#### Scenario: Redimensionamento independente redistribui espaço sem sobreposição
+- **WHEN** a janela interna onde está a boleta tem sua altura alterada para cima ou para baixo
+- **THEN** os vãos entre os cartões são ajustados (e o bloco centralizado quando sobra altura) mantendo alturas e deslocamentos internos de cada cartão inalterados, reexibindo itens que antes estavam fora da altura visível e atualizando `OBJPROP_YDISTANCE` apenas onde o alvo mudou
 
 #### Scenario: Roda do mouse não movimenta nem aciona a boleta
 - **WHEN** o operador gira a roda do mouse com o cursor sobre a boleta
 - **THEN** o conteúdo não se desloca, nenhuma rolagem ocorre e nenhuma ação operacional, análise ou ordem é disparada
 
 #### Scenario: Janela muito baixa sem rolagem
-- **WHEN** o gráfico é redimensionado para altura visível menor que o conteúdo da aba ativa
+- **WHEN** a janela é redimensionada para altura visível menor que o conteúdo compacto da aba ativa
 - **THEN** a moldura acompanha a altura visível e apenas itens fora da área visível ficam ocultos por `OBJ_NO_PERIODS`, sem oferecer rolagem e sem executar layout em `PanelUpdate` posterior
 
 #### Scenario: Controles de abas inativas não são acionáveis
@@ -197,25 +201,25 @@ O conteúdo de cada aba SHALL usar posições fixas compactas por aba, visíveis
 - **WHEN** o operador alterna abas após obter uma recomendação ou editar campos
 - **THEN** o EA preserva a recomendação atual, os textos em edição e aplicados e o estado da automação, sem disparar consulta, ordem ou chamada a `UpdatePanel()` no evento de navegação
 
-### Requirement: Janela da boleta pode ser desacoplada e reacoplada pelo painel
-O cabeçalho fixo da boleta SHALL oferecer um botão (`DOCK`) visível em todas as abas, rotulado **DESACOPLAR** quando a janela do gráfico host está acoplada ao MT5 e **ACOPLAR** quando está desacoplada. O botão SHALL atuar exclusivamente no gráfico da própria instância (`chart_id = 0`) usando as propriedades nativas `CHART_IS_DOCKED` e `CHART_FLOAT_LEFT`/`CHART_FLOAT_TOP`/`CHART_FLOAT_RIGHT`/`CHART_FLOAT_BOTTOM` via `ChartSetInteger`, sem DLL, processo externo ou criação de segunda instância do EA. Os comandos de desacoplamento SHALL enfileirar `CHART_IS_DOCKED = false` antes das coordenadas flutuantes e `CHART_BRING_TO_TOP`, posicionando a janela no último retângulo flutuante válido persistido ou no padrão compacto inicial (600×670 px externos). A geometria flutuante SHALL ser persistida em variáveis globais do terminal por conta, Magic e símbolo apenas com `GlobalVariableSet` quando mudar, nunca com `GlobalVariablesFlush()` na interface. O rótulo do botão SHALL reconciliar com `CHART_IS_DOCKED` real, tolerando até 3 s a aplicação assíncrona após o clique e sincronizando também mudanças feitas pelo menu nativo do MT5. Acoplar, desacoplar, mover ou redimensionar a janela e a remoção do EA SHALL NOT alterar automação, histórico confirmado, recomendação, risco diário ou chamadas ao backend/ordens; a remoção do EA SHALL NOT forçar reacoplamento da janela.
+### Requirement: Boleta pode ocupar janela interna própria e independente dentro do MT5
+O operador SHALL poder manter seus gráficos de candles em janelas internas próprias do MT5 (sem o EA nelas) e executar uma única instância do `AssistedTradingEA` em outra janela interna do MT5 dedicada à boleta com `InpDedicatedBoletaWindow = true` (padrão `false`). Nesse modo o EA SHALL salvar `CHART_SHOW`, `CHART_COLOR_BACKGROUND` e `CHART_FOREGROUND` originais do gráfico hospedeiro e aplicar `CHART_SHOW = false` (ocultando candles, escalas, eixos e indicadores e mantendo os objetos da boleta desenhados), fundo `C'24,30,38'` e `CHART_FOREGROUND = false`, restaurando esses três parâmetros originais em `PanelRemove`/`OnDeinit`. Com `InpDedicatedBoletaWindow = false` o gráfico hospedeiro não SHALL ter `CHART_SHOW` alterado pelo painel. O EA SHALL NOT desacoplar a janela para fora do MT5 (`CHART_IS_DOCKED` nunca recebe `false`), SHALL NOT escrever `CHART_FLOAT_*` nem persistir geometria em variáveis globais, e SHALL NOT criar segunda instância do EA. O tamanho e a posição das duas janelas internas dentro do MT5 SHALL ser ajustados pelo operador com os controles nativos de janela do próprio MT5 (menu Janela, restauração de janela interna e divisores internos), sem que o EA tente redimensionar ou reposicionar janelas MDI internas. O cabeçalho fixo SHALL ter o botão `DOCK` visível em todas as abas, rotulado **AJUSTAR** quando `CHART_IS_DOCKED` for verdadeiro e **ACOPLAR** quando for falso: **AJUSTAR** recalcula o layout para a altura atual e envia `CHART_BRING_TO_TOP`; **ACOPLAR** envia `CHART_IS_DOCKED = true` e `CHART_BRING_TO_TOP` apenas para devolver ao MT5 uma janela que o próprio operador tenha desacoplado manualmente. O rótulo SHALL refletir `CHART_IS_DOCKED` real via `PanelSyncDockButton` (também em `CHARTEVENT_CHART_CHANGE`/`PanelApplyChrome` e `PanelUpdate`). Ajustar, reacoplar, redimensionar janelas e remover o EA SHALL NOT alterar automação, histórico confirmado, recomendação ou risco diário, consultar backend ou enviar ordens.
 
-#### Scenario: Desacoplar pelo botão da boleta
-- **WHEN** a janela do gráfico está acoplada e o operador clica em **DESACOPLAR**
-- **THEN** o EA enfileira o desacoplamento da janela host com posição e tamanho da última geometria válida salva (ou padrão compacto inicial), mostra o rótulo **ACOPLAR** e não altera automação, análise, confirmação de histórico nem envia ordem
+#### Scenario: Janela interna dedicada mostra somente a interface da boleta
+- **WHEN** o EA inicia com `InpDedicatedBoletaWindow = true` em uma janela interna própria do MT5
+- **THEN** o EA salva e oculta os elementos de preço do gráfico hospedeiro (`CHART_SHOW = false`, fundo liso escuro), mantendo apenas a boleta desenhada, e não toca nas janelas de candles do operador
 
-#### Scenario: Reacoplar pelo botão da boleta
-- **WHEN** a janela está desacoplada e o operador clica em **ACOPLAR**
-- **THEN** o EA salva a geometria flutuante atual, enfileira `CHART_IS_DOCKED = true` para devolver o gráfico ao MT5 e mostra o rótulo **DESACOPLAR**, cabendo ao terminal definir o posicionamento interno de encaixe
+#### Scenario: Remoção do EA restaura aparência original do hospedeiro
+- **WHEN** o EA é removido ou desinicializado de uma janela com `InpDedicatedBoletaWindow = true` que teve suas propriedades alteradas
+- **THEN** `PanelRestoreHostChart` devolve `CHART_SHOW`, `CHART_COLOR_BACKGROUND` e `CHART_FOREGROUND` originais antes de remover os objetos `ATEA_`
 
-#### Scenario: Memorização da posição sem escrita síncrona em disco na UI
-- **WHEN** o operador move ou redimensiona a janela flutuante ou desacopla novamente depois de movê-la
-- **THEN** o EA guarda a geometria atual nas variáveis globais `ATEA_WND_*` somente quando os valores mudam, sem chamar `GlobalVariablesFlush()`, e reabre a janela na próxima desacoplagem nessa posição e tamanho válidos
+#### Scenario: Ajuste de layout dentro do MT5 sem desacoplar
+- **WHEN** a janela da boleta está dentro do MT5 (`CHART_IS_DOCKED` verdadeiro), o botão mostra **AJUSTAR** e o operador clica nele
+- **THEN** o EA recalcula o layout dos cartões para a altura atual, faz um redraw e traz a janela para a frente interna (`CHART_BRING_TO_TOP`), sem desacoplar a janela para fora do MT5
 
-#### Scenario: Mudança de estado feita pelo menu nativo do MT5
-- **WHEN** o operador acopla ou desacopla o gráfico pelo menu de contexto *Docked/Acoplado* do próprio MT5
-- **THEN** o rótulo e a cor do botão `DOCK` convergem para o estado real de `CHART_IS_DOCKED` em `CHARTEVENT_CHART_CHANGE` ou na próxima atualização do painel, sem interferir na operação
+#### Scenario: Reacoplar ao MT5 somente quando estiver fora
+- **WHEN** o operador desacoplou manualmente a janela da boleta para fora do MT5 (`CHART_IS_DOCKED` falso) e o botão mostra **ACOPLAR**, e clica nele
+- **THEN** o EA envia `CHART_IS_DOCKED = true` e `CHART_BRING_TO_TOP` para recolocar a janela dentro do MT5, e o rótulo passa a **AJUSTAR** quando o estado efetivo for confirmado
 
-#### Scenario: Remoção ou recarga do EA em janela flutuante
-- **WHEN** o EA é removido, recompilado ou recarregado em um gráfico atualmente desacoplado
-- **THEN** a desinicialização remove os objetos da boleta sem forçar reacoplamento da janela, e uma nova inicialização lê `CHART_IS_DOCKED` para exibir o rótulo correto sem desacoplar automaticamente
+#### Scenario: Instância única e independência das janelas de candles
+- **WHEN** o operador usa uma única instância do EA na janela dedicada da boleta e ajusta a janela de candles separada dentro do MT5
+- **THEN** as janelas de candles permanecem intactas sem receber EA adicional, ordens e consultas continuam partindo apenas da instância única, e nenhuma ação de interface consulta o backend, confirma histórico, muda automação ou envia ordem

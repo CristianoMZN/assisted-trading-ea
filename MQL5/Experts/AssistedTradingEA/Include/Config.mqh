@@ -23,6 +23,7 @@ input int InpDeviationPoints = 10; // Desvio máximo (pontos MT5)
 input bool InpUseFixture = false; // Usar fixture (somente teste)
 input bool InpFixtureNoSignal = false; // Fixture retorna sem sinal
 input string InpLogFileName = "AssistedTradingEA.jsonl"; // Arquivo de auditoria
+input bool InpDedicatedBoletaWindow = false; // Janela hospedeira exibe só a boleta (oculta candles do host)
 
 bool ValidateSnapshotWindowHours(const int hours, string &error)
   {

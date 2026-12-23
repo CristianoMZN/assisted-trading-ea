@@ -361,6 +361,7 @@ class MqlTesterSnapshotTests(unittest.TestCase):
                 self.assertNotIn(legacy_scroll, panel)
         update_block = panel[panel.index("void PanelUpdate("):panel.index("void PanelRemove()")]
         self.assertNotIn("PanelApplyChrome", update_block)
+        self.assertNotIn("PanelComputeGroupPositions", update_block)
         self.assertNotIn("OBJPROP_YDISTANCE", update_block)
         self.assertNotIn("OBJPROP_XDISTANCE", update_block)
         self.assertNotIn("OBJPROP_TIMEFRAMES", update_block)
@@ -374,30 +375,41 @@ class MqlTesterSnapshotTests(unittest.TestCase):
         ):
             self.assertIn(help_topic, panel)
 
-    def test_panel_dock_toggle_uses_native_chart_window_properties(self):
+    def test_panel_stays_inside_mt5_with_optional_dedicated_boleta_window(self):
         panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
+        config = (EA / "Include/Config.mqh").read_text(encoding="utf-8")
         install = (EA / "INSTALL.md").read_text(encoding="utf-8")
-        for prop in (
+        self.assertIn("InpDedicatedBoletaWindow = false", config)
+        for marker in (
             "CHART_IS_DOCKED",
-            "CHART_FLOAT_LEFT",
-            "CHART_FLOAT_TOP",
-            "CHART_FLOAT_RIGHT",
-            "CHART_FLOAT_BOTTOM",
             "CHART_BRING_TO_TOP",
+            "CHART_SHOW",
+            "CHART_COLOR_BACKGROUND",
+            "CHART_FOREGROUND",
+            "InpDedicatedBoletaWindow",
+            "PanelRestoreHostChart",
+            "PanelComputeGroupPositions",
         ):
-            with self.subTest(prop=prop):
-                self.assertIn(prop, panel)
+            with self.subTest(marker=marker):
+                self.assertIn(marker, panel)
         self.assertIn('"DOCK"', panel)
-        self.assertIn('"DESACOPLAR"', panel)
+        self.assertIn('"AJUSTAR"', panel)
         self.assertIn('"ACOPLAR"', panel)
-        self.assertIn("ATEA_WND_", panel)
-        toggle = panel[panel.index("void PanelToggleDock()"):panel.index("bool PanelApplyVisibility(")]
-        undock = toggle.index("ChartSetInteger(0, CHART_IS_DOCKED, false)")
-        float_pos = toggle.index("ChartSetInteger(0, CHART_FLOAT_LEFT")
-        redock = toggle.index("ChartSetInteger(0, CHART_IS_DOCKED, true)")
-        self.assertLess(undock, float_pos)
-        self.assertLess(toggle.index("PanelSaveFloatGeometry();"), redock)
-        self.assertIn("DESACOPLAR", install)
+        for forbidden in (
+            "CHART_IS_DOCKED, false",
+            "CHART_FLOAT_",
+            "GlobalVariableSet",
+            "ATEA_WND_",
+            "DESACOPLAR",
+        ):
+            with self.subTest(forbidden=forbidden):
+                self.assertNotIn(forbidden, panel)
+        btn = panel[panel.index("void PanelHandleDockButton()"):panel.index("void PanelBuildContent(")]
+        self.assertIn("ChartSetInteger(0, CHART_IS_DOCKED, true)", btn)
+        self.assertIn("CHART_BRING_TO_TOP", btn)
+        self.assertIn("PanelApplyChrome(true)", btn)
+        self.assertIn("InpDedicatedBoletaWindow", install)
+        self.assertIn("AJUSTAR", install)
         self.assertIn("ACOPLAR", install)
         self.assertIn("sem rolagem", install)
 

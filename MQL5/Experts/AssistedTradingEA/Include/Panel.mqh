@@ -21,37 +21,43 @@ string PANEL_PREFIX = "ATEA_";
 #define PANEL_Y 15
 #define PANEL_W 520
 #define PANEL_CONTENT_TOP 84
-#define PANEL_CONTENT_HEIGHT 472
 #define PANEL_BOTTOM_MARGIN 14
+#define PANEL_TOP_OFFSET 4
+
+struct PanelGroup
+  {
+   int tab;
+   int natural_cy;
+   int natural_h;
+   int current_cy;
+  };
 
 struct PanelLayoutItem
   {
    string name;
    int tab;
    int kind;
+   int group_index;
+   int offset_y;
    int x;
-   int y;
    int w;
    int h;
+   int applied_y;
    bool visible;
   };
 
+PanelGroup g_panel_groups[];
 PanelLayoutItem g_panel_items[];
+int g_current_group = -1;
 int g_panel_tab = PANEL_TAB_INICIO;
 int g_help_cursor = 8;
 int g_help_line_index = 0;
 
-// Pending dock/undock command reconciliation (ChartSetInteger is queued).
-bool g_dock_pending = false;
-bool g_dock_target_docked = true;
-uint g_dock_request_tick = 0;
-
-// In-memory cache of persisted floating window coordinates (no disk flush).
-bool g_float_cache_valid = false;
-long g_float_cache_l = 0;
-long g_float_cache_t = 0;
-long g_float_cache_r = 0;
-long g_float_cache_b = 0;
+// Host chart appearance saved only when InpDedicatedBoletaWindow is enabled.
+bool g_host_props_saved = false;
+bool g_saved_chart_show = true;
+color g_saved_chart_bg_color = clrBlack;
+bool g_saved_chart_foreground = false;
 
 string PanelFullName(const string short_name)
   {
@@ -178,22 +184,33 @@ void PanelEnsureButton(const string short_name, const int x, const int y, const 
 void PanelRegisterItem(const int tab, const string short_name, const int kind, const int x,
                        const int cy, const int w, const int h)
   {
+   if(g_current_group < 0 || g_current_group >= ArraySize(g_panel_groups))
+      return;
    int count = ArraySize(g_panel_items);
    ArrayResize(g_panel_items, count + 1);
    g_panel_items[count].name = short_name;
    g_panel_items[count].tab = tab;
    g_panel_items[count].kind = kind;
+   g_panel_items[count].group_index = g_current_group;
+   g_panel_items[count].offset_y = cy - g_panel_groups[g_current_group].natural_cy;
    g_panel_items[count].x = x;
-   g_panel_items[count].y = PANEL_CONTENT_TOP + cy;
    g_panel_items[count].w = w;
    g_panel_items[count].h = h;
-   // PanelEnsure* created the object with OBJ_ALL_PERIODS; PanelApplyChrome
-   // reconciles initial visibility for inactive tabs right after build.
+   // PanelEnsure* already placed the object at PANEL_CONTENT_TOP + cy.
+   g_panel_items[count].applied_y = PANEL_CONTENT_TOP + cy;
    g_panel_items[count].visible = true;
   }
 
 void PanelAddCard(const int tab, const string short_name, const int cy, const int h)
   {
+   int gcount = ArraySize(g_panel_groups);
+   ArrayResize(g_panel_groups, gcount + 1);
+   g_panel_groups[gcount].tab = tab;
+   g_panel_groups[gcount].natural_cy = cy;
+   g_panel_groups[gcount].natural_h = h;
+   g_panel_groups[gcount].current_cy = cy;
+   g_current_group = gcount;
+
    PanelEnsureRect(short_name, 16, PANEL_CONTENT_TOP + cy, 476, h, C'31,39,49', C'58,68,80');
    PanelRegisterItem(tab, short_name, PANEL_ITEM_RECT, 16, cy, 476, h);
   }
@@ -233,72 +250,39 @@ void PanelAddHelpBody(const string text)
    g_help_cursor += 14;
   }
 
-string PanelFloatKey(const string suffix)
+void PanelApplyDedicatedHostChart()
   {
-   string sym = _Symbol;
-   StringReplace(sym, ".", "_");
-   StringReplace(sym, "#", "_");
-   return StringFormat("ATEA_WND_%I64u_%I64u_%s_%s",
-                       (ulong)AccountInfoInteger(ACCOUNT_LOGIN), InpMagicNumber, sym, suffix);
+   if(!InpDedicatedBoletaWindow)
+      return;
+   g_saved_chart_show = (ChartGetInteger(0, CHART_SHOW) != 0);
+   g_saved_chart_bg_color = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
+   g_saved_chart_foreground = (ChartGetInteger(0, CHART_FOREGROUND) != 0);
+   g_host_props_saved = true;
+
+   // Hide candles, scales, axes and indents; graphical objects remain drawn.
+   ChartSetInteger(0, CHART_SHOW, false);
+   ChartSetInteger(0, CHART_COLOR_BACKGROUND, C'24,30,38');
+   ChartSetInteger(0, CHART_FOREGROUND, false);
   }
 
-void PanelSaveFloatGeometry()
+void PanelRestoreHostChart()
   {
-   if(ChartGetInteger(0, CHART_IS_DOCKED) != 0)
+   if(!g_host_props_saved)
       return;
-   long left = ChartGetInteger(0, CHART_FLOAT_LEFT);
-   long top = ChartGetInteger(0, CHART_FLOAT_TOP);
-   long right = ChartGetInteger(0, CHART_FLOAT_RIGHT);
-   long bottom = ChartGetInteger(0, CHART_FLOAT_BOTTOM);
-   if(right - left < 200 || bottom - top < 200)
-      return;
-   if(g_float_cache_valid && g_float_cache_l == left && g_float_cache_t == top &&
-      g_float_cache_r == right && g_float_cache_b == bottom)
-      return;
-   g_float_cache_valid = true;
-   g_float_cache_l = left;
-   g_float_cache_t = top;
-   g_float_cache_r = right;
-   g_float_cache_b = bottom;
-   // In-memory terminal globals only; no synchronous disk flush on UI events.
-   GlobalVariableSet(PanelFloatKey("L"), (double)left);
-   GlobalVariableSet(PanelFloatKey("T"), (double)top);
-   GlobalVariableSet(PanelFloatKey("R"), (double)right);
-   GlobalVariableSet(PanelFloatKey("B"), (double)bottom);
+   ChartSetInteger(0, CHART_SHOW, g_saved_chart_show);
+   ChartSetInteger(0, CHART_COLOR_BACKGROUND, g_saved_chart_bg_color);
+   ChartSetInteger(0, CHART_FOREGROUND, g_saved_chart_foreground);
+   g_host_props_saved = false;
   }
 
-void PanelLoadFloatGeometry(int &left, int &top, int &width, int &height)
-  {
-   left = 100;
-   top = 80;
-   width = 600;
-   height = 670;
-   if(!GlobalVariableCheck(PanelFloatKey("L")) || !GlobalVariableCheck(PanelFloatKey("T")) ||
-      !GlobalVariableCheck(PanelFloatKey("R")) || !GlobalVariableCheck(PanelFloatKey("B")))
-      return;
-   long gl = (long)GlobalVariableGet(PanelFloatKey("L"));
-   long gt = (long)GlobalVariableGet(PanelFloatKey("T"));
-   long gr = (long)GlobalVariableGet(PanelFloatKey("R"));
-   long gb = (long)GlobalVariableGet(PanelFloatKey("B"));
-   long w = gr - gl;
-   long h = gb - gt;
-   if(w < 480 || w > 2400 || h < 520 || h > 2000 ||
-      gl < -20000 || gl > 20000 || gt < -2000 || gt > 20000)
-      return;
-   left = (int)gl;
-   top = (int)gt;
-   width = (int)w;
-   height = (int)h;
-  }
-
-bool PanelApplyDockButtonVisual(const bool docked)
+bool PanelApplyDockButtonVisual(const bool inside_mt5)
   {
    string name = PanelFullName("DOCK");
    if(ObjectFind(0, name) < 0)
       return false;
    bool changed = false;
-   string text = (docked ? "DESACOPLAR" : "ACOPLAR");
-   color bg = (docked ? C'45,54,66' : C'35,91,130');
+   string text = (inside_mt5 ? "AJUSTAR" : "ACOPLAR");
+   color bg = (inside_mt5 ? C'45,54,66' : C'35,91,130');
    if(ObjectGetString(0, name, OBJPROP_TEXT) != text)
      {
       ObjectSetString(0, name, OBJPROP_TEXT, text);
@@ -324,67 +308,44 @@ bool PanelApplyDockButtonVisual(const bool docked)
 
 bool PanelSyncDockButton()
   {
-   bool actual_docked = (ChartGetInteger(0, CHART_IS_DOCKED) != 0);
-   bool effective_docked = actual_docked;
-   if(g_dock_pending)
-     {
-      if(actual_docked == g_dock_target_docked ||
-         GetTickCount() - g_dock_request_tick >= 3000)
-        {
-         g_dock_pending = false;
-         effective_docked = actual_docked;
-        }
-      else
-         effective_docked = g_dock_target_docked;
-     }
-   return PanelApplyDockButtonVisual(effective_docked);
+   return PanelApplyDockButtonVisual(ChartGetInteger(0, CHART_IS_DOCKED) != 0);
   }
 
-void PanelToggleDock()
+void PanelComputeGroupPositions(const int available_h)
   {
-   PanelResetButtonState("DOCK");
-   bool docked = (ChartGetInteger(0, CHART_IS_DOCKED) != 0);
-   if(docked)
+   for(int tab = 0; tab < PANEL_TAB_COUNT; tab++)
      {
-      int left, top, width, height;
-      PanelLoadFloatGeometry(left, top, width, height);
-      // ChartSetInteger commands are queued and executed in FIFO order.
-      ChartSetInteger(0, CHART_IS_DOCKED, false);
-      ChartSetInteger(0, CHART_FLOAT_LEFT, left);
-      ChartSetInteger(0, CHART_FLOAT_TOP, top);
-      ChartSetInteger(0, CHART_FLOAT_RIGHT, left + width);
-      ChartSetInteger(0, CHART_FLOAT_BOTTOM, top + height);
-      ChartSetInteger(0, CHART_BRING_TO_TOP, true);
-     }
-   else
-     {
-      PanelSaveFloatGeometry();
-      ChartSetInteger(0, CHART_IS_DOCKED, true);
-     }
-   g_dock_target_docked = docked;
-   g_dock_request_tick = GetTickCount();
-   g_dock_pending = true;
-   PanelApplyDockButtonVisual(!docked);
-   ChartRedraw(0);
-  }
+      int group_count = 0;
+      int sum_h = 0;
+      for(int g = 0; g < ArraySize(g_panel_groups); g++)
+         if(g_panel_groups[g].tab == tab)
+           {
+            group_count++;
+            sum_h += g_panel_groups[g].natural_h;
+           }
+      int gaps = (group_count > 1 ? group_count - 1 : 0);
+      int gap_px = (gaps > 0 ? 2 : 0);
+      int top_offset = PANEL_TOP_OFFSET;
+      int natural_stack = PANEL_TOP_OFFSET + sum_h + gaps * 4;
 
-bool PanelApplyVisibility(const int visible_bottom)
-  {
-   bool changed = false;
-   int count = ArraySize(g_panel_items);
-   for(int i = 0; i < count; i++)
-     {
-      bool should_show = (g_panel_items[i].tab == g_panel_tab &&
-                          g_panel_items[i].y + g_panel_items[i].h <= visible_bottom);
-      if(should_show != g_panel_items[i].visible)
+      if(available_h >= natural_stack && group_count > 0)
         {
-         ObjectSetInteger(0, PanelFullName(g_panel_items[i].name), OBJPROP_TIMEFRAMES,
-                          (should_show ? OBJ_ALL_PERIODS : OBJ_NO_PERIODS));
-         g_panel_items[i].visible = should_show;
-         changed = true;
+         int extra = available_h - natural_stack;
+         int bonus = (gaps > 0 ? extra / gaps : 0);
+         if(bonus > 28)
+            bonus = 28;
+         gap_px = (gaps > 0 ? 4 + bonus : 0);
+         int remaining = extra - bonus * gaps;
+         top_offset = PANEL_TOP_OFFSET + remaining / 2;
         }
+
+      for(int g2 = 0; g2 < ArraySize(g_panel_groups); g2++)
+         if(g_panel_groups[g2].tab == tab)
+           {
+            g_panel_groups[g2].current_cy = top_offset;
+            top_offset += g_panel_groups[g2].natural_h + gap_px;
+           }
      }
-   return changed;
   }
 
 void PanelApplyChrome(const bool force_redraw)
@@ -393,18 +354,22 @@ void PanelApplyChrome(const bool force_redraw)
    int chart_height = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS);
    if(chart_height <= 0)
       chart_height = 600;
-   int visible_bottom = chart_height - 8;
-   int bg_height = (PANEL_CONTENT_TOP - PANEL_Y) + PANEL_CONTENT_HEIGHT + PANEL_BOTTOM_MARGIN;
-   if(PANEL_Y + bg_height > visible_bottom)
-      bg_height = visible_bottom - PANEL_Y;
-   if(bg_height < 120)
-      bg_height = 120;
+   int visible_bottom = chart_height - 14;
+   int bg_height = chart_height - PANEL_Y - 10;
+   if(bg_height < 140)
+      bg_height = 140;
+
+   PanelComputeGroupPositions(chart_height - PANEL_CONTENT_TOP - PANEL_BOTTOM_MARGIN);
+
    string bg = PanelFullName("BG");
    if(ObjectFind(0, bg) >= 0 && (int)ObjectGetInteger(0, bg, OBJPROP_YSIZE) != bg_height)
      {
       ObjectSetInteger(0, bg, OBJPROP_YSIZE, bg_height);
       changed = true;
      }
+
+   if(g_panel_tab < 0 || g_panel_tab >= PANEL_TAB_COUNT)
+      g_panel_tab = PANEL_TAB_INICIO;
 
    string tab_names[PANEL_TAB_COUNT] = {"TAB_INICIO", "TAB_CONFIG", "TAB_AJUDA"};
    for(int tab = 0; tab < PANEL_TAB_COUNT; tab++)
@@ -426,13 +391,41 @@ void PanelApplyChrome(const bool force_redraw)
       PanelSetSelectable(short_name, true);
      }
 
-   if(g_panel_tab < 0 || g_panel_tab >= PANEL_TAB_COUNT)
-      g_panel_tab = PANEL_TAB_INICIO;
-   if(PanelApplyVisibility(visible_bottom))
-      changed = true;
+   int count = ArraySize(g_panel_items);
+   for(int i = 0; i < count; i++)
+     {
+      int gidx = g_panel_items[i].group_index;
+      if(gidx < 0 || gidx >= ArraySize(g_panel_groups))
+         continue;
+      string name = PanelFullName(g_panel_items[i].name);
+      int target_y = PANEL_CONTENT_TOP + g_panel_groups[gidx].current_cy + g_panel_items[i].offset_y;
+      bool should_show = (g_panel_items[i].tab == g_panel_tab &&
+                          target_y + g_panel_items[i].h <= visible_bottom);
+      if(should_show)
+        {
+         if(target_y != g_panel_items[i].applied_y)
+           {
+            ObjectSetInteger(0, name, OBJPROP_YDISTANCE, target_y);
+            g_panel_items[i].applied_y = target_y;
+            changed = true;
+           }
+         if(!g_panel_items[i].visible)
+           {
+            ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_ALL_PERIODS);
+            g_panel_items[i].visible = true;
+            changed = true;
+           }
+        }
+      else if(g_panel_items[i].visible)
+        {
+         ObjectSetInteger(0, name, OBJPROP_TIMEFRAMES, OBJ_NO_PERIODS);
+         g_panel_items[i].visible = false;
+         changed = true;
+        }
+     }
+
    if(PanelSyncDockButton())
       changed = true;
-
    if(force_redraw || changed)
       ChartRedraw(0);
   }
@@ -445,23 +438,44 @@ void PanelSelectTab(const int tab)
    PanelApplyChrome(true);
   }
 
+void PanelHandleDockButton()
+  {
+   PanelResetButtonState("DOCK");
+   bool inside_mt5 = (ChartGetInteger(0, CHART_IS_DOCKED) != 0);
+   if(!inside_mt5)
+     {
+      // Only brings a manually detached window back inside MT5; never detaches.
+      ChartSetInteger(0, CHART_IS_DOCKED, true);
+      ChartSetInteger(0, CHART_BRING_TO_TOP, true);
+      PanelSyncDockButton();
+      ChartRedraw(0);
+     }
+   else
+     {
+      // Already inside MT5: refit layout to current height and bring window to top.
+      PanelApplyChrome(true);
+      ChartSetInteger(0, CHART_BRING_TO_TOP, true);
+     }
+  }
+
 void PanelBuildContent(const double initial_volume, const int initial_interval_seconds,
                        const string initial_risk_reward, const double stop_distance_points,
                        const double round_trip_cost, const double daily_loss_limit)
   {
+   ArrayResize(g_panel_groups, 0);
    ArrayResize(g_panel_items, 0);
+   g_current_group = -1;
    g_panel_tab = PANEL_TAB_INICIO;
 
    // Fixed chrome: no scrollbars, wheel handling or viewport offsets.
-   int bg_height = (PANEL_CONTENT_TOP - PANEL_Y) + PANEL_CONTENT_HEIGHT + PANEL_BOTTOM_MARGIN;
-   PanelEnsureRect("BG", PANEL_X, PANEL_Y, PANEL_W, bg_height, C'24,30,38', C'72,82,94');
+   PanelEnsureRect("BG", PANEL_X, PANEL_Y, PANEL_W, 555, C'24,30,38', C'72,82,94');
    PanelEnsureLabel("TITLE", 20, 23, "BOLETA ASSISTIDA · MQL5 / BACKEND", clrWhite, 11);
-   PanelEnsureButton("DOCK", 368, 20, 138, 22, "DESACOPLAR", C'45,54,66', 9);
+   PanelEnsureButton("DOCK", 368, 20, 138, 22, "AJUSTAR", C'45,54,66', 9);
    PanelEnsureButton("TAB_INICIO", 20, 48, 158, 26, "Início", C'35,91,130', 9);
    PanelEnsureButton("TAB_CONFIG", 184, 48, 158, 26, "Configurações", C'45,54,66', 9);
    PanelEnsureButton("TAB_AJUDA", 348, 48, 158, 26, "Ajuda", C'45,54,66', 9);
 
-   // Aba Início: status e segurança, recomendação e as três ações principais.
+   // Aba Início: 4 cards (groups 0..3).
    PanelAddCard(PANEL_TAB_INICIO, "INICIO_STATUS_SECTION", 4, 134);
    PanelAddLabel(PANEL_TAB_INICIO, "STATUS", 26, 10, "Estado: inicializando", clrWhite, 9, 14);
    PanelAddLabel(PANEL_TAB_INICIO, "STATUS_2", 26, 25, "", clrWhite, 9, 14);
@@ -496,7 +510,7 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddButtonField(PANEL_TAB_INICIO, "ANALYZE", 26, 408, 456, 26, "ANÁLISE MANUAL", C'35,91,130', 10);
    PanelAddButtonField(PANEL_TAB_INICIO, "APPLY", 26, 438, 456, 26, "APLICAR ANÁLISE", C'30,115,75', 10);
 
-   // Aba Configurações: parâmetros enviados à API, polling e perda diária.
+   // Aba Configurações: 2 cards (groups 4..5).
    PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 348);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_HEADER", 26, 10,
                  "PARÂMETROS DE ANÁLISE, RISCO E POLLING", clrLightSkyBlue, 9, 14);
@@ -552,7 +566,7 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_5", 26, 434,
                  "Consulte a aba Ajuda para um resumo; detalhes completos no INSTALL.md.", C'170,185,200', 9, 15);
 
-   // Aba Ajuda: resumo de uma única tela, sem rolagem (texto completo no INSTALL.md).
+   // Aba Ajuda: 1 card (group 6) com resumo de uma única tela, sem rolagem.
    g_help_cursor = 8;
    g_help_line_index = 0;
    PanelAddCard(PANEL_TAB_AJUDA, "AJUDA_SECTION", 4, 468);
@@ -579,13 +593,13 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddHelpHeader("PROPRIEDADES DO EA (ENTRADAS ANTES DE INICIAR)");
    PanelAddHelpBody("- InpBackendUrl (padrão 127.0.0.1:9000): liberar em WebRequest.");
    PanelAddHelpBody("- Ative Negociação algorítmica no terminal, conta e nas entradas.");
-   PanelAddHelpBody("- InpLogicalInstrument (WIN/WDO), InpBrokerSymbol (vazio=gráfico).");
-   PanelAddHelpBody("- InpMagicNumber, InpSnapshotWindowHours (24-168) e timeout.");
+   PanelAddHelpBody("- InpLogicalInstrument (WIN/WDO), InpBrokerSymbol, InpMagicNumber.");
+   PanelAddHelpBody("- InpDedicatedBoletaWindow=true usa a janela só para a boleta.");
 
    PanelAddHelpHeader("ABAS E NAVEGAÇÃO");
-   PanelAddHelpBody("- Use as abas no topo; não há rolagem. Conteúdo inteiro na tela.");
-   PanelAddHelpBody("- Abas, acoplar e desacoplar não analisam nem mudam automação.");
-   PanelAddHelpBody("- DESACOPLAR/ACOPLAR: solta a janela do MT5 ou a devolve.");
+   PanelAddHelpBody("- Abas não analisam nem mudam automação. Não há rolagem na boleta.");
+   PanelAddHelpBody("- AJUSTAR: adapta layout à altura e traz a janela ao topo no MT5.");
+   PanelAddHelpBody("- ACOPLAR: só aparece fora do MT5 e recoloca a janela dentro dele.");
 
    PanelAddHelpHeader("SEGURANÇA E ESTADO PERSISTIDO");
    PanelAddHelpBody("- InpUseFixture=true: só demonstração, nunca envia ordem real.");
@@ -598,9 +612,11 @@ void PanelCreate(const double initial_volume, const int initial_interval_seconds
                  const string initial_risk_reward, const double stop_distance_points,
                  const double round_trip_cost, const double daily_loss_limit)
   {
+   g_host_props_saved = false;
    PanelBuildContent(initial_volume, initial_interval_seconds, initial_risk_reward,
                      stop_distance_points, round_trip_cost, daily_loss_limit);
    PanelSetAutomation(automation_enabled);
+   PanelApplyDedicatedHostChart();
    PanelApplyChrome(true);
   }
 
@@ -674,7 +690,6 @@ bool PanelHandleNavigationEvent(const int id, const long lparam, const double dp
    if(id == CHARTEVENT_CHART_CHANGE)
      {
       PanelApplyChrome(false);
-      PanelSaveFloatGeometry();
       return true;
      }
    if(id == CHARTEVENT_OBJECT_CLICK)
@@ -696,7 +711,7 @@ bool PanelHandleNavigationEvent(const int id, const long lparam, const double dp
         }
       if(object_name == PanelFullName("DOCK"))
         {
-         PanelToggleDock();
+         PanelHandleDockButton();
          return true;
         }
      }
@@ -928,12 +943,13 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    PanelSetActionAvailability(analyze_enabled, apply_enabled, analyze_text, apply_text);
    PanelSetAutomation(automation_enabled);
    PanelSyncDockButton();
-   // No layout pass here: positions and tab visibility never change in PanelUpdate.
+   // No layout pass here: card positions and tab visibility never change in PanelUpdate.
    ChartRedraw(0);
   }
 
 void PanelRemove()
   {
+   PanelRestoreHostChart();
    for(int i = ObjectsTotal(0) - 1; i >= 0; i--)
      {
       string name = ObjectName(0, i);
