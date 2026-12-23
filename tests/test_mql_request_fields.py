@@ -321,7 +321,9 @@ class MqlTesterSnapshotTests(unittest.TestCase):
         self.assertLess(nav_guard_pos, confirmation_start)
         nav_guard_block = source[nav_guard_pos:confirmation_start]
         self.assertIn("return;", nav_guard_block)
-        self.assertNotIn("UpdatePanel", nav_guard_block)
+        if "UpdatePanel" in nav_guard_block:
+            self.assertIn("g_panel_action_message", nav_guard_block)
+            self.assertLess(nav_guard_block.index("g_panel_action_message"), nav_guard_block.index("UpdatePanel"))
         for forbidden in ("PersistDailyBlock", "RunAnalysis(", "ApplyCurrentAnalysis("):
             self.assertNotIn(forbidden, nav_guard_block)
 
@@ -393,23 +395,31 @@ class MqlTesterSnapshotTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, panel)
         self.assertIn('"DOCK"', panel)
-        self.assertIn('"AJUSTAR"', panel)
+        self.assertIn('"DESACOPLAR"', panel)
         self.assertIn('"ACOPLAR"', panel)
         for forbidden in (
             "CHART_IS_DOCKED, false",
             "CHART_FLOAT_",
             "GlobalVariableSet",
             "ATEA_WND_",
-            "DESACOPLAR",
+            "AJUSTAR",
         ):
             with self.subTest(forbidden=forbidden):
                 self.assertNotIn(forbidden, panel)
         btn = panel[panel.index("void PanelHandleDockButton()"):panel.index("void PanelBuildContent(")]
+        self.assertIn("ChartOpen(", btn)
+        self.assertIn("PanelSaveAndIsolateHostChart()", btn)
         self.assertIn("ChartSetInteger(0, CHART_IS_DOCKED, true)", btn)
         self.assertIn("CHART_BRING_TO_TOP", btn)
-        self.assertIn("PanelApplyChrome(true)", btn)
+        self.assertIn("PanelRestoreHostChart()", btn)
+        self.assertIn("ChartClose(g_separated_candles_chart_id)", btn)
+        close_pos = btn.index("ChartClose(g_separated_candles_chart_id)")
+        self.assertLess(btn.index("g_separated_candles_chart_id != ChartID()"), close_pos)
+        self.assertLess(btn.index('ChartSymbol(g_separated_candles_chart_id) != ""'), close_pos)
+        create_fn = panel[panel.index("void PanelCreate("):panel.index("void PanelSetAutomation(")]
+        self.assertIn("g_separated_candles_chart_id = 0;", create_fn)
         self.assertIn("InpDedicatedBoletaWindow", install)
-        self.assertIn("AJUSTAR", install)
+        self.assertIn("DESACOPLAR", install)
         self.assertIn("ACOPLAR", install)
         self.assertIn("sem rolagem", install)
 

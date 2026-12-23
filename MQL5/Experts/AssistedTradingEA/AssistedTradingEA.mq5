@@ -933,7 +933,15 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(MQLInfoInteger(MQL_TESTER))
       return;
    if(PanelHandleNavigationEvent(id, lparam, dparam, sparam))
+     {
+      if(g_panel_action_message != "")
+        {
+         g_status = g_panel_action_message;
+         g_panel_action_message = "";
+         UpdatePanel();
+        }
       return;
+     }
    if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")
       {
        ObjectSetInteger(0, sparam, OBJPROP_STATE, false);

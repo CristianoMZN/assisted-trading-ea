@@ -59,6 +59,11 @@ bool g_saved_chart_show = true;
 color g_saved_chart_bg_color = clrBlack;
 bool g_saved_chart_foreground = false;
 
+// In-session separation state (DESACOPLAR/ACOPLAR inside MT5).
+bool g_separation_active = false;
+long g_separated_candles_chart_id = 0;
+string g_panel_action_message = "";
+
 string PanelFullName(const string short_name)
   {
    return PANEL_PREFIX + short_name;
@@ -260,19 +265,27 @@ void PanelAddHelpBody(const string text)
    g_help_cursor += 14;
   }
 
-void PanelApplyDedicatedHostChart()
+void PanelSaveAndIsolateHostChart()
   {
-   if(!InpDedicatedBoletaWindow)
-      return;
-   g_saved_chart_show = (ChartGetInteger(0, CHART_SHOW) != 0);
-   g_saved_chart_bg_color = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
-   g_saved_chart_foreground = (ChartGetInteger(0, CHART_FOREGROUND) != 0);
-   g_host_props_saved = true;
+   if(!g_host_props_saved)
+     {
+      g_saved_chart_show = (ChartGetInteger(0, CHART_SHOW) != 0);
+      g_saved_chart_bg_color = (color)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
+      g_saved_chart_foreground = (ChartGetInteger(0, CHART_FOREGROUND) != 0);
+      g_host_props_saved = true;
+     }
 
    // Hide candles, scales, axes and indents; graphical objects remain drawn.
    ChartSetInteger(0, CHART_SHOW, false);
    ChartSetInteger(0, CHART_COLOR_BACKGROUND, C'24,30,38');
    ChartSetInteger(0, CHART_FOREGROUND, false);
+  }
+
+void PanelApplyDedicatedHostChart()
+  {
+   if(!InpDedicatedBoletaWindow)
+      return;
+   PanelSaveAndIsolateHostChart();
   }
 
 void PanelRestoreHostChart()
@@ -285,14 +298,14 @@ void PanelRestoreHostChart()
    g_host_props_saved = false;
   }
 
-bool PanelApplyDockButtonVisual(const bool inside_mt5)
+bool PanelApplyDockButtonVisual(const bool show_acoplar)
   {
    string name = PanelFullName("DOCK");
    if(ObjectFind(0, name) < 0)
       return false;
    bool changed = false;
-   string text = (inside_mt5 ? "AJUSTAR" : "ACOPLAR");
-   color bg = (inside_mt5 ? C'45,54,66' : C'35,91,130');
+   string text = (show_acoplar ? "ACOPLAR" : "DESACOPLAR");
+   color bg = (show_acoplar ? C'35,91,130' : C'45,54,66');
    if(ObjectGetString(0, name, OBJPROP_TEXT) != text)
      {
       ObjectSetString(0, name, OBJPROP_TEXT, text);
@@ -318,7 +331,7 @@ bool PanelApplyDockButtonVisual(const bool inside_mt5)
 
 bool PanelSyncDockButton()
   {
-   return PanelApplyDockButtonVisual(ChartGetInteger(0, CHART_IS_DOCKED) != 0);
+   return PanelApplyDockButtonVisual(g_separation_active || ChartGetInteger(0, CHART_IS_DOCKED) == 0);
   }
 
 void PanelComputeGroupPositions(const int available_h)
@@ -451,21 +464,50 @@ void PanelSelectTab(const int tab)
 void PanelHandleDockButton()
   {
    PanelResetButtonState("DOCK");
-   bool inside_mt5 = (ChartGetInteger(0, CHART_IS_DOCKED) != 0);
-   if(!inside_mt5)
+   bool show_acoplar = (g_separation_active || ChartGetInteger(0, CHART_IS_DOCKED) == 0);
+   if(!show_acoplar)
      {
-      // Only brings a manually detached window back inside MT5; never detaches.
-      ChartSetInteger(0, CHART_IS_DOCKED, true);
+      // DESACOPLAR: open a separate candle-only chart window inside MT5 and
+      // isolate this EA's host window as a boleta-only window inside MT5.
+      // The EA instance itself never moves or duplicates.
+      string sym = ConfiguredSymbol();
+      SymbolSelect(sym, true);
+      ResetLastError();
+      long new_chart_id = ChartOpen(sym, PERIOD_M5);
+      if(new_chart_id == 0)
+        {
+         int open_error = GetLastError();
+         g_panel_action_message = StringFormat("Falha ao abrir gráfico separado no MT5 (erro %d)", open_error);
+         PanelSyncDockButton();
+         ChartRedraw(0);
+         return;
+        }
+      g_separated_candles_chart_id = new_chart_id;
+      PanelSaveAndIsolateHostChart();
+      g_separation_active = true;
       ChartSetInteger(0, CHART_BRING_TO_TOP, true);
-      PanelSyncDockButton();
+      PanelApplyDockButtonVisual(true);
+      g_panel_action_message = "Boleta em janela própria no MT5 · arranje em Janela > Lado a lado vertical";
       ChartRedraw(0);
+      return;
      }
-   else
+
+   // ACOPLAR: ensure window is inside MT5, restore candles on host chart and
+   // close only the extra candle chart created by DESACOPLAR in this session.
+   if(ChartGetInteger(0, CHART_IS_DOCKED) == 0)
+      ChartSetInteger(0, CHART_IS_DOCKED, true);
+   PanelRestoreHostChart();
+   if(g_separated_candles_chart_id > 0 && g_separated_candles_chart_id != ChartID() &&
+      ChartSymbol(g_separated_candles_chart_id) != "")
      {
-      // Already inside MT5: refit layout to current height and bring window to top.
-      PanelApplyChrome(true);
-      ChartSetInteger(0, CHART_BRING_TO_TOP, true);
+      ChartClose(g_separated_candles_chart_id);
      }
+   g_separated_candles_chart_id = 0;
+   g_separation_active = false;
+   ChartSetInteger(0, CHART_BRING_TO_TOP, true);
+   PanelApplyDockButtonVisual(false);
+   g_panel_action_message = "Boleta acoplada ao gráfico com candles dentro do MT5";
+   ChartRedraw(0);
   }
 
 void PanelBuildContent(const double initial_volume, const int initial_interval_seconds,
@@ -480,7 +522,7 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    // Fixed chrome: no scrollbars, wheel handling or viewport offsets.
    PanelEnsureRect("BG", PANEL_X, PANEL_Y, PANEL_W, 555, C'24,30,38', C'72,82,94');
    PanelEnsureLabel("TITLE", 20, 23, "BOLETA ASSISTIDA · MQL5 / BACKEND", clrWhite, 11);
-   PanelEnsureButton("DOCK", 368, 20, 138, 22, "AJUSTAR", C'45,54,66', 9);
+   PanelEnsureButton("DOCK", 368, 20, 138, 22, "DESACOPLAR", C'45,54,66', 9);
    PanelEnsureButton("TAB_INICIO", 20, 48, 158, 26, "Início", C'35,91,130', 9);
    PanelEnsureButton("TAB_CONFIG", 184, 48, 158, 26, "Configurações", C'45,54,66', 9);
    PanelEnsureButton("TAB_AJUDA", 348, 48, 158, 26, "Ajuda", C'45,54,66', 9);
@@ -607,9 +649,9 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddHelpBody("- InpDedicatedBoletaWindow=true usa a janela só para a boleta.");
 
    PanelAddHelpHeader("ABAS E NAVEGAÇÃO");
-   PanelAddHelpBody("- Abas não analisam nem mudam automação. Não há rolagem na boleta.");
-   PanelAddHelpBody("- AJUSTAR: adapta layout à altura e traz a janela ao topo no MT5.");
-   PanelAddHelpBody("- ACOPLAR: só aparece fora do MT5 e recoloca a janela dentro dele.");
+   PanelAddHelpBody("- Sem rolagem; abas/janela não alteram automação nem ordens.");
+   PanelAddHelpBody("- DESACOPLAR: isola boleta e abre candles dentro do MT5.");
+   PanelAddHelpBody("- ACOPLAR: reúne tudo; organize com menu Janela lado a lado.");
 
    PanelAddHelpHeader("SEGURANÇA E ESTADO PERSISTIDO");
    PanelAddHelpBody("- InpUseFixture=true: só demonstração, nunca envia ordem real.");
@@ -626,6 +668,9 @@ void PanelCreate(const double initial_volume, const int initial_interval_seconds
    // by an abrupt terminal close (including legacy scrollbar objects).
    PanelDeleteAllObjects();
    g_host_props_saved = false;
+   g_separation_active = InpDedicatedBoletaWindow;
+   g_separated_candles_chart_id = 0;
+   g_panel_action_message = "";
    PanelBuildContent(initial_volume, initial_interval_seconds, initial_risk_reward,
                      stop_distance_points, round_trip_cost, daily_loss_limit);
    PanelSetAutomation(automation_enabled);
@@ -963,6 +1008,11 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
 void PanelRemove()
   {
    PanelRestoreHostChart();
+   // Extra candle chart opened by DESACOPLAR has no EA and is left open on
+   // purpose; never close charts during shutdown.
+   g_separated_candles_chart_id = 0;
+   g_separation_active = false;
+   g_panel_action_message = "";
    PanelDeleteAllObjects();
    ChartRedraw(0);
   }
