@@ -95,7 +95,7 @@ def _symbol_properties(value: object) -> dict:
 
 def validate_request(payload: object) -> None:
     request = _object(payload, "request")
-    _required(request, ("schema_version", "message_type", "request_id", "sent_at", "instrument", "symbol_properties", "timeframe", "window", "server_utc_offset_seconds", "history_first_available_at", "current_quote", "tick_flow", "candles", "terminal_indicators", "unavailable_fields", "preferences"), "request")
+    _required(request, ("schema_version", "message_type", "request_id", "sent_at", "instrument", "symbol_properties", "timeframe", "window", "server_utc_offset_seconds", "history_first_available_at", "tick_flow", "candles", "terminal_indicators", "unavailable_fields", "preferences"), "request")
     _require(request["schema_version"] == VERSION, "unsupported schema_version")
     _require(request["message_type"] == "market_snapshot", "message_type must be market_snapshot")
     try:
@@ -120,15 +120,16 @@ def validate_request(payload: object) -> None:
     history_first = _timestamp(request["history_first_available_at"], "history_first_available_at")
     _require(history_first <= start, "available history must reach the beginning of the requested window")
 
-    quote = _object(request["current_quote"], "current_quote")
-    _required(quote, ("timestamp", "bid", "ask", "last", "volume", "volume_real", "flags"), "current_quote")
-    quote_time = _timestamp(quote["timestamp"], "current_quote.timestamp")
-    _require(timedelta(0) <= sent_at - quote_time <= timedelta(minutes=5), "current_quote timestamp must be current and within the polling window")
-    _require(all(isinstance(quote[name], (int, float)) and math.isfinite(quote[name]) for name in ("bid", "ask", "last")), "current quote prices must be finite numbers")
-    _require(quote["bid"] >= 0 and quote["ask"] >= quote["bid"] and quote["last"] >= 0, "current quote prices are inconsistent")
-    _require(isinstance(quote["volume"], int) and quote["volume"] >= 0, "current quote volume must be non-negative integer")
-    _require(quote["volume_real"] is None or (isinstance(quote["volume_real"], (int, float)) and quote["volume_real"] >= 0), "current quote volume_real must be non-negative or null")
-    _require(isinstance(quote["flags"], int), "current quote flags must be an integer")
+    if "current_quote" in request:
+        quote = _object(request["current_quote"], "current_quote")
+        _required(quote, ("timestamp", "bid", "ask", "last", "volume", "volume_real", "flags"), "current_quote")
+        quote_time = _timestamp(quote["timestamp"], "current_quote.timestamp")
+        _require(timedelta(0) <= sent_at - quote_time <= timedelta(minutes=5), "current_quote timestamp must be current and within the polling window")
+        _require(all(isinstance(quote[name], (int, float)) and math.isfinite(quote[name]) for name in ("bid", "ask", "last")), "current quote prices must be finite numbers")
+        _require(quote["bid"] >= 0 and quote["ask"] >= quote["bid"] and quote["last"] >= 0, "current quote prices are inconsistent")
+        _require(isinstance(quote["volume"], int) and quote["volume"] >= 0, "current quote volume must be non-negative integer")
+        _require(quote["volume_real"] is None or (isinstance(quote["volume_real"], (int, float)) and quote["volume_real"] >= 0), "current quote volume_real must be non-negative or null")
+        _require(isinstance(quote["flags"], int), "current quote flags must be an integer")
 
     flow = _object(request["tick_flow"], "tick_flow")
     _required(flow, ("from", "to", "classification_available", "buy_volume", "sell_volume"), "tick_flow")

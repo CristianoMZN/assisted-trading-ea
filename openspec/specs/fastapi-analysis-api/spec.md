@@ -23,6 +23,18 @@ A rota de análise SHALL aceitar apenas snapshots compatíveis com a versão do 
 - **WHEN** faltam campos obrigatórios ou a versão não é suportada
 - **THEN** a API retorna erro estruturado e não produz recomendação acionável
 
+#### Scenario: `current_quote` é opcional e se presente continua sujeito às regras de quote vivo
+- **WHEN** o request omite `current_quote` (`current_quote` não está na raiz, com ou sem `"current_quote"` em `unavailable_fields`)
+- **THEN** a validação estrutural aceita a requisição (desde que os demais campos obrigatórios estejam válidos)
+- **WHEN** o request traz `current_quote` como `null`/não objeto ou com `timestamp` a mais de 5 min de `sent_at` ou preços inválidos
+- **THEN** a rota responde HTTP 422 `invalid_request` sem chamar modelos
+
+#### Scenario: Sem `current_quote` roda análise gráfica, pula DECISION e avisa possível mercado fechado
+- **WHEN** o request omite `current_quote` (mercado fechado / sem BID/ASK), tem candles e `sent_at` válidos dentro de `MARKET_SNAPSHOT_MAX_AGE_SECONDS` e `AGENT_DECISION_ENABLED=true`
+- **THEN** a rota executa `interpret_technical` quando habilitado pelas flags (recebendo `snapshot` sem `current_quote`), grava a leitura do modelo em `sources[0]` (`summary` e `data.model_interpretation`), **não** chama `decide`/`review_position`/`validate_feedback_market`/`build_position_metrics` e devolve HTTP 200 `status: "no_signal"`, `decision: null`, `reason_code: "quote_unavailable"` e chave `position_feedback` ausente na raiz
+- **AND** `reason` informa ausência de BID/ASK e possível mercado fechado (para WDO contendo `referência WDO: 9h às 19h`; para WIN texto genérico sem essa referência), e `expires_at` e todos os `sources[].valid_until` são `completed + 1 min` (válidos para o parser do EA), sem qualquer ordem ou saída de posição
+- **AND** esses pares request/response também são persistidos em `http_request_logs` quando `HTTP_REQUEST_LOG_ENABLED` está ativo
+
 #### Scenario: `forming_candle` presente e inválido é rejeitado com 422 `invalid_request`
 - **WHEN** o request traz `forming_candle` como `null`/não objeto, ou com timestamp ≤ `candles[-1].timestamp`, `timestamp + 5 min <= sent_at` (já fechada), timestamp fora de `[window.from, sent_at]`, OHLC incoerente, volumes negativos/fracionários ou `indicators` ausente/inválido
 - **THEN** a rota responde HTTP 422 no envelope de erro `invalid_request` sem chamar modelos
@@ -128,7 +140,7 @@ O endpoint `POST /v1/analyze` (`schema_version` `"1.5"`) SHALL aceitar o objeto 
 
 #### Scenario: Revisão nunca retorna sinal de entrada e falha de forma preservadora
 - **WHEN** a requisição está em modo feedback
-- **THEN** a rota nunca emite `status: "actionable"` nem chama `decide`/`validate_operational_candidate` para entrada nova; menos de 5 candles, 5–19 candles (`partial`, mesmo se o modelo pedir CLOSE), snapshot/cotação vencidos antes ou depois dos modelos, cotação de saída inválida ou fora do tick e `AGENT_DECISION_ENABLED=false` produzem HTTP 200 `no_signal` com `reason_code` (`insufficient_market_data`, `stale_market_snapshot`, `invalid_prices`, `off_tick` ou `decision_agent_disabled`) e sem chave `position_feedback`, preservando a posição no cliente; erros de provedor/formato do revisor retornam HTTP 503 no envelope de erro
+- **THEN** a rota nunca emite `status: "actionable"` nem chama `decide`/`validate_operational_candidate` para entrada nova; menos de 5 candles, 5–19 candles (`partial`, mesmo se o modelo pedir CLOSE), snapshot/cotação vencidos antes ou depois dos modelos, cotação de saída inválida ou fora do tick, ausência de `current_quote` e `AGENT_DECISION_ENABLED=false` produzem HTTP 200 `no_signal` com `reason_code` (`insufficient_market_data`, `stale_market_snapshot`, `invalid_prices`, `off_tick`, `quote_unavailable` ou `decision_agent_disabled`) e sem chave `position_feedback`, preservando a posição no cliente; erros de provedor/formato do revisor retornam HTTP 503 no envelope de erro
 
 #### Scenario: Persistência e exemplos do modo feedback
 - **WHEN** uma revisão de posição é concluída com `status: "position_feedback"`

@@ -335,13 +335,14 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
 
    // Capture live quote and forming bar (shift 0) together; to_time/sent_at is
    // derived after both so sent_at >= current_quote.timestamp and sent_at >=
-   // forming_candle.timestamp even across a second/tick boundary.
+   // forming_candle.timestamp even across a second/tick boundary. When BID/ASK
+   // is missing or stale (e.g. closed market), capture continues and omits
+   // current_quote so the snapshot is still sent to the backend.
    MqlTick current_quote;
-   if(!SymbolInfoTick(symbol, current_quote) || current_quote.bid <= 0 || current_quote.ask < current_quote.bid)
-     {
-      error = "Cotação bid/ask atual indisponível ou inconsistente";
-      return false;
-     }
+   ZeroMemory(current_quote);
+   bool tick_ok = SymbolInfoTick(symbol, current_quote);
+   bool quote_prices_usable = (tick_ok && current_quote.bid > 0.0 &&
+                               current_quote.ask >= current_quote.bid && current_quote.ask > 0.0);
 
    MqlRates live_bars[];
    ArraySetAsSeries(live_bars, false);
@@ -374,8 +375,8 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
 
    int server_utc_offset = (int)(TimeTradeServer() - TimeGMT());
    datetime to_time = TimeGMT();
-   datetime quote_utc_time = current_quote.time - server_utc_offset;
-   if(quote_utc_time > to_time)
+   datetime quote_utc_time = (tick_ok ? current_quote.time - server_utc_offset : 0);
+   if(quote_prices_usable && quote_utc_time > to_time)
       to_time = quote_utc_time;
    if(has_live_bar)
      {
@@ -439,11 +440,10 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
       return false;
      }
 
-   if(quote_utc_time <= 0 || to_time - quote_utc_time < 0 || to_time - quote_utc_time > flow_seconds)
-     {
-      error = "Última cotação está desatualizada para a janela de polling";
-      return false;
-     }
+   // Only include current_quote when fresh within flow_seconds (60-300 s, hence
+   // inside the contract's 5-minute bound) and with usable BID/ASK prices.
+   bool include_quote = (quote_prices_usable && quote_utc_time > 0 &&
+                         to_time - quote_utc_time >= 0 && to_time - quote_utc_time <= flow_seconds);
 
    double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
    double tick_size = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
@@ -486,7 +486,15 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
 
    string logical = LogicalSymbolName();
    string sent_at = UtcIso8601(to_time);
-   string quote_real_volume = (current_quote.volume_real > 0 ? DoubleToString(current_quote.volume_real, 8) : "null");
+   string current_quote_json = "";
+   if(include_quote)
+     {
+      string quote_real_volume = (current_quote.volume_real > 0 ? DoubleToString(current_quote.volume_real, 8) : "null");
+      current_quote_json = ",\"current_quote\":{\"timestamp\":\"" + UtcIso8601(quote_utc_time) + "\",\"bid\":" + DoubleToString(current_quote.bid, 8) +
+         ",\"ask\":" + DoubleToString(current_quote.ask, 8) + ",\"last\":" + DoubleToString(current_quote.last, 8) +
+         ",\"volume\":" + IntegerToString(current_quote.volume) + ",\"volume_real\":" + quote_real_volume +
+         ",\"flags\":" + IntegerToString((int)current_quote.flags) + "}";
+     }
    body = "{\"schema_version\":\"1.5\",\"message_type\":\"market_snapshot\",\"request_id\":\"" +
          request_id + "\",\"sent_at\":\"" + sent_at + "\",\"instrument\":{\"logical_symbol\":\"" +
          logical + "\",\"broker_symbol\":\"" + JsonEscape(symbol) + "\"},\"symbol_properties\":{" +
@@ -497,10 +505,7 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
          ",\"digits\":" + IntegerToString(digits) + "},\"timeframe\":\"M5\",\"window\":{\"from\":\"" +
          UtcIso8601(from_time) + "\",\"to\":\"" + sent_at + "\"},\"server_utc_offset_seconds\":" + IntegerToString(server_utc_offset) +
          ",\"history_first_available_at\":\"" + UtcIso8601((datetime)first_history_time - server_utc_offset) + "\"" +
-         ",\"current_quote\":{\"timestamp\":\"" + UtcIso8601(quote_utc_time) + "\",\"bid\":" + DoubleToString(current_quote.bid, 8) +
-         ",\"ask\":" + DoubleToString(current_quote.ask, 8) + ",\"last\":" + DoubleToString(current_quote.last, 8) +
-         ",\"volume\":" + IntegerToString(current_quote.volume) + ",\"volume_real\":" + quote_real_volume +
-         ",\"flags\":" + IntegerToString((int)current_quote.flags) + "}" +
+         current_quote_json +
          ",\"tick_flow\":{\"from\":\"" + UtcIso8601(flow_from_utc) + "\",\"to\":\"" + sent_at +
          "\",\"classification_available\":" + (directional_volume_available ? "true" : "false") +
          ",\"buy_volume\":" + (directional_volume_available ? DoubleToString(buy_volume, 4) : "null") +
@@ -641,6 +646,8 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
    body += ",\"unavailable_fields\":[\"buy_volume\",\"sell_volume\"";
    if(!has_real_volume)
       body += ",\"real_volume\"";
+   if(!include_quote)
+      body += ",\"current_quote\",\"current_quote.bid\",\"current_quote.ask\"";
    int last_indicator_index = indicator_count - 1;
    int last_buffer_index = (indicator_shifts[last_indicator_index] >= 0
                             ? oldest_shift - indicator_shifts[last_indicator_index] : -1);

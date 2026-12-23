@@ -240,6 +240,22 @@ class BackendContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "current_quote timestamp"):
             validate_request(request)
 
+    def test_current_quote_is_optional_but_null_or_stale_when_present_is_rejected(self):
+        closed_market = fixture("request-no-quote.json")
+        validate_request(closed_market)
+        self.assertNotIn("current_quote", closed_market)
+
+        omitted = copy.deepcopy(self.request)
+        del omitted["current_quote"]
+        omitted["unavailable_fields"].append("current_quote")
+        validate_request(omitted)
+
+        for bad in (None, [], "no-quote", 1):
+            req = copy.deepcopy(self.request)
+            req["current_quote"] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ContractError, "current_quote must be an object"):
+                validate_request(req)
+
     def test_expired_response_is_rejected(self):
         with self.assertRaisesRegex(ContractError, "response is not current"):
             self.validate_response(now=datetime(2026, 11, 25, 14, 6, 0, tzinfo=timezone.utc))

@@ -6,13 +6,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from backend.database import Base
 from backend.main import analyze, app
 from backend.macro_repository import MacroRepository
-from backend.models import MacroExecution
+from backend.models import HttpRequestLog, MacroExecution
 from backend.repository import AnalysisRepository
 from backend.openai_api import OpenAIApiError
 from scripts.backend_contract import validate_response
@@ -435,6 +435,104 @@ class AnalysisApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(body["reason_code"], "insufficient_market_data")
         self.assertEqual(provider.calls, [])
+
+    def test_missing_current_quote_is_sent_over_http_runs_technical_and_notifies_market_closed(self):
+        request = market_request(instrument="WDO")
+        del request["current_quote"]
+        del request["forming_candle"]
+        request["unavailable_fields"] = list(dict.fromkeys([
+            *request["unavailable_fields"],
+            "current_quote", "current_quote.bid", "current_quote.ask", "forming_candle",
+        ]))
+        provider = FakeProvider()
+
+        async def send():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                return await client.post("/v1/analyze", json=request)
+
+        with patch.dict("os.environ", {
+            "AGENT_DECISION_ENABLED": "true", "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true",
+            "AGENT_MACRO_CONTEXT_ENABLED": "false",
+        }), patch("backend.main.OpenAIApiClient", return_value=provider):
+            response = asyncio.run(send())
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["status"], "no_signal")
+        self.assertEqual(body["reason_code"], "quote_unavailable")
+        self.assertIsNone(body["decision"])
+        self.assertNotIn("position_feedback", body)
+        self.assertIn("Sem BID/ASK", body["reason"])
+        self.assertIn("9h às 19h", body["reason"])
+        self.assertIn("mercado fechado", body["reason"])
+        self.assertEqual(body["sources"][0]["summary"], "Current indicators.")
+        self.assertEqual(body["sources"][0]["data"]["model_interpretation"]["trend"], "bullish")
+        validate_response(
+            body, now=datetime.now(timezone.utc), expected_request_id=request["request_id"],
+            expected_instrument=request["instrument"], tick_size=request["symbol_properties"]["tick_size"],
+            expected_entry_types=["MARKET"],
+        )
+
+        self.assertEqual([name for name, _ in provider.calls], ["technical"])
+        self.assertNotIn("current_quote", provider.calls[0][1]["snapshot"])
+        self.assertNotIn("forming_candle", provider.calls[0][1]["snapshot"])
+
+        # Request and response are visible in the HTTP debug log table even without current_quote.
+        with self.factory() as session:
+            logs = list(session.scalars(select(HttpRequestLog)).all())
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].response_status, 200)
+        self.assertNotIn("current_quote", json.loads(logs[0].request_body))
+        self.assertEqual(json.loads(logs[0].response_body)["reason_code"], "quote_unavailable")
+
+    def test_missing_current_quote_win_uses_generic_closed_market_hint_and_skips_decide(self):
+        request = market_request(instrument="WIN")
+        del request["current_quote"]
+        provider = FakeProvider()
+        with patch.dict("os.environ", {
+            "AGENT_DECISION_ENABLED": "true", "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true",
+            "AGENT_MACRO_CONTEXT_ENABLED": "false",
+        }), patch("backend.main.OpenAIApiClient", return_value=provider):
+            response, body, _ = self.run_async(request, provider)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(body["reason_code"], "quote_unavailable")
+        self.assertIn("mercado fechado", body["reason"])
+        self.assertNotIn("9h às 19h", body["reason"])
+        self.assertEqual([name for name, _ in provider.calls], ["technical"])
+
+    def test_missing_current_quote_respects_decision_flag_and_technical_flag_and_sent_at_age(self):
+        # DECISION disabled keeps decision_agent_disabled precedence and skips all models.
+        req1 = market_request()
+        del req1["current_quote"]
+        with patch.dict("os.environ", {"AGENT_DECISION_ENABLED": "false", "AGENT_MACRO_CONTEXT_ENABLED": "false"}):
+            r1, b1, p1 = self.run_async(req1, FakeProvider())
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(b1["reason_code"], "decision_agent_disabled")
+        self.assertEqual(p1.calls, [])
+
+        # Technical disabled with DECISION enabled still notifies quote_unavailable using deterministic evidence.
+        req2 = market_request()
+        del req2["current_quote"]
+        with patch.dict("os.environ", {"AGENT_DECISION_ENABLED": "true", "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "false",
+                                      "AGENT_MACRO_CONTEXT_ENABLED": "false"}):
+            r2, b2, p2 = self.run_async(req2, FakeProvider())
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(b2["reason_code"], "quote_unavailable")
+        self.assertEqual(p2.calls, [])
+        self.assertTrue(b2["sources"][0]["summary"])
+        validate_response(b2, now=datetime.now(timezone.utc), expected_request_id=req2["request_id"],
+                          expected_instrument=req2["instrument"], tick_size=req2["symbol_properties"]["tick_size"],
+                          expected_entry_types=["MARKET"])
+
+        # Stale sent_at still fails preflight even when current_quote is omitted (setUp pins max age to 30 s).
+        req3 = market_request(age_seconds=90)
+        del req3["current_quote"]
+        with patch.dict("os.environ", {"AGENT_DECISION_ENABLED": "true", "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true",
+                                      "AGENT_MACRO_CONTEXT_ENABLED": "false"}):
+            r3, b3, p3 = self.run_async(req3, FakeProvider())
+        self.assertEqual(r3.status_code, 200)
+        self.assertEqual(b3["reason_code"], "stale_market_snapshot")
+        self.assertEqual(p3.calls, [])
 
     def test_sparse_window_reaches_models_with_partial_indicators(self):
         self.seed()

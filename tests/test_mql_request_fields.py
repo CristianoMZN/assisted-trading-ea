@@ -96,6 +96,14 @@ class MqlRiskPreferenceContractTests(unittest.TestCase):
         self.assertIn("rates[i].time + 300 > to_server_time", market_data)
         self.assertIn("live_bars[0].time + 300 > to_server_time", market_data)
         self.assertIn("MathMin(written, 288)", market_data)
+        # Missing/stale BID/ASK must not abort capture: current_quote is omitted.
+        self.assertIn("bool include_quote =", market_data)
+        self.assertIn("string current_quote_json = \"\";", market_data)
+        self.assertIn("if(include_quote)", market_data)
+        self.assertIn("current_quote_json +", market_data)
+        self.assertIn('body += ",\\"current_quote\\",\\"current_quote.bid\\",\\"current_quote.ask\\"";', market_data)
+        self.assertNotIn("Cotação bid/ask atual indisponível ou inconsistente", market_data)
+        self.assertNotIn("Última cotação está desatualizada para a janela de polling", market_data)
         self.assertNotIn('\\"max_loss_per_trade\\"', market_data)
         self.assertNotIn('\\"daily_loss_limit\\"', market_data)
 

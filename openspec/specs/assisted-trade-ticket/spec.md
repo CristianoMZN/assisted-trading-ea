@@ -200,7 +200,7 @@ O EA SHALL oferecer **Feedback de posição** na aba **Configurações** (botão
 - **THEN** o EA só aceita `status: "no_signal"` (sem ordem) ou `status: "position_feedback"` cujo `position_id` string e `direction` coincidam exatamente com os da posição revisada; rejeita `status: "actionable"` nesse modo e rejeita `status: "position_feedback"` fora de um pedido de feedback, mantendo `analysis.actionable = false` em resultados de feedback
 
 #### Scenario: Falhas, expiração e dados parciais nunca fecham posição
-- **WHEN** a revisão retorna `no_signal` (incluindo `insufficient_market_data` por menos de 5 candles ou análise parcial de 5–19 candles, `stale_market_snapshot`, `decision_agent_disabled`, `off_tick` ou `invalid_prices`), erro HTTP, timeout, falha de transporte, JSON inválido, fontes vencidas ou resposta vencida/divergente
+- **WHEN** a revisão retorna `no_signal` (incluindo `insufficient_market_data` por menos de 5 candles ou análise parcial de 5–19 candles, `stale_market_snapshot`, `decision_agent_disabled`, `quote_unavailable` por mercado fechado/sem `current_quote`, `off_tick` ou `invalid_prices`), erro HTTP, timeout, falha de transporte, JSON inválido, fontes vencidas ou resposta vencida/divergente
 - **THEN** o EA não fecha posição, não remove nem altera SL/TP e exibe o motivo no painel; se a posição tiver encerrado por SL/TP ou ação manual durante/após a consulta, o resultado de feedback é descartado
 
 #### Scenario: Fechamento ambíguo não é repetido

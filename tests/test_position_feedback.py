@@ -258,7 +258,7 @@ class PositionFeedbackModelAndConfigTests(unittest.TestCase):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
 
         self.assertEqual(PROMPT_VERSIONS["position_feedback"], "position-feedback-v1")
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v7")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v8")
         self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
         prompt = load_prompt("position_feedback")
         self.assertTrue(prompt.startswith("VERSION: position-feedback-v1\n"))
@@ -266,11 +266,14 @@ class PositionFeedbackModelAndConfigTests(unittest.TestCase):
                        "voltar ao preço de entrada", "daily_realized_points", "1 a 240 caracteres", "macro_context"):
             self.assertIn(marker, prompt)
         tech = load_prompt("technical_interpretation")
-        self.assertTrue(tech.startswith("VERSION: technical-interpretation-v7\n"))
+        self.assertTrue(tech.startswith("VERSION: technical-interpretation-v8\n"))
         self.assertIn("snapshot.position_feedback", tech)
         self.assertIn("snapshot.forming_candle", tech)
+        self.assertIn("snapshot.current_quote", tech)
+        self.assertIn("mercado está fechado", tech)
         self.assertTrue((ROOT / "backend/prompts/technical_interpretation_v5.txt").exists())
         self.assertTrue((ROOT / "backend/prompts/technical_interpretation_v6.txt").exists())
+        self.assertTrue((ROOT / "backend/prompts/technical_interpretation_v7.txt").exists())
 
     def test_model_fallback_chain(self):
         with patch.dict("os.environ", {
@@ -422,6 +425,23 @@ class PositionFeedbackRouteTests(unittest.TestCase):
             tick_size=request["symbol_properties"]["tick_size"],
             expected_position_feedback=request["position_feedback"],
         )
+
+    def test_position_feedback_without_current_quote_runs_technical_and_preserves_position(self):
+        request = feedback_request(direction="BUY")
+        del request["current_quote"]
+        provider = FakeFeedbackProvider()
+        response, body, provider = self.run_request(request, provider, env={
+            "AGENT_DECISION_ENABLED": "true", "AGENT_TECHNICAL_INTERPRETATION_ENABLED": "true",
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(body["status"], "no_signal")
+        self.assertEqual(body["reason_code"], "quote_unavailable")
+        self.assertIsNone(body["decision"])
+        self.assertNotIn("position_feedback", body)
+        self.assertIn("Sem BID/ASK", body["reason"])
+        self.assertEqual([name for name, _ in provider.calls], ["technical"])
+        self.assertIn("model_interpretation", body["sources"][0]["data"])
+        self.assert_valid_feedback_response(request, body)
 
     def test_hold_and_close_run_review_agent_not_entry_decision(self):
         for action, direction, ref_price in (("HOLD", "BUY", 128.0), ("CLOSE", "BUY", 128.0), ("CLOSE", "SELL", 128.5)):
@@ -646,7 +666,7 @@ class PositionFeedbackRouteTests(unittest.TestCase):
         # Two HTTP calls to the provider: technical interpretation then position review.
         self.assertEqual(len(http_bodies), 2)
         self.assertEqual(http_bodies[0]["model"], "test/tech-model")
-        self.assertIn("technical-interpretation-v7", http_bodies[0]["messages"][0]["content"])
+        self.assertIn("technical-interpretation-v8", http_bodies[0]["messages"][0]["content"])
         self.assertEqual(http_bodies[1]["model"], "test/review-model")
         self.assertIn("position-feedback-v1", http_bodies[1]["messages"][0]["content"])
 

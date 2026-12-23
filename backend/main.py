@@ -258,6 +258,8 @@ def _market_deadline(payload: dict) -> datetime:
     from backend.config import market_snapshot_max_age_seconds
     max_age = timedelta(seconds=market_snapshot_max_age_seconds())
     sent_at = datetime.fromisoformat(payload["sent_at"].replace("Z", "+00:00"))
+    if not isinstance(payload.get("current_quote"), dict):
+        return sent_at + max_age
     quote_at = datetime.fromisoformat(payload["current_quote"]["timestamp"].replace("Z", "+00:00"))
     return min(sent_at + max_age, quote_at + max_age)
 
@@ -306,6 +308,7 @@ async def _analyze(payload: Any) -> JSONResponse:
     }
     macro_context_active = macro_context_enabled() and agents["decision"]
     review_mode = "position_feedback" in payload
+    quote_available = isinstance(payload.get("current_quote"), dict)
     allowed_entry_types = payload["preferences"].get("allowed_entry_types", ["MARKET"])
     candles = payload["candles"]
     terminal_values = payload["terminal_indicators"]["values"]
@@ -336,7 +339,8 @@ async def _analyze(payload: Any) -> JSONResponse:
                     "ema_9", "ema_20", "ema_50", "rsi_14", "atr_14", "daily_vwap"
                 )},
             },
-            "current_quote": payload["current_quote"],
+            "current_quote": payload.get("current_quote"),
+            "quote_available": quote_available,
             "tick_flow": payload["tick_flow"],
             "symbol_properties": payload["symbol_properties"],
             "preferences": payload["preferences"],
@@ -352,6 +356,9 @@ async def _analyze(payload: Any) -> JSONResponse:
     logger.info("ANALYSIS INDICATORS request_id=%s data=%s", request_id, _log_json(indicators))
     market_deadline = _market_deadline(payload)
     observed = datetime.now(timezone.utc)
+    # Without a live quote the response is always no_signal (never an order),
+    # so chart analysis may run on closed candles without a short quote deadline.
+    model_deadline = market_deadline if quote_available else (observed + timedelta(minutes=5))
     technical_evidence = {
         "type": "technical", "status": "valid" if indicators["status"] != "insufficient" else "insufficient",
         "source": "backend-indicators", "observed_at": _iso(observed),
@@ -382,7 +389,7 @@ async def _analyze(payload: Any) -> JSONResponse:
         preflight_failure = ("insufficient_market_data", "Dados OHLC insuficientes para iniciar a análise técnica.")
     elif observed >= market_deadline:
         preflight_failure = ("stale_market_snapshot", "Snapshot ou cotação venceram antes da análise.")
-    elif review_mode:
+    elif review_mode and quote_available:
         try:
             validate_feedback_market(payload)
         except RiskValidationError as exc:
@@ -488,12 +495,12 @@ async def _analyze(payload: Any) -> JSONResponse:
         request_id,
         _log_json({
             "technical_interpretation": client.technical_model if agents["technical_interpretation"] else None,
-            "decision": client.model if (agents["decision"] and not review_mode) else None,
-            "position_feedback": client.position_feedback_model if (agents["decision"] and review_mode) else None,
+            "decision": client.model if (agents["decision"] and not review_mode and quote_available) else None,
+            "position_feedback": client.position_feedback_model if (agents["decision"] and review_mode and quote_available) else None,
         }),
     )
     context = {"snapshot": payload, "indicators": indicators, "evidence": sources}
-    if review_mode:
+    if review_mode and quote_available:
         context["position_metrics"] = build_position_metrics(payload)
     active_subagents: list[str] = []
     subagent_outputs: dict[str, dict] = {}
@@ -504,7 +511,7 @@ async def _analyze(payload: Any) -> JSONResponse:
     provider_started = time.perf_counter()
     try:
         context["evidence"] = sources
-        if agents["technical_interpretation"] and datetime.now(timezone.utc) < market_deadline:
+        if agents["technical_interpretation"] and datetime.now(timezone.utc) < model_deadline:
             provider_stage = "technical_interpretation"
             provider_started = time.perf_counter()
             log_model_event(request_id, provider_stage, "START", client.technical_model,
@@ -528,7 +535,7 @@ async def _analyze(payload: Any) -> JSONResponse:
         elif agents["technical_interpretation"]:
             log_analysis_stage(request_id, "technical_interpretation", "skipped_stale")
 
-        if agents["decision"] and review_mode and datetime.now(timezone.utc) < market_deadline:
+        if agents["decision"] and review_mode and quote_available and datetime.now(timezone.utc) < model_deadline:
             provider_stage = "position_feedback"
             provider_started = time.perf_counter()
             log_model_event(request_id, provider_stage, "START", client.position_feedback_model,
@@ -545,7 +552,7 @@ async def _analyze(payload: Any) -> JSONResponse:
             log_model_event(request_id, provider_stage, "RESULT", feedback_candidate.get("model_id", client.position_feedback_model),
                             output=feedback_candidate)
             versions.append({"component": "position_feedback_model", "version": feedback_candidate["model_id"], "model_id": feedback_candidate["model_id"]})
-        elif agents["decision"] and not review_mode and datetime.now(timezone.utc) < market_deadline:
+        elif agents["decision"] and not review_mode and quote_available and datetime.now(timezone.utc) < model_deadline:
             provider_stage = "decision"
             provider_started = time.perf_counter()
             entry_strictness = payload["preferences"].get("entry_strictness")
@@ -573,7 +580,8 @@ async def _analyze(payload: Any) -> JSONResponse:
                             output=candidate)
             versions.append({"component": "decision_model", "version": candidate["model_id"], "model_id": candidate["model_id"]})
         elif agents["decision"]:
-            log_analysis_stage(request_id, "position_feedback" if review_mode else "decision", "skipped_stale")
+            skip_state = "skipped_missing_quote" if not quote_available else "skipped_stale"
+            log_analysis_stage(request_id, "position_feedback" if review_mode else "decision", skip_state)
     except OpenAIApiError as exc:
         logger.warning(
             "Analysis stage=%s state=failed request_id=%s error_code=%s message=%s duration_ms=%d",
@@ -595,7 +603,18 @@ async def _analyze(payload: Any) -> JSONResponse:
 
     completed = datetime.now(timezone.utc)
     deadline = market_deadline
-    if completed >= deadline:
+    if not quote_available and agents["decision"]:
+        reason = (
+            "Sem BID/ASK (possivelmente mercado fechado; referência WDO: 9h às 19h). Leitura gráfica em Fontes; sem ordens."
+            if symbol == "WDO" else
+            "Sem BID/ASK (possivelmente mercado fechado/fora do horário de pregão). Leitura gráfica em Fontes; sem ordens."
+        )
+        display_deadline = completed + timedelta(minutes=1)
+        response = _analysis_result(payload, sources, now=completed, status="no_signal",
+                                    reason_code="quote_unavailable", reason=reason, deadline=display_deadline)
+        for item in sources:
+            item["valid_until"] = response["expires_at"]
+    elif completed >= deadline:
         response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code="stale_market_snapshot", reason="Snapshot ou cotação venceram durante a análise.")
     elif not agents["decision"]:
         response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code="decision_agent_disabled", reason="O agente de decisão está desativado na configuração do backend.")
