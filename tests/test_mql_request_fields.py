@@ -413,6 +413,28 @@ class MqlTesterSnapshotTests(unittest.TestCase):
         self.assertIn("ACOPLAR", install)
         self.assertIn("sem rolagem", install)
 
+    def test_panel_create_sweeps_orphan_objects_and_logs_build_timestamp(self):
+        panel = (EA / "Include/Panel.mqh").read_text(encoding="utf-8")
+        source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
+        install = (EA / "INSTALL.md").read_text(encoding="utf-8")
+        self.assertIn("void PanelDeleteAllObjects()", panel)
+        del_fn = panel[panel.index("void PanelDeleteAllObjects()"):panel.index("void PanelSetText(")]
+        self.assertIn("ObjectsTotal(0)", del_fn)
+        self.assertIn("ObjectName(0, i)", del_fn)
+        self.assertIn("StringFind(name, PANEL_PREFIX) == 0", del_fn)
+        self.assertIn("ObjectDelete(0, name)", del_fn)
+        create_fn = panel[panel.index("void PanelCreate("):panel.index("void PanelSetAutomation(")]
+        self.assertIn("PanelDeleteAllObjects();", create_fn)
+        self.assertLess(create_fn.index("PanelDeleteAllObjects();"), create_fn.index("PanelBuildContent("))
+        remove_fn = panel[panel.index("void PanelRemove()"):]
+        self.assertIn("PanelDeleteAllObjects();", remove_fn)
+        self.assertIn("interface por abas sem rolagem", source)
+        self.assertIn("__DATE__", source)
+        self.assertIn("__TIME__", source)
+        self.assertIn("PanelDeleteAllObjects", install)
+        self.assertIn("ATEA_SCROLL_", install)
+        self.assertIn("Ctrl+B", install)
+
     def test_history_confirmation_shows_acceptance_or_block_reason(self):
         source = (EA / "AssistedTradingEA.mq5").read_text(encoding="utf-8")
         confirmation = source[source.index('if(id == CHARTEVENT_OBJECT_CLICK && sparam == "ATEA_CONFIRM_HISTORY")'):

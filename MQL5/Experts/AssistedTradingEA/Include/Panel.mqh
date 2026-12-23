@@ -64,6 +64,16 @@ string PanelFullName(const string short_name)
    return PANEL_PREFIX + short_name;
   }
 
+void PanelDeleteAllObjects()
+  {
+   for(int i = ObjectsTotal(0) - 1; i >= 0; i--)
+     {
+      string name = ObjectName(0, i);
+      if(StringFind(name, PANEL_PREFIX) == 0)
+         ObjectDelete(0, name);
+     }
+  }
+
 void PanelSetText(const string short_name, const string value)
   {
    string name = PanelFullName(short_name);
@@ -612,6 +622,9 @@ void PanelCreate(const double initial_volume, const int initial_interval_seconds
                  const string initial_risk_reward, const double stop_distance_points,
                  const double round_trip_cost, const double daily_loss_limit)
   {
+   // Sweep stale ATEA_* objects restored from chart profiles/templates or left
+   // by an abrupt terminal close (including legacy scrollbar objects).
+   PanelDeleteAllObjects();
    g_host_props_saved = false;
    PanelBuildContent(initial_volume, initial_interval_seconds, initial_risk_reward,
                      stop_distance_points, round_trip_cost, daily_loss_limit);
@@ -950,12 +963,7 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
 void PanelRemove()
   {
    PanelRestoreHostChart();
-   for(int i = ObjectsTotal(0) - 1; i >= 0; i--)
-     {
-      string name = ObjectName(0, i);
-      if(StringFind(name, PANEL_PREFIX) == 0)
-         ObjectDelete(0, name);
-     }
+   PanelDeleteAllObjects();
    ChartRedraw(0);
   }
 
