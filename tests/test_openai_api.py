@@ -215,11 +215,11 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v13")
         prompt = load_prompt("decision")
         self.assertIn("at most 240 characters", prompt)
         self.assertIn("`entry_strictness`", prompt)
-        self.assertIn("market-decision-v12", prompt)
+        self.assertIn("market-decision-v13", prompt)
         self.assertIn("`allowed_entry_types`", prompt)
         self.assertIn("Buy Limit", prompt)
         self.assertIn("Sell Limit", prompt)
@@ -237,6 +237,10 @@ class OpenAIApiClientTests(unittest.TestCase):
         self.assertIn("entry_timing", prompt)
         self.assertIn("stop_distance_points", prompt)
         self.assertIn("risk_reward", prompt)
+        self.assertIn("`take_profit_distance_points`", prompt)
+        self.assertIn("LIMIT AGAINST ACCELERATION IS FORBIDDEN", prompt)
+        self.assertIn("TARGET (TAKE PROFIT) AND STOP FIT CHECK", prompt)
+        self.assertIn("stop_distance_points", prompt)
 
     def test_technical_summary_diagnostic_does_not_expose_model_text(self):
         base = technical_payload(trend="sideways", momentum="mixed", summary="Resumo curto.")
@@ -252,11 +256,14 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_technical_interpretation_retries_one_invalid_summary(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v8")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v9")
         technical_prompt = load_prompt("technical_interpretation")
         self.assertIn("1 a 240 caracteres", technical_prompt)
         self.assertIn("agnóstico aos indicadores", technical_prompt)
         self.assertIn("campos efetivamente fornecidos", technical_prompt)
+        self.assertIn("RSI em queda livre não é sinal de compra", technical_prompt)
+        self.assertIn("Volume alto em deslocamento confirma a direção, não exaustão", technical_prompt)
+        self.assertIn("Afastamento das médias/VWAP não implica retorno imediato", technical_prompt)
         prompts = []
 
         def respond(request):
@@ -865,8 +872,8 @@ class UserPromptAssemblyTests(unittest.TestCase):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
 
         decision = load_prompt("decision")
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
-        self.assertTrue(decision.startswith("VERSION: market-decision-v12"))
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v13")
+        self.assertTrue(decision.startswith("VERSION: market-decision-v13"))
 
 
 if __name__ == "__main__":

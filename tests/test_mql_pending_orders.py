@@ -306,7 +306,7 @@ class MqlPendingContractAndExecutionTests(unittest.TestCase):
         self.assertIn("InpAllowedEntryTypes", install)
         self.assertIn("allowed_entry_types", install)
         self.assertIn("entry_price", install)
-        self.assertIn("market-decision-v12", install)
+        self.assertIn("market-decision-v13", install)
 
 
 if __name__ == "__main__":

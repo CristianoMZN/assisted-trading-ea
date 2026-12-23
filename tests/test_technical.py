@@ -80,7 +80,7 @@ class TechnicalAnalysisTests(unittest.TestCase):
         self.assertEqual(MACRO_ANALYSIS_PROMPT_VERSIONS["WDO"], "macroeconomic-analysis-wdo-v1")
         self.assertIn(PROMPT_VERSIONS["decision"], load_prompt("decision"))
         self.assertIn(PROMPT_VERSIONS["technical_interpretation"], load_prompt("technical_interpretation"))
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v8")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v9")
         self.assertEqual(PROMPT_VERSIONS["position_feedback"], "position-feedback-v1")
         self.assertEqual(prompt_version("position_feedback"), "position-feedback-v1")
         self.assertIn(PROMPT_VERSIONS["position_feedback"], load_prompt("position_feedback"))

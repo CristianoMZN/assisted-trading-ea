@@ -14,6 +14,7 @@ from backend.main import analyze, app
 from backend.macro_repository import MacroRepository
 from backend.models import HttpRequestLog, MacroExecution
 from backend.repository import AnalysisRepository
+from backend.risk import _effective_stop_distance
 from backend.openai_api import OpenAIApiError
 from scripts.backend_contract import validate_response
 
@@ -314,10 +315,28 @@ class AnalysisApiTests(unittest.TestCase):
         self.assertEqual(decision_context["macro_context"]["instrument"], "WIN")
         self.assertEqual(decision_context["stop_distance_points"], request["preferences"]["stop_distance_points"])
         self.assertEqual(decision_context["risk_reward"], request["preferences"]["risk_reward"])
+        expected_multiple = 2.0 if request["preferences"]["risk_reward"] == "1:2" else 3.0
+        expected_tp_distance = round(
+            _effective_stop_distance(
+                float(request["preferences"]["stop_distance_points"]),
+                float(request["symbol_properties"]["tick_size"]),
+            ) * expected_multiple,
+            12,
+        )
+        self.assertAlmostEqual(decision_context["take_profit_distance_points"], expected_tp_distance)
         self.assertEqual(
             decision_context["subagent_outputs"]["technical_interpretation"]["entry_timing"],
             "favorable",
         )
+
+    def test_decision_context_tp_distance_uses_effective_tick_stop_and_rr(self):
+        request = market_request(instrument="WIN")
+        request["preferences"]["stop_distance_points"] = 10.3
+        request["preferences"]["risk_reward"] = "1:3"
+        response, _, provider = self.run_async(request)
+        self.assertEqual(response.status_code, 200)
+        decision_context = provider.calls[1][1]
+        self.assertAlmostEqual(decision_context["take_profit_distance_points"], 30.0)
 
     def test_macro_source_block_matches_the_terminal_source_rules(self):
         self.seed_report()

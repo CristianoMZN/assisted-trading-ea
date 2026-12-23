@@ -36,7 +36,7 @@ from backend.position_feedback import (
 )
 from backend.prompts import ANALYSIS_VERSIONS, PROMPT_VERSIONS
 from backend.repository import AnalysisRepository
-from backend.risk import RiskValidationError, validate_operational_candidate
+from backend.risk import RiskValidationError, _effective_stop_distance, validate_operational_candidate
 from backend.secrets import ProviderCredentialStore
 from scripts.backend_contract import ContractError, validate_request
 from backend.technical import calculate_indicators
@@ -559,12 +559,20 @@ async def _analyze(payload: Any) -> JSONResponse:
             if entry_strictness is None:
                 entry_strictness = decision_entry_strictness()
             logger.info("Decision entry strictness request_id=%s value=%d", request_id, entry_strictness)
+            stop_distance = float(payload["preferences"]["stop_distance_points"])
+            risk_reward = payload["preferences"]["risk_reward"]
+            target_multiple = 2.0 if risk_reward == "1:2" else 3.0
+            effective_stop_distance = _effective_stop_distance(
+                stop_distance, float(payload["symbol_properties"]["tick_size"])
+            )
+            take_profit_distance_points = round(effective_stop_distance * target_multiple, 12)
             decision_context = {
                 **context,
                 "entry_strictness": entry_strictness,
                 "allowed_entry_types": allowed_entry_types,
                 "stop_distance_points": payload["preferences"]["stop_distance_points"],
-                "risk_reward": payload["preferences"]["risk_reward"],
+                "risk_reward": risk_reward,
+                "take_profit_distance_points": take_profit_distance_points,
                 "active_subagents": active_subagents,
                 "subagent_outputs": subagent_outputs,
                 "macro_context": macro_decision_context,

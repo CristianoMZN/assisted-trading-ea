@@ -258,15 +258,15 @@ class PositionFeedbackModelAndConfigTests(unittest.TestCase):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
 
         self.assertEqual(PROMPT_VERSIONS["position_feedback"], "position-feedback-v1")
-        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v8")
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
+        self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v9")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v13")
         prompt = load_prompt("position_feedback")
         self.assertTrue(prompt.startswith("VERSION: position-feedback-v1\n"))
         for marker in ("Postura cética", "CLOSE", "HOLD", "position_metrics", "giveback_from_mfe_points",
                        "voltar ao preço de entrada", "daily_realized_points", "1 a 240 caracteres", "macro_context"):
             self.assertIn(marker, prompt)
         tech = load_prompt("technical_interpretation")
-        self.assertTrue(tech.startswith("VERSION: technical-interpretation-v8\n"))
+        self.assertTrue(tech.startswith("VERSION: technical-interpretation-v9\n"))
         self.assertIn("snapshot.position_feedback", tech)
         self.assertIn("snapshot.forming_candle", tech)
         self.assertIn("snapshot.current_quote", tech)
@@ -666,7 +666,7 @@ class PositionFeedbackRouteTests(unittest.TestCase):
         # Two HTTP calls to the provider: technical interpretation then position review.
         self.assertEqual(len(http_bodies), 2)
         self.assertEqual(http_bodies[0]["model"], "test/tech-model")
-        self.assertIn("technical-interpretation-v8", http_bodies[0]["messages"][0]["content"])
+        self.assertIn("technical-interpretation-v9", http_bodies[0]["messages"][0]["content"])
         self.assertEqual(http_bodies[1]["model"], "test/review-model")
         self.assertIn("position-feedback-v1", http_bodies[1]["messages"][0]["content"])
 

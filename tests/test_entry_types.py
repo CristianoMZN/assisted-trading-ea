@@ -438,7 +438,7 @@ class EntryTypesApiTests(unittest.TestCase):
                 record = AnalysisRepository(self.factory).get(request["request_id"])
                 self.assertEqual(record["state"], "actionable")
                 versions = {item["component"]: item["version"] for item in record["versions"]}
-                self.assertEqual(versions.get("decision"), "market-decision-v12")
+                self.assertEqual(versions.get("decision"), "market-decision-v13")
 
     def test_model_entry_type_outside_request_allowed_never_becomes_market_order(self):
         request = coherent_request(["LIMIT"])
