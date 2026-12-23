@@ -51,8 +51,21 @@ def _position_feedback_defaults(payload: dict, bid: float, ask: float, now: date
     return merged
 
 
+def parse_entry_types(value: str | list[str]) -> list[str]:
+    items = [part.strip().upper() for part in value.split(",")] if isinstance(value, str) else list(value)
+    if not items or any(not item for item in items):
+        raise ValueError("entry_types must list at least one of MARKET, LIMIT, STOP")
+    invalid = [item for item in items if item not in ("MARKET", "LIMIT", "STOP")]
+    if invalid:
+        raise ValueError(f"entry_types contains unsupported values: {', '.join(str(i) for i in invalid)} (use MARKET, LIMIT, STOP)")
+    if len(set(items)) != len(items):
+        raise ValueError("entry_types must not repeat the same type")
+    return items
+
+
 def make_snapshot(instrument: str, broker_symbol: str, bid: float, ask: float,
                   window_minutes: int = MIN_WINDOW_MINUTES, *, entry_strictness: int | None = None,
+                  allowed_entry_types: str | list[str] | None = None,
                   position_feedback: dict | None = None,
                   position_opened_minutes_ago: float = 30.0) -> dict:
     if not MIN_WINDOW_MINUTES <= window_minutes <= MAX_WINDOW_MINUTES or window_minutes % 5:
@@ -64,6 +77,10 @@ def make_snapshot(instrument: str, broker_symbol: str, bid: float, ask: float,
         payload["preferences"].pop("entry_strictness", None)
     else:
         payload["preferences"]["entry_strictness"] = entry_strictness
+    if allowed_entry_types is None:
+        payload["preferences"].pop("allowed_entry_types", None)
+    else:
+        payload["preferences"]["allowed_entry_types"] = parse_entry_types(allowed_entry_types)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     payload["request_id"] = __import__("uuid").uuid4().__str__()
     payload["sent_at"] = stamp(now)
@@ -153,6 +170,8 @@ def main() -> None:
     parser.add_argument("--ask", required=True, type=float)
     parser.add_argument("--window-minutes", type=int, default=MIN_WINDOW_MINUTES, help=WINDOW_MINUTES_HELP)
     parser.add_argument("--entry-strictness", type=int, help="0 to 100; omit to use the backend default")
+    parser.add_argument("--entry-types",
+                        help="comma-separated allowed entry types: MARKET, LIMIT, STOP (e.g. MARKET,LIMIT); default MARKET")
     add_position_feedback_arguments(parser)
     args = parser.parse_args()
     if args.bid <= 0 or args.ask < args.bid:
@@ -160,6 +179,7 @@ def main() -> None:
     try:
         payload = make_snapshot(args.instrument, args.broker_symbol, args.bid, args.ask, args.window_minutes,
                                 entry_strictness=args.entry_strictness,
+                                allowed_entry_types=args.entry_types,
                                 position_feedback=position_feedback_cli_overrides(args),
                                 position_opened_minutes_ago=args.position_opened_minutes_ago)
     except ValueError as exc:

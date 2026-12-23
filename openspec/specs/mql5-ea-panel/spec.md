@@ -86,7 +86,11 @@ O painel SHALL refletir o estado inicial configurado no código-fonte (ligado po
 - **THEN** o EA desliga a automação, mostra o motivo no status e não agenda novas consultas com esse valor
 
 ### Requirement: Painel configura preferências de risco e custo
-Na aba **Configurações**, o painel SHALL permitir configurar RR (`1:2`/`1:3`), Stop máximo (pontos de mercado, `stop_distance_points`), custo por contrato (ida e volta), contratos, perda diária local em pontos-contrato e polling local em segundos, além do botão **Feedback de posição** (`POSITION_FEEDBACK`) no cartão `CONFIG_INFO_SECTION` (sem mudar `cy`/`natural_h` do cartão). Perda diária, polling e feedback não vão em `preferences`.
+Na aba **Configurações**, o painel SHALL configurar RR, stop, custo, contratos, perda diária local, polling local, tipos permitidos (`ENTRY_MARKET`/`ENTRY_LIMIT`/`ENTRY_STOP` em `CONFIG_SECTION`) e feedback (`POSITION_FEEDBACK` em `CONFIG_INFO_SECTION`), com 7 cartões e tudo visível em ≥ 570 px. Perda diária, polling e feedback não vão em `preferences`; tipos permitidos vão em `preferences.allowed_entry_types` na ordem `MARKET`, `LIMIT`, `STOP`.
+
+#### Scenario: Geometria interna de Configurações sem sobreposição
+- **WHEN** `PanelBuildContent` monta o cartão `CONFIG_SECTION`
+- **THEN** `CONFIG_SECTION` permanece em `cy=4, natural_h=348` e `CONFIG_INFO_SECTION` em `cy=356, natural_h=116`, e os 6 campos usam `base_cy = 26 + i * 44` (label em `base_cy`, edit de 24 px em `base_cy-3`, nota de 13 px em `base_cy+22`, última nota terminando em `cy=281`), `ENTRY_TYPE_LABEL` fica em `cy=286`, os botões em `cy=304, h=24` com `x=26/180/334` e `w=148` (`MERCADO: SIM/NÃO`, `LIMIT: SIM/NÃO`, `STOP: SIM/NÃO`) e `ENTRY_TYPE_NOTE` em `cy=332`, tudo dentro de `cy=4..352` e `x` até 492 sem sobreposição
 
 #### Scenario: Preferências válidas
 - **WHEN** o operador define valores válidos para os parâmetros
@@ -100,12 +104,20 @@ Na aba **Configurações**, o painel SHALL permitir configurar RR (`1:2`/`1:3`),
 - **WHEN** o operador altera RR, stop, custo por contrato, contratos ou perda diária depois de uma análise
 - **THEN** o EA invalida a recomendação atual quando houver mudança efetiva de valor e exige nova análise antes de aplicar ordem
 
+#### Scenario: Alternar tipo permitido altera apenas cardápio e invalida recomendação
+- **WHEN** o operador clica em um botão `ENTRY_MARKET`/`ENTRY_LIMIT`/`ENTRY_STOP` resultando em máscara diferente e não nula
+- **THEN** `g_allowed_entry_types_mask` muda para a nova máscara, `PanelSetEntryTypes` atualiza textos `SIM`/`NÃO` e cores sem redesenhar layout (`PanelApplyChrome`/`OBJPROP_TIMEFRAMES`/`OBJPROP_YDISTANCE` não são tocados), `InvalidateAnalysisForChangedSettings()` invalida a recomendação e o evento `entry_types_changed` é registrado, sem ligar/desligar automação, confirmar histórico, chamar backend, enviar ou cancelar ordens
+
+#### Scenario: Desligar o último tipo permitido é recusado
+- **WHEN** apenas um tipo está `SIM` e o operador clica nesse último botão para desligá-lo
+- **THEN** `PanelHandleChartEvent` sinaliza `entry_types_min_blocked` e restaura o visual da máscara sem alterar `entry_types_mask`; `OnChartEvent` grava `entry_types_change_rejected`, mostra `Pelo menos um tipo de ordem deve permanecer habilitado` no status e retorna sem invalidar análise nem alterar automação
+
 ### Requirement: Boleta inicia com os valores operacionais definidos
-Na ausência de edição pelo operador, o EA SHALL iniciar com timeout HTTP de 30.000 ms, stop loss de 10 pontos de mercado, custo de ida e volta de 6 por contrato, limite diário de 15 pontos-contrato, 1 contrato e polling de 60 segundos.
+Na ausência de edição, o EA SHALL iniciar com timeout 30.000 ms, stop 10 pontos de mercado, custo 6, limite diário 15 pontos-contrato, 1 contrato, polling 60 s, `InpAllowedEntryTypes = "MARKET"` e `InpPendingOrderExpirationMinutes = 15` (faixa 1–240). `InpAllowedEntryTypes` inválido (máscara 0) ou expiração fora de 1–240 informa o motivo no status e impede automação, sem cair silenciosamente em `MARKET`.
 
 #### Scenario: Configuração padrão carregada
 - **WHEN** o EA inicia sem alterações dos campos pelo operador
-- **THEN** o painel apresenta timeout 30 s, stop 10 pontos, custo 6, limite diário 15 pontos-contrato, 1 contrato e polling 60 s
+- **THEN** o painel apresenta timeout 30 s, stop 10 pontos, custo 6, limite diário 15 pontos-contrato, 1 contrato, polling 60 s e botões `MERCADO: SIM`, `LIMIT: NÃO`, `STOP: NÃO`
 
 #### Scenario: Operador altera configuração
 - **WHEN** o operador define valores válidos nas propriedades ou na aba Configurações
@@ -175,8 +187,12 @@ Na aba **Início**, o painel SHALL permitir que o operador solicite uma análise
 - **THEN** o painel impede uma nova consulta manual e informa o estado que impede a ação
 
 #### Scenario: Posição ativa com feedback desligado ou ordem ativa impede análise manual
-- **WHEN** existe posição para o símbolo configurado com Feedback de posição desligado, ou existe ordem ativa no símbolo
-- **THEN** o EA não envia o snapshot manual, exibe o botão como indisponível (`EXPOSIÇÃO ATIVA` quando posição sem feedback) e informa que a análise está indisponível enquanto houver exposição ativa
+- **WHEN** existe posição para o símbolo configurado com Feedback de posição desligado, ou existe ordem ativa/pendente no símbolo
+- **THEN** o EA não envia o snapshot manual e informa que a análise está indisponível enquanto houver exposição ou ordem ativa; sem posição aberta e com pendente ativa, o painel mostra os dois botões manuais desabilitados com rótulo `ORDEM PENDENTE ATIVA` e `POSITION`/`POLL` exibem o resumo da ordem pendente (`active_order_summary`)
+
+#### Scenario: Painel apresenta recomendação pendente Limit ou Stop
+- **WHEN** chega resposta `actionable` com `entry_type` `LIMIT` ou `STOP` e `entry_price` alinhado ao tick
+- **THEN** o painel mostra `Decisão: <BUY LIMIT|SELL LIMIT|BUY STOP|SELL STOP> · RR ...`, `Gatilho ... | SL ... | TP ...` calculados por `PanelPendingLevelsPreview` a partir de `analysis.entry_price` (fixo, não recalculado da cotação viva), distância da referência viva por `PanelPendingDistancePreview` e botão habilitado com rótulo `COLOCAR ORDEM PENDENTE` (nos demais requisitos de habilitação iguais a `APLICAR ANÁLISE`)
 
 #### Scenario: Revisão manual de posição com feedback ligado
 - **WHEN** há exatamente uma posição no símbolo, nenhuma ordem ativa, Feedback de posição ligado e automação desligada
@@ -195,7 +211,7 @@ O conteúdo de cada aba SHALL ser organizado em cartões fixos compactos (7 cart
 
 #### Scenario: Conteúdo completo sem rolagem em janela adequada
 - **WHEN** a janela interna tem altura útil igual ou superior a 570 px e qualquer uma das abas é selecionada
-- **THEN** todos os controles da aba Início, os seis campos de Configurações e o botão de Feedback de posição, ou o resumo completo da Ajuda ficam visíveis sem rolar e sem objetos de barra de rolagem
+- **THEN** todos os controles da aba Início, os seis campos de Configurações, os três botões de tipos de ordem permitidos e o botão de Feedback de posição, ou o resumo completo da Ajuda ficam visíveis sem rolar, sem sobreposição e sem objetos de barra de rolagem
 
 #### Scenario: Redimensionamento independente redistribui espaço sem sobreposição
 - **WHEN** a janela interna onde está a boleta tem sua altura alterada para cima ou para baixo

@@ -207,7 +207,7 @@ class PositionFeedbackContractTests(unittest.TestCase):
         entry_like["status"] = "actionable"
         entry_like["position_feedback"] = None
         entry_like["decision"] = {
-            "direction": "BUY", "entry_type": "MARKET", "reference_price": 128.5,
+            "direction": "BUY", "entry_type": "MARKET", "entry_price": 128.5, "reference_price": 128.5,
             "risk_reward": "1:2", "scenario": "Entrada", "confidence": "medium",
             "estimated_loss": 10.0, "net_expected_reward": 20.0,
         }
@@ -260,7 +260,7 @@ class PositionFeedbackModelAndConfigTests(unittest.TestCase):
 
         self.assertEqual(PROMPT_VERSIONS["position_feedback"], "position-feedback-v1")
         self.assertEqual(PROMPT_VERSIONS["technical_interpretation"], "technical-interpretation-v6")
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v11")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
         prompt = load_prompt("position_feedback")
         self.assertTrue(prompt.startswith("VERSION: position-feedback-v1\n"))
         for marker in ("Postura cética", "CLOSE", "HOLD", "position_metrics", "giveback_from_mfe_points",

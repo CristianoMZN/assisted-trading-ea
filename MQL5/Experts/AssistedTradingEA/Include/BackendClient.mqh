@@ -118,6 +118,8 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
    analysis.position_feedback = false;
    analysis.close_position = false;
    analysis.position_identifier = 0;
+   analysis.entry_type = "";
+   analysis.entry_price = 0.0;
    analysis.reason_code = "";
    analysis.reason = "";
    if(StringLen(json) == 0 || StringLen(json) > 262144)
@@ -272,31 +274,36 @@ bool ParseAnalysisResponse(const string json, const string expected_id, const st
      }
 
    analysis.direction = JsonString(tokens, decision, "direction");
+   string entry_type = JsonString(tokens, decision, "entry_type");
    if((analysis.direction != "BUY" && analysis.direction != "SELL") ||
-      JsonString(tokens, decision, "entry_type") != "MARKET")
+      (entry_type != "MARKET" && entry_type != "LIMIT" && entry_type != "STOP"))
      {
       error = "Direção ou tipo de entrada incompatível";
       return false;
      }
+   analysis.entry_type = entry_type;
    analysis.reference_price = JsonNumber(tokens, decision, "reference_price", -1.0);
+   analysis.entry_price = JsonNumber(tokens, decision, "entry_price", -1.0);
    analysis.risk_reward = JsonString(tokens, decision, "risk_reward");
    analysis.scenario = JsonString(tokens, decision, "scenario");
    analysis.confidence = JsonString(tokens, decision, "confidence");
-   // Contract 1.5: the decision carries only the direction; entry, stop loss
-   // and take profit are derived by this EA from the live quote and the
-   // configured risk at execution time.
-   if(analysis.reference_price <= 0 ||
+   // Contract 1.5: MARKET enters at live quote; LIMIT/STOP use decision.entry_price
+   // as the pending order trigger (SL/TP always derived by this EA from entry).
+   if(analysis.reference_price <= 0 || analysis.entry_price <= 0 ||
+      !MathIsValidNumber(analysis.entry_price) ||
       (analysis.risk_reward != "1:2" && analysis.risk_reward != "1:3") ||
       (analysis.confidence != "low" && analysis.confidence != "medium" && analysis.confidence != "high") ||
       StringLen(analysis.scenario) == 0)
      {
-      error = "Preço de referência, RR ou confiança inválidos na resposta";
+      error = "Preço de referência/gatilho, RR ou confiança inválidos na resposta";
       return false;
      }
    double reference_steps = analysis.reference_price / tick_size;
-   if(tick_size <= 0 || MathAbs(reference_steps - MathRound(reference_steps)) > 0.000001)
+   double trigger_steps = analysis.entry_price / tick_size;
+   if(tick_size <= 0 || MathAbs(reference_steps - MathRound(reference_steps)) > 0.000001 ||
+      MathAbs(trigger_steps - MathRound(trigger_steps)) > 0.000001)
      {
-      error = "Preço de referência não respeita o tick size do símbolo";
+      error = "Preço de referência ou gatilho não respeita o tick size do símbolo";
       return false;
      }
    analysis.valid = true;

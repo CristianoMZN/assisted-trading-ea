@@ -190,12 +190,13 @@ def log_analysis_result(response: dict, *, symbol: str, candle_count: int, start
         return
     decision = response.get("decision") or {}
     logger.info(
-        "ANALYSIS FINAL request_id=%s symbol=%s status=%s direction=%s entry_type=%s reference_price=%s risk_reward=%s scenario=%s confidence=%s estimated_loss=%s net_expected_reward=%s candles=%d duration_ms=%d response=%s",
+        "ANALYSIS FINAL request_id=%s symbol=%s status=%s direction=%s entry_type=%s entry_price=%s reference_price=%s risk_reward=%s scenario=%s confidence=%s estimated_loss=%s net_expected_reward=%s candles=%d duration_ms=%d response=%s",
         request_id,
         symbol,
         response.get("status", "unknown"),
         decision.get("direction", "-"),
         decision.get("entry_type", "-"),
+        decision.get("entry_price", "-"),
         decision.get("reference_price", "-"),
         decision.get("risk_reward", "-"),
         decision.get("scenario", "-"),
@@ -300,6 +301,7 @@ async def _analyze(payload: Any) -> JSONResponse:
     }
     macro_context_active = macro_context_enabled() and agents["decision"]
     review_mode = "position_feedback" in payload
+    allowed_entry_types = payload["preferences"].get("allowed_entry_types", ["MARKET"])
     candles = payload["candles"]
     terminal_values = payload["terminal_indicators"]["values"]
     latest_terminal_values = terminal_values[-1]
@@ -544,6 +546,7 @@ async def _analyze(payload: Any) -> JSONResponse:
             decision_context = {
                 **context,
                 "entry_strictness": entry_strictness,
+                "allowed_entry_types": allowed_entry_types,
                 "stop_distance_points": payload["preferences"]["stop_distance_points"],
                 "risk_reward": payload["preferences"]["risk_reward"],
                 "active_subagents": active_subagents,
@@ -552,6 +555,7 @@ async def _analyze(payload: Any) -> JSONResponse:
             }
             log_model_event(request_id, provider_stage, "START", client.model,
                             prompt_version=PROMPT_VERSIONS["decision"], entry_strictness=entry_strictness,
+                            allowed_entry_types=allowed_entry_types,
                             active_subagents=active_subagents,
                             macro_context=macro_decision_context["available"])
             candidate = await client.decide(decision_context)
@@ -596,7 +600,7 @@ async def _analyze(payload: Any) -> JSONResponse:
         response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code="model_no_signal", reason=candidate["scenario"])
     else:
         try:
-            decision = validate_operational_candidate(candidate, payload)
+            decision = validate_operational_candidate(candidate, payload, technical_interpretation)
             response = _analysis_result(payload, sources, now=completed, status="actionable", decision=decision, deadline=deadline)
         except RiskValidationError as exc:
             response = _analysis_result(payload, sources, now=completed, status="no_signal", reason_code=exc.reason_code, reason=exc.message)
@@ -604,7 +608,8 @@ async def _analyze(payload: Any) -> JSONResponse:
     try:
         validate_response(response, now=completed, expected_request_id=request_id,
                           expected_instrument=payload["instrument"], tick_size=payload["symbol_properties"]["tick_size"],
-                          expected_position_feedback=payload.get("position_feedback") if review_mode else None)
+                          expected_position_feedback=payload.get("position_feedback") if review_mode else None,
+                          expected_entry_types=None if review_mode else allowed_entry_types)
     except ContractError as exc:
         logger.exception("ANALYSIS RESPONSE INVALID request_id=%s validation_error=%s response=%s",
                          request_id, str(exc), _log_json(response))

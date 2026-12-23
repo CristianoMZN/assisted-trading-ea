@@ -44,7 +44,8 @@ snapshot:
 		--instrument "$(INSTRUMENT)" --broker-symbol "$(BROKER_SYMBOL)" \
 		--bid "$(BID)" --ask "$(ASK)" \
 		$(if $(WINDOW_MINUTES),--window-minutes "$(WINDOW_MINUTES)") \
-		$(if $(ENTRY_STRICTNESS),--entry-strictness "$(ENTRY_STRICTNESS)")
+		$(if $(ENTRY_STRICTNESS),--entry-strictness "$(ENTRY_STRICTNESS)") \
+		$(if $(ENTRY_TYPES),--entry-types "$(ENTRY_TYPES)")
 
 macro-analysis:
 	@test -x "$(PROJECT_ROOT)/.venv/bin/python" || { echo 'Backend virtualenv is missing; follow backend/README.md to set it up.' >&2; exit 1; }

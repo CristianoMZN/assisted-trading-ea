@@ -137,3 +137,34 @@ O endpoint `POST /v1/analyze` (`schema_version` `"1.5"`) SHALL aceitar o objeto 
 #### Scenario: Gerador de snapshot de teste cobre feedback sem criar rota
 - **WHEN** o operador usa `python -m backend generate-test-request --with-position-feedback` (ou `scripts/hopscotch_snapshot.py` com `position_feedback`)
 - **THEN** o corpo gerado contém `position_feedback` válido para o mesmo `POST /v1/analyze`, validado antes de ser impresso
+
+### Requirement: Contrato 1.5 suporta allowed_entry_types e decisões MARKET, LIMIT e STOP
+No `POST /v1/analyze` (schema `"1.5"`), `preferences.allowed_entry_types` SHALL ser array opcional de 1–3 valores únicos em `MARKET`/`LIMIT`/`STOP` (padrão `["MARKET"]`); inválido retorna 422 `invalid_request` sem modelos. Em `actionable` de entrada, `decision` SHALL ter `direction`, `entry_type` permitido e `entry_price` no tick, sem SL/TP, validada com `expected_entry_types`. Em feedback é validado e ignorado. Mantêm-se as 2 rotas.
+
+#### Scenario: Request sem allowed_entry_types mantém mercado
+- **WHEN** a requisição de entrada omite `preferences.allowed_entry_types` e o DECISION responde `action: "BUY"` com `entry_type: "MARKET"`
+- **THEN** `decision` do contexto enviado ao DECISION informa `allowed_entry_types: ["MARKET"]` e a resposta acionável traz `entry_type: "MARKET"` e `entry_price` igual a `reference_price`
+
+#### Scenario: Limit ou Stop permitido retorna gatilho no tick e do lado correto
+- **WHEN** `allowed_entry_types` inclui `LIMIT` e/ou `STOP` e o DECISION escolhe `action` (`BUY`/`SELL`) com `entry_type` desse conjunto, e o plano passa em `validate_operational_candidate` com a saída da análise gráfica
+- **THEN** a rota retorna HTTP 200 `actionable` com `entry_type` igual ao escolhido e `entry_price` alinhado a `tick_size` (`< ask` para Buy Limit, `> bid` para Sell Limit, `> ask` para Buy Stop, `< bid` para Sell Stop, e distância `>= stops_level_points * point` da ponta de referência), passando em `validate_response` com `expected_entry_types` igual à lista permitida
+
+#### Scenario: Tipo não permitido ou plano inválido nunca vira mercado silenciosamente
+- **WHEN** o modelo tenta `entry_type` fora de `allowed_entry_types` (rejeitado pelo validador local com até 1 retry e HTTP 503 `invalid_model_output` se persistir, ou `no_signal` `invalid_direction` na checagem defensiva de `risk.py`), ou o gatilho/plano do tipo escolhido falha em `risk.py` (`off_tick`, `invalid_prices`, `stop_level_violation`, `risk_limit_unconfigured`, `net_return_non_positive`)
+- **THEN** a rota devolve o erro HTTP 503 `invalid_model_output` ou HTTP 200 `no_signal` com `decision: null` e o `reason_code` correspondente, sem emitir decisão de outro tipo nem `MARKET` substituto
+
+#### Scenario: allowed_entry_types inválido retorna 422 sem modelos
+- **WHEN** `preferences.allowed_entry_types` vem como `[]`, `["LIMIT","LIMIT"]`, `["BUY_LIMIT"]`, `null`, `"LIMIT"` ou outro formato inválido (mesmo em request com `position_feedback`)
+- **THEN** a rota responde HTTP 422 com envelope `error.code: "invalid_request"` e nenhum agente de modelo é chamado
+
+#### Scenario: Campos e enums de decision acionável são estritos
+- **WHEN** `status` é `"actionable"` em entrada normal
+- **THEN** `decision` contém exatamente os campos obrigatórios `direction` (`BUY`/`SELL`), `entry_type` (`MARKET`/`LIMIT`/`STOP` em `allowed_entry_types`), `entry_price` e `reference_price` (finitos > 0 no tick), `risk_reward` (`1:2`/`1:3`), `scenario` (1–240), `confidence` (`low`/`medium`/`high`), `estimated_loss` e `net_expected_reward` (> 0), sem `stop_loss` nem `take_profit`, com `reason_code`/`reason` nulos
+
+#### Scenario: Feedback ignora allowed_entry_types após validá-lo
+- **WHEN** um request com `position_feedback` válido traz `preferences.allowed_entry_types: ["LIMIT"]`
+- **THEN** a rota executa apenas revisão de posição (`position_feedback` ou `no_signal`), não chama `decide` de entrada e mantém `expected_position_feedback` na validação de resposta
+
+#### Scenario: Exemplos e gerador oficial cobrem tipos permitidos
+- **WHEN** os exemplos `request-entry-types.json` e `response-buy-limit.json`/`response-sell-limit.json`/`response-buy-stop.json`/`response-sell-stop.json` são validados, ou quando o operador usa `python -m backend generate-test-request --entry-types LIMIT,STOP` (ou `make snapshot ... ENTRY_TYPES=LIMIT,STOP`)
+- **THEN** os exemplos passam em `validate_request`/`validate_response` e `entry_price` das respostas coincide com o cálculo determinístico de `validate_operational_candidate`; o gerador produz `preferences.allowed_entry_types` correspondente validado antes de imprimir, para envio ao mesmo `POST /v1/analyze` sem criar rota adicional

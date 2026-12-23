@@ -21,8 +21,8 @@ O EA SHALL coletar candles M5 da janela móvel configurada pelo operador, com pa
 O EA SHALL enviar dados locais ao endpoint configurado e apresentar a resposta sem calcular direção própria. Na entrada, o backend combina indicadores e análise gráfica antes do DECISION. Com Feedback de posição ligado e posição elegível, o EA envia `position_feedback` junto ao histórico M5 para o mesmo `POST /v1/analyze` e recebe `HOLD`/`CLOSE` ou `no_signal`, nunca direção de entrada nova nesse modo.
 
 #### Scenario: Backend devolve uma decisão válida
-- **WHEN** o EA recebe uma resposta atual e compatível com o contrato
-- **THEN** apresenta separadamente a evidência técnica e a direção decidida pelo backend, junto do plano executável (entrada, stop loss e take profit) derivado pelo EA da cotação viva, do stop configurado e do RR
+- **WHEN** o EA recebe uma resposta atual e compatível com o contrato, com `direction` (`BUY`/`SELL`) e `entry_type` (`MARKET`/`LIMIT`/`STOP`) dentro dos tipos enviados em `preferences.allowed_entry_types` pelo EA
+- **THEN** apresenta separadamente a evidência técnica, a direção e o `entry_type` decididos pelo backend e o plano executável: para `MARKET`, entrada, stop loss e take profit derivados pelo EA da cotação viva, do stop configurado e do RR; para `LIMIT`/`STOP`, gatilho `decision.entry_price` validado (e posteriormente revalidado no envio contra a cotação viva, sem movê-lo nem converter para mercado) e SL/TP derivados pelo EA desse gatilho, do stop e do RR
 
 #### Scenario: Backend não encontra mercado de previsão pertinente
 - **WHEN** o backend não dispõe de mercado de previsão pertinente, que está fora do fluxo desta mudança

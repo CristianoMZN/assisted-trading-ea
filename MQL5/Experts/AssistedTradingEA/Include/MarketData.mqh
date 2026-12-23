@@ -191,7 +191,7 @@ bool BuildPositionFeedbackJson(const string symbol, const double daily_realized_
 bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, const int window_hours,
                          const double contracts,
                          const string risk_reward_preference, const double stop_distance_points,
-                         const double round_trip_cost,
+                         const double round_trip_cost, const int entry_types_mask,
                          string &request_id, string &body, string &error,
                          const bool include_position_feedback = false,
                          const double daily_realized_points = 0.0,
@@ -212,6 +212,11 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
    if(risk_reward_preference != "1:2" && risk_reward_preference != "1:3")
      {
       error = "A relação risco-retorno deve ser 1:2 ou 1:3";
+      return false;
+     }
+   if(!IsValidEntryTypesMask(entry_types_mask))
+     {
+      error = "Selecione ao menos um tipo de ordem válido (MERCADO, LIMIT ou STOP)";
       return false;
      }
    if(!ValidateSnapshotWindowHours(window_hours, error))
@@ -487,7 +492,9 @@ bool BuildMarketSnapshot(const string symbol, const int poll_interval_seconds, c
    body += "],\"preferences\":{\"risk_reward\":\"" + JsonEscape(risk_reward_preference) +
            "\",\"stop_distance_points\":" + DoubleToString(stop_distance_points, 8) +
            ",\"round_trip_cost_per_contract\":" + DoubleToString(round_trip_cost, 8) +
-           ",\"contracts\":" + DoubleToString(contracts, 8) + "}" + position_feedback_json + "}";
+           ",\"contracts\":" + DoubleToString(contracts, 8) +
+           ",\"allowed_entry_types\":" + AllowedEntryTypesJson(entry_types_mask) + "}" +
+           position_feedback_json + "}";
    return true;
   }
 

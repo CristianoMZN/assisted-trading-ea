@@ -39,4 +39,30 @@ void ExecutionLevels(const bool buy, const double entry, const double stop_dista
      }
   }
 
+// Pure validation of a pending order trigger against the live quote.
+// Buy Limit and Buy Stop are measured from ask; Sell Limit and Sell Stop from bid.
+// The trigger must be positive, on the tick grid and at least min_distance away.
+bool PendingTriggerIsValid(const bool buy, const bool is_limit, const double price,
+                           const double bid, const double ask, const double min_distance,
+                           const double tick_size)
+  {
+   if(tick_size <= 0 || min_distance < 0 || !MathIsValidNumber(min_distance) ||
+      !MathIsValidNumber(price) || !MathIsValidNumber(bid) || !MathIsValidNumber(ask) ||
+      price <= 0.0 || bid <= 0.0 || ask < bid)
+      return false;
+   double steps = price / tick_size;
+   if(MathAbs(steps - MathRound(steps)) > 0.000001)
+      return false;
+
+   if(is_limit)
+     {
+      if(buy)
+         return (price < ask && (ask - price) >= min_distance - 0.000000001);
+      return (price > bid && (price - bid) >= min_distance - 0.000000001);
+     }
+   if(buy)
+      return (price > ask && (price - ask) >= min_distance - 0.000000001);
+   return (price < bid && (bid - price) >= min_distance - 0.000000001);
+  }
+
 #endif

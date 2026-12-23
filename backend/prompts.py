@@ -27,7 +27,7 @@ MACRO_ANALYSIS_PROMPT_FILES = {
 PROMPT_VERSIONS = {
     "macro_analysis": MACRO_ANALYSIS_PROMPT_VERSIONS["WDO"],
     "technical_interpretation": "technical-interpretation-v6",
-    "decision": "market-decision-v11",
+    "decision": "market-decision-v12",
     "position_feedback": "position-feedback-v1",
 }
 ANALYSIS_VERSIONS = {"technical_indicators": "technical-indicators-v2", **PROMPT_VERSIONS}
@@ -57,7 +57,7 @@ def load_prompt(component: str, *, instrument: str | None = None) -> str:
             raise ValueError("macro_analysis requires instrument WIN or WDO")
         filename = MACRO_ANALYSIS_PROMPT_FILES[instrument]
     elif component == "decision":
-        filename = "decision_v11.txt"
+        filename = "decision_v12.txt"
     elif component == "position_feedback":
         filename = "position_feedback_v1.txt"
     elif component == "technical_interpretation":

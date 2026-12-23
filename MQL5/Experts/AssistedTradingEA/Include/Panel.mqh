@@ -513,7 +513,8 @@ void PanelHandleDockButton()
 void PanelBuildContent(const double initial_volume, const int initial_interval_seconds,
                        const string initial_risk_reward, const double stop_distance_points,
                        const double round_trip_cost, const double daily_loss_limit,
-                       const bool initial_position_feedback_enabled)
+                       const bool initial_position_feedback_enabled,
+                       const int initial_entry_types_mask)
   {
    ArrayResize(g_panel_groups, 0);
    ArrayResize(g_panel_items, 0);
@@ -566,7 +567,7 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    // Aba Configurações: 2 cards (groups 4..5).
    PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_SECTION", 4, 348);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_HEADER", 26, 10,
-                 "PARÂMETROS DE ANÁLISE, RISCO E POLLING", clrLightSkyBlue, 9, 14);
+                 "ANÁLISE, RISCO, TIPOS DE ORDEM E POLLING", clrLightSkyBlue, 9, 14);
 
    string cfg_labels[6];
    cfg_labels[0] = "RR (1:2 ou 1:3):";
@@ -598,20 +599,31 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    cfg_notes[2] = "Custo total entrada + saída por contrato, na moeda da conta (>= 0).";
    cfg_notes[3] = "Quantidade por ordem; respeita mínimo, máximo e passo do símbolo.";
    cfg_notes[4] = "Inteiro de 30 a 300 s (padrão 60). Local; tick_flow usa mín. 60 s.";
-   cfg_notes[5] = "Em pontos-contrato. Atingir desliga automação sem fechar posições.";
+   cfg_notes[5] = "Em pontos-contrato. Atingir cancela pendentes do EA sem fechar posição.";
+   // Compact 44 px row pitch keeps all 6 numeric fields plus the order-type
+   // selector inside CONFIG_SECTION without overlap or card height changes.
    for(int i = 0; i < 6; i++)
      {
-      int base_cy = 30 + i * 52;
+      int base_cy = 26 + i * 44;
       PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_LABEL", 26, base_cy, cfg_labels[i], clrWhite, 9, 14);
       PanelAddEditField(PANEL_TAB_CONFIG, cfg_names[i], 250, base_cy - 3, 130, cfg_values[i]);
       PanelAddLabel(PANEL_TAB_CONFIG, cfg_names[i] + "_NOTE", 26, base_cy + 22, cfg_notes[i], C'170,185,200', 9, 13);
      }
 
+   PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_LABEL", 26, 286,
+                 "Tipos de ordem gerados (mínimo 1):", clrWhite, 9, 14);
+   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_MARKET", 26, 304, 148, 24, "MERCADO: SIM", C'30,115,75', 9);
+   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_LIMIT", 180, 304, 148, 24, "LIMIT: SIM", C'30,115,75', 9);
+   PanelAddButtonField(PANEL_TAB_CONFIG, "ENTRY_STOP", 334, 304, 148, 24, "STOP: SIM", C'30,115,75', 9);
+   PanelAddLabel(PANEL_TAB_CONFIG, "ENTRY_TYPE_NOTE", 26, 332,
+                 "LIMIT = Buy/Sell Limit no recuo · STOP = Buy/Sell Stop no romp.",
+                 C'170,185,200', 9, 13);
+
    // Keep this card's natural_h and natural_cy unchanged so Configurações still
    // fits in full inside a >= 570 px window with the same 7 fixed cards.
    PanelAddCard(PANEL_TAB_CONFIG, "CONFIG_INFO_SECTION", 356, 116);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_1", 26, 362,
-                 "Alterar RR, stop, custo, contratos ou perda invalida a análise.", C'255,205,120', 9, 15);
+                 "Alterar risco, volume, perda ou tipos invalida a análise.", C'255,205,120', 9, 15);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_2", 26, 380,
                  "Decimal com ponto. Polling só muda o timer local do EA.", C'255,205,120', 9, 15);
    PanelAddLabel(PANEL_TAB_CONFIG, "CONFIG_INFO_3", 26, 398,
@@ -625,9 +637,9 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddCard(PANEL_TAB_AJUDA, "AJUDA_SECTION", 4, 468);
 
    PanelAddHelpHeader("O QUE A FERRAMENTA FAZ");
-   PanelAddHelpBody("- Backend decide BUY/SELL ou no_signal; toda ordem é a mercado pelo EA.");
-   PanelAddHelpBody("- SL = entrada -/+ stop; TP = entrada +/- RR x stop (cotação viva).");
-   PanelAddHelpBody("- Recomendação acionável expira em até 1 minuto (ou antes).");
+   PanelAddHelpBody("- Backend decide BUY/SELL e tipo permitido (mercado/Limit/Stop).");
+   PanelAddHelpBody("- Mercado entra na cotação; Limit/Stop usam gatilho do backend.");
+   PanelAddHelpBody("- SL = entrada -/+ stop; TP = entrada +/- RR x stop do gatilho.");
    PanelAddHelpBody("- HTTP síncrono: aguarda o backend por até 30 s (InpHttpTimeoutMs).");
 
    PanelAddHelpHeader("ABA INÍCIO: BOTÕES E ESTADO");
@@ -635,13 +647,13 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
    PanelAddHelpBody("- ANÁLISE MANUAL: só sem automação; não envia ordem sozinho.");
    PanelAddHelpBody("- APLICAR/FECHAR: age no sinal válido sem automação ligada.");
    PanelAddHelpBody("- CONFIRMAR: libera a trava; automação pode ligar sozinha.");
-   PanelAddHelpBody("- Com posição, polling pausa salvo Feedback ligado.");
+   PanelAddHelpBody("- Com posição ou ordem pendente, polling pausa.");
 
    PanelAddHelpHeader("ABA CONFIGURAÇÕES: CAMPOS");
    PanelAddHelpBody("- RR (1:2/1:3) e Stop máximo em pontos de mercado (1 ponto=1,0).");
-   PanelAddHelpBody("- Custo/contratos vão ao backend; mudar risco/volume invalida sinal.");
-   PanelAddHelpBody("- Polling local (30-300 s); perda diária trava sem fechar posição.");
-   PanelAddHelpBody("- Feedback de posição: revisa posição; CLOSE sai, HOLD mantém.");
+   PanelAddHelpBody("- Custo/contratos ao backend; mudar risco/tipos invalida sinal.");
+   PanelAddHelpBody("- Botões MERCADO/LIMIT/STOP escolhem tipos permitidos (mín. 1).");
+   PanelAddHelpBody("- Pendente expira no broker; Feedback revisa só posição aberta.");
 
    PanelAddHelpHeader("PROPRIEDADES DO EA (ENTRADAS ANTES DE INICIAR)");
    PanelAddHelpBody("- InpBackendUrl (padrão 127.0.0.1:9000): liberar em WebRequest.");
@@ -656,7 +668,7 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
 
    PanelAddHelpHeader("SEGURANÇA E ESTADO PERSISTIDO");
    PanelAddHelpBody("- InpUseFixture=true: só demonstração, nunca envia ordem real.");
-   PanelAddHelpBody("- Trava diária em variáveis ATEA_MKT1; virada do dia não religa.");
+   PanelAddHelpBody("- Trava diária (ATEA_MKT1) cancela pendentes do EA, não posições.");
    PanelAddHelpBody("- Ordem ambígua, falta de SL/TP ou falha de log bloqueiam entradas.");
    PanelAddHelpBody("- Contrato schema 1.5 (atualize EA e backend); valide em demo.");
   }
@@ -664,7 +676,7 @@ void PanelBuildContent(const double initial_volume, const int initial_interval_s
 void PanelCreate(const double initial_volume, const int initial_interval_seconds, const bool automation_enabled,
                  const string initial_risk_reward, const double stop_distance_points,
                  const double round_trip_cost, const double daily_loss_limit,
-                 const bool position_feedback_enabled)
+                 const bool position_feedback_enabled, const int initial_entry_types_mask)
   {
    // Sweep stale ATEA_* objects restored from chart profiles/templates or left
    // by an abrupt terminal close (including legacy scrollbar objects).
@@ -675,9 +687,10 @@ void PanelCreate(const double initial_volume, const int initial_interval_seconds
    g_panel_action_message = "";
    PanelBuildContent(initial_volume, initial_interval_seconds, initial_risk_reward,
                      stop_distance_points, round_trip_cost, daily_loss_limit,
-                     position_feedback_enabled);
+                     position_feedback_enabled, initial_entry_types_mask);
    PanelSetAutomation(automation_enabled);
    PanelSetPositionFeedback(position_feedback_enabled);
+   PanelSetEntryTypes(initial_entry_types_mask);
    PanelApplyDedicatedHostChart();
    PanelApplyChrome(true);
   }
@@ -702,6 +715,28 @@ void PanelSetPositionFeedback(const bool enabled)
    PanelSetColorProp("POSITION_FEEDBACK", OBJPROP_BGCOLOR, (enabled ? C'30,105,85' : C'65,70,76'));
    PanelSetSelectable("POSITION_FEEDBACK", true);
    PanelResetButtonState("POSITION_FEEDBACK");
+  }
+
+void PanelSetEntryTypes(const int mask)
+  {
+   bool market_on = ((mask & ENTRY_TYPE_MASK_MARKET) == ENTRY_TYPE_MASK_MARKET);
+   bool limit_on = ((mask & ENTRY_TYPE_MASK_LIMIT) == ENTRY_TYPE_MASK_LIMIT);
+   bool stop_on = ((mask & ENTRY_TYPE_MASK_STOP) == ENTRY_TYPE_MASK_STOP);
+
+   PanelSetText("ENTRY_MARKET", (market_on ? "MERCADO: SIM" : "MERCADO: NÃO"));
+   PanelSetColorProp("ENTRY_MARKET", OBJPROP_BGCOLOR, (market_on ? C'30,115,75' : C'65,70,76'));
+   PanelSetSelectable("ENTRY_MARKET", true);
+   PanelResetButtonState("ENTRY_MARKET");
+
+   PanelSetText("ENTRY_LIMIT", (limit_on ? "LIMIT: SIM" : "LIMIT: NÃO"));
+   PanelSetColorProp("ENTRY_LIMIT", OBJPROP_BGCOLOR, (limit_on ? C'30,115,75' : C'65,70,76'));
+   PanelSetSelectable("ENTRY_LIMIT", true);
+   PanelResetButtonState("ENTRY_LIMIT");
+
+   PanelSetText("ENTRY_STOP", (stop_on ? "STOP: SIM" : "STOP: NÃO"));
+   PanelSetColorProp("ENTRY_STOP", OBJPROP_BGCOLOR, (stop_on ? C'30,115,75' : C'65,70,76'));
+   PanelSetSelectable("ENTRY_STOP", true);
+   PanelResetButtonState("ENTRY_STOP");
   }
 
 void PanelSetActionAvailability(const bool analysis_enabled, const bool apply_enabled,
@@ -794,11 +829,32 @@ bool PanelHandleNavigationEvent(const int id, const long lparam, const double dp
 bool PanelHandleChartEvent(const int id, const string object_name, bool &automation_enabled,
                            double &volume, int &interval_seconds, string &risk_reward,
                            double &stop_distance_points, double &round_trip_cost, double &daily_loss_limit,
-                           bool &position_feedback_enabled,
+                           bool &position_feedback_enabled, int &entry_types_mask,
+                           bool &entry_types_min_blocked,
                            bool &manual_analysis_requested, bool &manual_apply_requested)
   {
    manual_analysis_requested = false;
    manual_apply_requested = false;
+   entry_types_min_blocked = false;
+   if(id == CHARTEVENT_OBJECT_CLICK &&
+      (object_name == PanelFullName("ENTRY_MARKET") || object_name == PanelFullName("ENTRY_LIMIT") ||
+       object_name == PanelFullName("ENTRY_STOP")))
+     {
+      int bit = ENTRY_TYPE_MASK_MARKET;
+      if(object_name == PanelFullName("ENTRY_LIMIT")) bit = ENTRY_TYPE_MASK_LIMIT;
+      else if(object_name == PanelFullName("ENTRY_STOP")) bit = ENTRY_TYPE_MASK_STOP;
+      int next_mask = entry_types_mask ^ bit;
+      if(next_mask == 0)
+        {
+         // Never allow disabling every order type: keep state, reset visual press.
+         entry_types_min_blocked = true;
+         PanelSetEntryTypes(entry_types_mask);
+         return true;
+        }
+      entry_types_mask = next_mask;
+      PanelSetEntryTypes(entry_types_mask);
+      return true;
+     }
    if(id == CHARTEVENT_OBJECT_CLICK && object_name == PanelFullName("POSITION_FEEDBACK"))
      {
       position_feedback_enabled = !position_feedback_enabled;
@@ -888,6 +944,37 @@ string PanelDriftPreview(const string symbol, const AnalysisData &analysis)
                        entry - analysis.reference_price);
   }
 
+// Pending order preview: trigger is the fixed entry_price computed by the
+// backend; SL/TP are derived from that trigger (never from the live quote).
+string PanelPendingLevelsPreview(const string symbol, const AnalysisData &analysis,
+                                 const double stop_distance_points, const string risk_reward_preference)
+  {
+   int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   double tick_size = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tick_size <= 0 || analysis.entry_price <= 0)
+      return "Gatilho: — | SL: — | TP: —";
+   bool buy = (analysis.direction == "BUY");
+   int rr_multiple = (risk_reward_preference == "1:3" ? 3 : 2);
+   double sl = 0.0, tp = 0.0, effective = 0.0;
+   ExecutionLevels(buy, analysis.entry_price, stop_distance_points, tick_size, rr_multiple, sl, tp, effective);
+   if(sl <= 0 || tp <= 0)
+      return "Gatilho inválido para SL/TP";
+   return StringFormat("Gatilho %s | SL %s | TP %s",
+                       DoubleToString(analysis.entry_price, digits),
+                       DoubleToString(sl, digits), DoubleToString(tp, digits));
+  }
+
+string PanelPendingDistancePreview(const string symbol, const AnalysisData &analysis)
+  {
+   MqlTick tick;
+   int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   if(!SymbolInfoTick(symbol, tick) || tick.bid <= 0 || tick.ask < tick.bid || analysis.entry_price <= 0)
+      return "Ordem pendente: executa somente se o preço atingir o gatilho";
+   double live_ref = (analysis.direction == "BUY" ? tick.ask : tick.bid);
+   return StringFormat("Pendente · ref viva %s · dist. ao gatilho %+.2f",
+                       DoubleToString(live_ref, digits), analysis.entry_price - live_ref);
+  }
+
 void PanelUpdate(const string symbol, const string status, const AnalysisData &analysis,
                  const bool automation_enabled, const int interval_seconds, const double volume,
                  const bool position_open, const bool execution_blocked,
@@ -897,7 +984,8 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
                  const bool analysis_in_progress, const bool execution_pending,
                  const bool manual_actions_allowed,
                  const double stop_distance_points, const string risk_reward_preference,
-                 const bool history_confirmed, const bool position_feedback_enabled)
+                 const bool history_confirmed, const bool position_feedback_enabled,
+                 const string active_order_summary)
   {
    string display_status = status;
    PanelSetText("SYMBOL", LogicalSymbolName() + " → " + symbol + " · M5 · janela " +
@@ -926,9 +1014,22 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
         }
       else if(analysis.actionable)
         {
-         decision = "Decisão: " + analysis.direction + " · mercado · RR " + analysis.risk_reward;
-         levels = PanelLevelsPreview(symbol, analysis, stop_distance_points, risk_reward_preference);
-         levels_sub = PanelDriftPreview(symbol, analysis);
+         string type_label = analysis.direction + " · mercado";
+         if(analysis.entry_type == "LIMIT")
+            type_label = (analysis.direction == "BUY" ? "BUY LIMIT" : "SELL LIMIT");
+         else if(analysis.entry_type == "STOP")
+            type_label = (analysis.direction == "BUY" ? "BUY STOP" : "SELL STOP");
+         decision = "Decisão: " + type_label + " · RR " + analysis.risk_reward;
+         if(analysis.entry_type == "MARKET")
+           {
+            levels = PanelLevelsPreview(symbol, analysis, stop_distance_points, risk_reward_preference);
+            levels_sub = PanelDriftPreview(symbol, analysis);
+           }
+         else
+           {
+            levels = PanelPendingLevelsPreview(symbol, analysis, stop_distance_points, risk_reward_preference);
+            levels_sub = PanelPendingDistancePreview(symbol, analysis);
+           }
          scenario = "Cenário: " + analysis.scenario;
          confidence = "Confiança: " + analysis.confidence + " · expira " + TimeToString(analysis.expires_at, TIME_MINUTES | TIME_SECONDS);
          sources_full = "Fontes: " + analysis.sources_summary;
@@ -1000,8 +1101,13 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    PanelSetText("CONFIDENCE", confidence);
    PanelSetText("SOURCES", StringSubstr(sources_full, 0, 74));
    PanelSetText("SOURCES_2", (StringLen(sources_full) > 74 ? StringSubstr(sources_full, 74, 74) : ""));
+   bool has_active_pending = (StringLen(active_order_summary) > 0);
    string poll_state = (automation_enabled ? "Automação ativa · polling a cada " + IntegerToString(interval_seconds) + " s" : "Automação desligada");
-   if(position_open)
+   if(has_active_pending)
+      poll_state = (automation_enabled
+                    ? "Polling pausado · ordem pendente ativa no símbolo"
+                    : "Automação desligada · há ordem pendente no símbolo");
+   else if(position_open)
      {
       if(position_feedback_enabled)
          poll_state = (automation_enabled
@@ -1014,15 +1120,17 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
       poll_state = "Novas entradas bloqueadas · confira o estado e o histórico";
    PanelSetText("POLL", poll_state);
    string position_state = "Sem posição ou ordem ativa no símbolo";
-   if(position_open)
+   if(has_active_pending)
+      position_state = active_order_summary;
+   else if(position_open)
       position_state = (position_feedback_enabled
                         ? "Posição aberta: feedback revisa; nenhuma entrada nova"
                         : "Posição/ordem existente: nenhuma nova entrada será enviada");
-   PanelSetText("POSITION", position_state);
+   PanelSetText("POSITION", StringSubstr(position_state, 0, 74));
    PanelSetText("DAILY_PNL", StringFormat("Resultado diário realizado: %.2f pontos-contrato", daily_realized));
    PanelSetText("DAILY_STATE", StringFormat("Limite diário %.2f · estado: %s",
                                             daily_limit, (daily_blocked ? "BLOQUEADO" : "normal")));
-   string close_state = (daily_blocked ? "Posições e proteções existentes preservadas" : "");
+   string close_state = (daily_blocked ? "Posições/SL-TP preservados · pendentes do EA canceladas" : "");
    PanelSetText("DAILY_CLOSE", close_state);
    PanelSetText("HISTORY_LABEL", (history_confirmed ? "Marco diário/histórico confirmado nesta instância:" :
                                                       "1ª instalação: confira o histórico e confirme:"));
@@ -1043,7 +1151,9 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
                         !execution_pending && !execution_blocked &&
                         ((has_current_actionable && !position_open) || has_current_close);
    string analyze_text = (analysis_in_progress ? "ANÁLISE EM ANDAMENTO" : "ANÁLISE MANUAL");
-   string apply_text = (has_current_actionable && !position_open ? "APLICAR ANÁLISE" : "SEM RECOMENDAÇÃO VÁLIDA");
+   string apply_text = (has_current_actionable && !position_open
+                        ? (analysis.entry_type == "MARKET" ? "APLICAR ANÁLISE" : "COLOCAR ORDEM PENDENTE")
+                        : "SEM RECOMENDAÇÃO VÁLIDA");
    if(position_open && position_feedback_enabled)
      {
       analyze_text = (analysis_in_progress ? "ANÁLISE EM ANDAMENTO" : "REVISAR POSIÇÃO");
@@ -1063,6 +1173,13 @@ void PanelUpdate(const string symbol, const string status, const AnalysisData &a
    else if(daily_blocked) { analyze_text = "LIMITE DIÁRIO ATINGIDO"; apply_text = "LIMITE DIÁRIO ATINGIDO"; }
    else if(execution_blocked) { analyze_text = "EXECUÇÃO BLOQUEADA"; apply_text = "EXECUÇÃO BLOQUEADA"; }
    else if(!manual_actions_allowed) { analyze_text = "ANÁLISE INDISPONÍVEL"; apply_text = "APLICAÇÃO INDISPONÍVEL"; }
+   if(has_active_pending && !position_open)
+     {
+      analyze_enabled = false;
+      apply_enabled = false;
+      analyze_text = "ORDEM PENDENTE ATIVA";
+      apply_text = "ORDEM PENDENTE ATIVA";
+     }
    PanelSetActionAvailability(analyze_enabled, apply_enabled, analyze_text, apply_text);
    PanelSetAutomation(automation_enabled);
    PanelSyncDockButton();

@@ -16,15 +16,17 @@ from backend.openai_api import (
 )
 
 
-def candidate(action="BUY"):
+def candidate(action="BUY", entry_type="MARKET"):
     if action == "NO_SIGNAL":
         return {
             "action": action,
+            "entry_type": entry_type,
             "confidence": "low",
             "scenario": "Evidence is insufficient.",
         }
     return {
         "action": action,
+        "entry_type": entry_type,
         "confidence": "medium",
         "scenario": "Candidate for deterministic validation.",
     }
@@ -116,7 +118,10 @@ class OpenAIApiClientTests(unittest.TestCase):
             self.assertEqual(body["model"], "test/model")
             self.assertEqual(body["provider"], {"require_parameters": True})
             self.assertTrue(body["response_format"]["json_schema"]["strict"])
-            self.assertEqual(body["response_format"]["json_schema"]["schema"], DECISION_SCHEMA)
+            schema = body["response_format"]["json_schema"]["schema"]
+            self.assertEqual(set(schema["properties"]), set(DECISION_SCHEMA["properties"]))
+            self.assertEqual(schema["required"], DECISION_SCHEMA["required"])
+            self.assertEqual(schema["properties"]["entry_type"]["enum"], ["MARKET"])
             header, user_context = split_user_prompt(body["messages"][1]["content"])
             self.assertIn("Dados da execução desta análise:", header)
             self.assertEqual(user_context, {"market": "snapshot"})
@@ -189,12 +194,12 @@ class OpenAIApiClientTests(unittest.TestCase):
         )
         result = self.run_async(client.decide({"market": "snapshot"}))
         self.assertEqual(result["action"], "NO_SIGNAL")
-        self.assertEqual(set(result), {"action", "confidence", "scenario", "model_id"})
+        self.assertEqual(set(result), {"action", "entry_type", "confidence", "scenario", "model_id"})
 
-    def test_decision_schema_requires_only_direction_confidence_and_scenario(self):
+    def test_decision_schema_requires_direction_entry_type_confidence_and_scenario(self):
         from backend.openai_api import DECISION_SCHEMA
-        self.assertEqual(set(DECISION_SCHEMA["properties"]), {"action", "confidence", "scenario"})
-        self.assertEqual(set(DECISION_SCHEMA["required"]), {"action", "confidence", "scenario"})
+        self.assertEqual(set(DECISION_SCHEMA["properties"]), {"action", "entry_type", "confidence", "scenario"})
+        self.assertEqual(set(DECISION_SCHEMA["required"]), {"action", "entry_type", "confidence", "scenario"})
 
     def test_decision_scenario_reports_safe_validation_reason(self):
         for scenario, diagnostic in (
@@ -210,11 +215,16 @@ class OpenAIApiClientTests(unittest.TestCase):
 
     def test_decision_prompt_requires_brief_scenario(self):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v11")
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
         prompt = load_prompt("decision")
         self.assertIn("at most 240 characters", prompt)
         self.assertIn("`entry_strictness`", prompt)
-        self.assertIn("market-decision-v11", prompt)
+        self.assertIn("market-decision-v12", prompt)
+        self.assertIn("`allowed_entry_types`", prompt)
+        self.assertIn("Buy Limit", prompt)
+        self.assertIn("Sell Limit", prompt)
+        self.assertIn("Buy Stop", prompt)
+        self.assertIn("Sell Stop", prompt)
         self.assertIn("Brazilian Portuguese", prompt)
         self.assertIn("do not return NO_SIGNAL merely because", prompt)
         self.assertIn("indicators actually supplied", prompt)
@@ -855,8 +865,8 @@ class UserPromptAssemblyTests(unittest.TestCase):
         from backend.prompts import PROMPT_VERSIONS, load_prompt
 
         decision = load_prompt("decision")
-        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v11")
-        self.assertTrue(decision.startswith("VERSION: market-decision-v11"))
+        self.assertEqual(PROMPT_VERSIONS["decision"], "market-decision-v12")
+        self.assertTrue(decision.startswith("VERSION: market-decision-v12"))
 
 
 if __name__ == "__main__":

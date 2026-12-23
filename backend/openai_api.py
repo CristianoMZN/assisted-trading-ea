@@ -92,10 +92,15 @@ DECISION_SCHEMA = {
     "additionalProperties": False,
     "properties": {
         "action": {"type": "string", "enum": ["BUY", "SELL", "NO_SIGNAL"]},
+        "entry_type": {
+            "type": "string",
+            "enum": ["MARKET", "LIMIT", "STOP"],
+            "description": "Execution tactic chosen from the request allowed_entry_types.",
+        },
         "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
         "scenario": {"type": "string", "maxLength": 240},
     },
-    "required": ["action", "confidence", "scenario"],
+    "required": ["action", "entry_type", "confidence", "scenario"],
 }
 POSITION_FEEDBACK_SCHEMA = {
     "type": "object",
@@ -246,12 +251,38 @@ class OpenAIApiError(RuntimeError):
         self.retryable = retryable
 
 
-def validate_candidate(value: Any) -> dict:
+def resolve_allowed_entry_types(context: dict) -> list[str]:
+    """Resolve the allowed entry types from decision context, defaulting to MARKET."""
+    raw = None
+    if isinstance(context, dict):
+        raw = context.get("allowed_entry_types")
+        snapshot = context.get("snapshot")
+        if raw is None and isinstance(snapshot, dict) and isinstance(snapshot.get("preferences"), dict):
+            raw = snapshot["preferences"].get("allowed_entry_types")
+    if raw is None:
+        return ["MARKET"]
+    if (not isinstance(raw, list) or not raw or len(raw) > 3
+            or any(not isinstance(item, str) or item not in ("MARKET", "LIMIT", "STOP") for item in raw)
+            or len(set(raw)) != len(raw)):
+        raise OpenAIApiError("invalid_model_output", "Decision context allowed_entry_types is invalid.", retryable=False)
+    return list(raw)
+
+
+def validate_candidate(value: Any, allowed_entry_types: list[str] | None = None) -> dict:
     if not isinstance(value, dict) or set(value) != set(DECISION_SCHEMA["properties"]):
-        raise OpenAIApiError("invalid_model_output", "Model output does not match the required decision schema.", retryable=False)
+        raise OpenAIApiError("invalid_model_output", "Model output does not match the required decision schema (action, entry_type, confidence, scenario).", retryable=False)
     action = value.get("action")
     if action not in ("BUY", "SELL", "NO_SIGNAL"):
         raise OpenAIApiError("invalid_model_output", "Model output contains an unsupported action.", retryable=False)
+    entry_type = value.get("entry_type")
+    if entry_type not in ("MARKET", "LIMIT", "STOP"):
+        raise OpenAIApiError("invalid_model_output", "Decision entry_type must be MARKET, LIMIT or STOP.", retryable=False)
+    if allowed_entry_types is not None and entry_type not in allowed_entry_types:
+        raise OpenAIApiError(
+            "invalid_model_output",
+            "Decision entry_type is not in the allowed_entry_types configured for this request.",
+            retryable=False,
+        )
     if value.get("confidence") not in ("low", "medium", "high"):
         raise OpenAIApiError("invalid_model_output", "Model output contains an unsupported confidence value.", retryable=False)
     scenario = value.get("scenario")
@@ -438,7 +469,7 @@ class OpenAIApiClient:
             raise OpenAIApiError("invalid_model_output", "The LLM provider response did not contain structured JSON.", retryable=False) from None
         candidate = _model_json(content)
         if agent == "decision":
-            result = validate_candidate(candidate)
+            result = validate_candidate(candidate, resolve_allowed_entry_types(context))
         elif agent == "position_feedback":
             result = validate_position_feedback_candidate(candidate)
         elif agent == "technical_interpretation":
@@ -584,14 +615,44 @@ class OpenAIApiClient:
             return await complete_with_prompt(corrected_prompt)
 
     async def decide(self, context: dict) -> dict:
-        return await self._complete(
-            context,
-            agent="decision",
-            model=self.model,
-            schema=DECISION_SCHEMA,
-            prompt=load_prompt("decision"),
-            schema_name="trading_decision_candidate",
-        )
+        allowed_types = resolve_allowed_entry_types(context)
+        schema = {
+            **DECISION_SCHEMA,
+            "properties": {
+                **DECISION_SCHEMA["properties"],
+                "entry_type": {
+                    **DECISION_SCHEMA["properties"]["entry_type"],
+                    "enum": list(allowed_types),
+                },
+            },
+        }
+        prompt = load_prompt("decision")
+        try:
+            return await self._complete(
+                context,
+                agent="decision",
+                model=self.model,
+                schema=schema,
+                prompt=prompt,
+                schema_name="trading_decision_candidate",
+            )
+        except OpenAIApiError as exc:
+            if exc.code != "invalid_model_output":
+                raise
+            corrected_prompt = (
+                prompt + "\n\nA resposta anterior foi rejeitada por formato ou tipo não permitido: " + exc.message +
+                " Retorne novamente apenas o JSON exigido com action (BUY, SELL ou NO_SIGNAL), entry_type "
+                f"obrigatoriamente em {json.dumps(allowed_types)}, confidence (low, medium ou high) e scenario "
+                "em português com 1 a 240 caracteres, sem nenhuma chave adicional."
+            )
+            return await self._complete(
+                context,
+                agent="decision",
+                model=self.model,
+                schema=schema,
+                prompt=corrected_prompt,
+                schema_name="trading_decision_candidate",
+            )
 
     async def review_position(self, context: dict) -> dict:
         prompt = load_prompt("position_feedback")

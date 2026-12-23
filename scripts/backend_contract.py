@@ -71,6 +71,14 @@ def _preferences(value: object) -> dict:
         strictness = preferences["entry_strictness"]
         _require(type(strictness) is int and 0 <= strictness <= 100,
                  "preferences.entry_strictness must be an integer from 0 through 100")
+    if "allowed_entry_types" in preferences:
+        allowed = preferences["allowed_entry_types"]
+        _require(isinstance(allowed, list) and 1 <= len(allowed) <= 3,
+                 "preferences.allowed_entry_types must be a non-empty array of MARKET, LIMIT, STOP")
+        _require(all(isinstance(item, str) and item in ("MARKET", "LIMIT", "STOP") for item in allowed),
+                 "preferences.allowed_entry_types items must be MARKET, LIMIT or STOP")
+        _require(len(set(allowed)) == len(allowed),
+                 "preferences.allowed_entry_types must not contain duplicate items")
     return preferences
 
 
@@ -235,6 +243,7 @@ def validate_response(
     expected_instrument: dict,
     tick_size: float,
     expected_position_feedback: dict | None = None,
+    expected_entry_types: list | None = None,
 ) -> None:
     response = _object(payload, "response")
     _required(response, ("schema_version", "message_type", "request_id", "created_at", "expires_at", "instrument", "status", "decision", "reason_code", "reason", "sources"), "response")
@@ -296,9 +305,12 @@ def validate_response(
     _require(response["status"] == "actionable", "status must be actionable or no_signal")
     _require(response["reason_code"] is None and response["reason"] is None, "actionable response must not include a no_signal reason")
     decision = _object(response["decision"], "decision")
-    _required(decision, ("direction", "entry_type", "reference_price", "risk_reward", "scenario", "confidence", "estimated_loss", "net_expected_reward"), "decision")
+    _required(decision, ("direction", "entry_type", "entry_price", "reference_price", "risk_reward", "scenario", "confidence", "estimated_loss", "net_expected_reward"), "decision")
     _require(decision["direction"] in ("BUY", "SELL"), "direction must be BUY or SELL")
-    _require(decision["entry_type"] == "MARKET", "entry_type must be MARKET")
+    _require(decision["entry_type"] in ("MARKET", "LIMIT", "STOP"), "entry_type must be MARKET, LIMIT or STOP")
+    if expected_entry_types is not None:
+        _require(decision["entry_type"] in expected_entry_types,
+                 "decision.entry_type must belong to the request allowed_entry_types")
     _require(decision["risk_reward"] in ("1:2", "1:3"), "risk_reward must be 1:2 or 1:3")
     _require(decision["confidence"] in ("low", "medium", "high"), "confidence is unsupported")
     entry = decision["reference_price"]
@@ -306,6 +318,12 @@ def validate_response(
     _require(isinstance(tick_size, (int, float)) and tick_size > 0, "tick_size must be positive")
     entry_steps = entry / tick_size
     _require(abs(entry_steps - round(entry_steps)) <= 1e-6, "reference_price must respect the tick size")
+    entry_price = decision["entry_price"]
+    _require(isinstance(entry_price, (int, float)) and not isinstance(entry_price, bool)
+             and math.isfinite(entry_price) and entry_price > 0,
+             "decision.entry_price must be a finite positive number")
+    price_steps = entry_price / tick_size
+    _require(abs(price_steps - round(price_steps)) <= 1e-6, "entry_price must respect the tick size")
     scenario = decision["scenario"]
     _require(isinstance(scenario, str) and scenario.strip() and len(scenario) <= 240, "scenario must be non-empty text up to 240 characters")
     for name in ("estimated_loss", "net_expected_reward"):

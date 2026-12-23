@@ -102,19 +102,27 @@ O backend SHALL enviar a cada agente um system prompt definido em arquivo versio
 - **THEN** o arquivo versionado e `PROMPT_VERSIONS` são atualizados juntos e a versão persistida na análise identifica o prompt usado
 
 ### Requirement: Decisão final é validada deterministicamente
-Antes de responder ao EA, o backend SHALL derivar o plano em `preferences.stop_distance_points` e `preferences.risk_reward` na cotação de referência e validar direção, tick, `stops_level_points` (convertido por `symbol_properties.point`), custo e retorno líquido positivo. Um ponto de mercado vale 1,0 unidade de preço; a distância efetiva é arredondada para baixo ao tick (mínimo 1 tick).
+Antes de responder, o backend SHALL calcular `entry_price` (`ask`/`bid` em `MARKET`; gatilho determinístico em `LIMIT`/`STOP`), derivar SL/TP por `stop_distance_points` e `risk_reward` dele e validar direção, `entry_type` em `allowed_entry_types` (default `["MARKET"]`), lado do gatilho, tick, `stops_level_points` (via `point`), custo e retorno líquido > 0. Stop efetivo é arredondado para baixo ao tick (mín. 1 tick; 1 ponto = 1,0 preço). Plano reprovado retorna `no_signal`, nunca outro tipo.
 
 #### Scenario: Sinal passa pelas regras operacionais
-- **WHEN** a direção proposta e a distância de stop configurada respeitam as regras de tick/stops level do instrumento
-- **THEN** o backend retorna uma boleta coerente com a direção, a relação, a perda estimada e o retorno líquido do plano derivado
+- **WHEN** a direção e `entry_type` permitido propostos e a distância de stop configurada respeitam as regras de tick/stops level do instrumento
+- **THEN** o backend retorna uma boleta coerente com `direction`, `entry_type`, `entry_price`, `reference_price`, a relação, a perda estimada e o retorno líquido do plano derivado, sem `stop_loss`/`take_profit`
 
 #### Scenario: Sinal falha em regra operacional
-- **WHEN** qualquer limite ou validação impede a operação
-- **THEN** o backend substitui a recomendação por `no_signal` com código de motivo e explicação curta
+- **WHEN** qualquer limite ou validação impede a operação do tipo escolhido
+- **THEN** o backend substitui a recomendação por `no_signal` com código de motivo e explicação curta e não devolve `MARKET` nem outro tipo alternativo
 
 #### Scenario: Modelo não fornece preços
-- **WHEN** o modelo devolve apenas direção, confiança e cenário
-- **THEN** o backend deriva entrada, stop e alvo do plano configurado sem depender de preços propostos pelo modelo
+- **WHEN** o modelo devolve `action`, `entry_type`, `confidence` e `scenario` (sem preços)
+- **THEN** o backend calcula `entry_price` deterministicamente e valida SL/TP derivados do plano configurado sem depender de preços propostos pelo modelo
+
+#### Scenario: Fórmulas determinísticas do gatilho pendente
+- **WHEN** `risk.py` calcula `entry_price` para `entry_type` `LIMIT` ou `STOP` com `t = tick_size`, `min_dist = stops_level_points * point` e `swing_high`/`swing_low` dos últimos `min(12, len(candles))` candles M5
+- **THEN** Buy Limit usa `floor_tick(min(anchor, ask - min_dist - t))` (`anchor` = `support` positivo `< ask` ou `swing_low`), Sell Limit usa `ceil_tick(max(anchor, bid + min_dist + t))` (`anchor` = `resistance` positivo `> bid` ou `swing_high`), Buy Stop usa `ceil_tick(max(swing_high + t, ask + min_dist + t))` e Sell Stop usa `floor_tick(min(swing_low - t, bid - min_dist - t))` (Buy Limit/Buy Stop medidos de `ask`; Sell Limit/Sell Stop de `bid`)
+
+#### Scenario: Fallback de suporte e resistência na Limit
+- **WHEN** a análise gráfica está desligada, retorna `support`/`resistance` `null` ou retorna níveis do lado errado do mercado (por exemplo suporte `>= ask` para `BUY`)
+- **THEN** `risk.py` ancora Buy Limit em `swing_low` e Sell Limit em `swing_high` dos últimos ≤ 12 candles M5, mantendo o resultado alinhado ao tick e a `stops_level_points`
 
 #### Scenario: Alvo deriva do múltiplo de RR configurado
 - **WHEN** o plano é validado com `risk_reward` `1:2` ou `1:3`
@@ -123,6 +131,25 @@ Antes de responder ao EA, o backend SHALL derivar o plano em `preferences.stop_d
 #### Scenario: Distância de stop em pontos de mercado com ponto MT5 diferente
 - **WHEN** `point=0.001`, `tick_size=0.5` e a distância de stop é 5 pontos de mercado
 - **THEN** uma distância de preço de 5,0 é respeitada, desde que entrada, stop e alvo derivados respeitem o tick e o stops level do broker
+
+### Requirement: DECISION escolhe action e entry_type permitidos com prompt market-decision-v12
+Na entrada normal, o DECISION SHALL usar prompt `market-decision-v12` e schema estrito de `action` (BUY/SELL/NO_SIGNAL), `entry_type` (MARKET/LIMIT/STOP), `confidence` e `scenario` (1–240), sem preços, com `allowed_entry_types` no topo do contexto. `decide` SHALL restringir `entry_type.enum` a `allowed_entry_types` e validar fail-closed com no máximo 1 retry (máx. 2 chamadas LLM; sem retry de formato em erro HTTP). `technical-interpretation-v6` não muda nem escolhe ordem.
+
+#### Scenario: Tipo escolhido dentro da lista permitida é aceito pelo validador do modelo
+- **WHEN** `allowed_entry_types` é `["LIMIT", "STOP"]` e o modelo responde exatamente `action: "BUY"`, `entry_type: "LIMIT"`, `confidence: "medium"`, `scenario` válido em português
+- **THEN** `validate_candidate`/`decide` aceita a saída (registrando `model_id`) e o esquema enviado ao provedor tinha `entry_type.enum` igual a `["LIMIT", "STOP"]`
+
+#### Scenario: entry_type fora dos permitidos dispara retry único e depois falha fechado
+- **WHEN** `allowed_entry_types` é `["LIMIT"]` e o modelo responde `entry_type: "MARKET"` (ou com chave de preço extra, ou sem `entry_type`)
+- **THEN** `decide` rejeita localmente com `invalid_model_output`, faz no máximo 1 retry incluindo o diagnóstico e a lista `["LIMIT"]` no system prompt, aceita se a segunda resposta for válida e permitida, e propaga HTTP 503 `invalid_model_output` se a segunda também for inválida (contabilizando no máximo 2 chamadas HTTP ao provedor). Erros HTTP/transporte do provedor seguem suas próprias regras e não recebem esse retry de formato
+
+#### Scenario: Prompt orienta direção pós-preenchimento e playbook sem forçar tipo proibido
+- **WHEN** `decision_v12.txt` é carregado
+- **THEN** instrui escolher `entry_type` somente em `allowed_entry_types`, explica que `action` é o lado da posição após preencher (Buy Limit abaixo/suporte para subir depois; Sell Limit acima/resistência para cair depois; Buy Stop acima/máxima recente na continuação; Sell Stop abaixo/mínima recente na queda), orienta Market para gatilho fresco, Limit para recuo/rejeição em nível ou `wait_pullback`/`extended` e Stop para `breakout`/`breakdown`, pondera `entry_strictness` e `macro_context` por `age_minutes`/`stale` e manda usar `NO_SIGNAL` (ou setup permitido genuíno) em vez de tipo proibido
+
+#### Scenario: NO_SIGNAL usa schema de quatro chaves sem ordem
+- **WHEN** o DECISION não encontra setup adequado nos `allowed_entry_types` e devolve `action: "NO_SIGNAL"` com `entry_type` permitido, `confidence` e `scenario` válidos
+- **THEN** a rota responde HTTP 200 `no_signal` com `reason_code: "model_no_signal"` e `decision: null`
 
 ### Requirement: Prompts e versões da análise são auditáveis
 Cada análise SHALL identificar as versões dos prompts e configurações de modelo utilizadas e associá-las ao resultado registrado sem armazenar segredo do provedor.

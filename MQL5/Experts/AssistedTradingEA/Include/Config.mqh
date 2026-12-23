@@ -25,6 +25,97 @@ input bool InpFixtureNoSignal = false; // Fixture retorna sem sinal
 input string InpLogFileName = "AssistedTradingEA.jsonl"; // Arquivo de auditoria
 input bool InpDedicatedBoletaWindow = false; // Janela hospedeira exibe só a boleta (oculta candles do host)
 input bool InpPositionFeedbackEnabled = false; // Feedback de posição: revisar posição aberta (ajustável em Configurações)
+input string InpAllowedEntryTypes = "MARKET"; // Tipos permitidos na entrada: MARKET, LIMIT, STOP separados por vírgula (ajustável em Configurações)
+input int InpPendingOrderExpirationMinutes = 15; // Expiração de ordens pendentes no servidor do broker (1 a 240 minutos)
+
+#define ENTRY_TYPE_MASK_MARKET 1
+#define ENTRY_TYPE_MASK_LIMIT  2
+#define ENTRY_TYPE_MASK_STOP   4
+#define ENTRY_TYPE_MASK_ALL    7
+
+bool IsValidEntryTypesMask(const int mask)
+  {
+   return (mask >= 1 && mask <= ENTRY_TYPE_MASK_ALL);
+  }
+
+bool IsEntryTypeAllowedInMask(const int mask, const string entry_type)
+  {
+   if(entry_type == "MARKET")
+      return ((mask & ENTRY_TYPE_MASK_MARKET) == ENTRY_TYPE_MASK_MARKET);
+   if(entry_type == "LIMIT")
+      return ((mask & ENTRY_TYPE_MASK_LIMIT) == ENTRY_TYPE_MASK_LIMIT);
+   if(entry_type == "STOP")
+      return ((mask & ENTRY_TYPE_MASK_STOP) == ENTRY_TYPE_MASK_STOP);
+   return false;
+  }
+
+// Parses comma-separated MARKET, LIMIT, STOP (case-insensitive, spaces allowed).
+// Duplicates and order are idempotent for the bitmask; empty input or unknown
+// tokens return 0 (invalid mask, never a silent fallback to MARKET).
+int ParseAllowedEntryTypesMask(const string text)
+  {
+   string normalized = text;
+   StringToUpper(normalized);
+   string parts[];
+   ushort sep = StringGetCharacter(",", 0);
+   int count = StringSplit(normalized, sep, parts);
+   if(count <= 0)
+      return 0;
+   int mask = 0;
+   for(int i = 0; i < count; i++)
+     {
+      string token = parts[i];
+      StringTrimLeft(token);
+      StringTrimRight(token);
+      if(StringLen(token) == 0)
+         return 0;
+      if(token == "MARKET")
+         mask |= ENTRY_TYPE_MASK_MARKET;
+      else if(token == "LIMIT")
+         mask |= ENTRY_TYPE_MASK_LIMIT;
+      else if(token == "STOP")
+         mask |= ENTRY_TYPE_MASK_STOP;
+      else
+         return 0;
+     }
+   return mask;
+  }
+
+string EntryTypesMaskCsv(const int mask)
+  {
+   string csv = "";
+   if((mask & ENTRY_TYPE_MASK_MARKET) == ENTRY_TYPE_MASK_MARKET)
+      csv += "MARKET";
+   if((mask & ENTRY_TYPE_MASK_LIMIT) == ENTRY_TYPE_MASK_LIMIT)
+      csv += (StringLen(csv) > 0 ? ",LIMIT" : "LIMIT");
+   if((mask & ENTRY_TYPE_MASK_STOP) == ENTRY_TYPE_MASK_STOP)
+      csv += (StringLen(csv) > 0 ? ",STOP" : "STOP");
+   return csv;
+  }
+
+string AllowedEntryTypesJson(const int mask)
+  {
+   string csv = EntryTypesMaskCsv(mask);
+   string parts[];
+   ushort sep = StringGetCharacter(",", 0);
+   int count = (StringLen(csv) > 0 ? StringSplit(csv, sep, parts) : 0);
+   string json = "[";
+   for(int i = 0; i < count; i++)
+     {
+      if(i > 0)
+         json += ",";
+      json += "\"" + parts[i] + "\"";
+     }
+   return json + "]";
+  }
+
+bool ValidatePendingExpirationMinutes(const int minutes, string &error)
+  {
+   if(minutes >= 1 && minutes <= 240)
+      return true;
+   error = "Expiração de ordem pendente (InpPendingOrderExpirationMinutes) deve ser de 1 a 240 minutos";
+   return false;
+  }
 
 bool ValidateSnapshotWindowHours(const int hours, string &error)
   {

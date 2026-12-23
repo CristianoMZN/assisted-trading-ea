@@ -2,27 +2,31 @@
 
 ## Purpose
 
-Permite ao cliente configurar quantidade e risco e, após ativação manual da automação, executar a mercado as decisões válidas do backend, sem confirmação por operação.
+Permite ao cliente configurar quantidade, risco e os tipos de entrada permitidos (à mercado, Limit e/ou Stop) e, com automação ligada ou aplicação manual explícita, enviar as decisões válidas do backend — a mercado ou como ordens pendentes Limit/Stop — sem confirmação por operação quando automática.
 
 ## Requirements
 
 ### Requirement: Boleta apresenta a decisão do backend
-O EA SHALL receber e apresentar ação (compra, venda ou sem sinal) e execução a mercado. O cliente SHALL poder configurar quantidade, relação risco-retorno 1:2 ou 1:3 e a distância do stop loss em pontos de mercado. O backend decide se há operação e a direção; entrada, stop loss e take profit são derivados pelo EA no momento do envio a partir da cotação viva, da distância de stop e do RR configurados.
+O EA SHALL apresentar direção (`BUY`/`SELL`/`NO_SIGNAL`), `entry_type` (`MARKET`/`LIMIT`/`STOP`) e contexto da decisão do backend, e permitir configurar quantidade, RR 1:2/1:3, `stop_distance_points` e `allowed_entry_types`. O backend escolhe direção e `entry_type` dentro dos permitidos. Em `MARKET` o EA deriva entrada/SL/TP da cotação viva no envio; em `LIMIT`/`STOP` o EA usa `decision.entry_price` como gatilho e deriva SL/TP dele pelo stop e RR configurados.
 
-#### Scenario: Backend retorna decisão válida com automação desligada
-- **WHEN** existe uma resposta atual e válida do backend com compra ou venda e a automação está desligada
-- **THEN** o EA exibe símbolo, entrada a mercado, quantidade, stop loss e take profit derivados do stop e do RR configurados, e a relação risco-retorno, sem enviar ordem
+#### Scenario: Backend retorna decisão válida a mercado com automação desligada
+- **WHEN** existe uma resposta atual e válida do backend com compra ou venda `entry_type: "MARKET"` e a automação está desligada
+- **THEN** o EA exibe símbolo, entrada a mercado, quantidade, stop loss e take profit derivados da cotação viva, do stop e do RR configurados, e a relação risco-retorno, com botão `APLICAR ANÁLISE`, sem enviar ordem
+
+#### Scenario: Backend retorna ordem pendente Limit ou Stop com automação desligada
+- **WHEN** existe resposta atual e válida com `entry_type` `LIMIT` ou `STOP` e `entry_price` positivo alinhado a `tick_size`, habilitado na máscara da boleta, com automação desligada
+- **THEN** o painel mostra `BUY LIMIT`/`SELL LIMIT` ou `BUY STOP`/`SELL STOP`, `Gatilho <entry_price> | SL ... | TP ...` derivados do gatilho (não oscilando com a cotação viva), cenário/confiança e botão `COLOCAR ORDEM PENDENTE` enquanto vigente, sem enviar ordem antes do clique
 
 #### Scenario: Sem decisão válida
 - **WHEN** não há resposta válida e atual para o símbolo configurado
 - **THEN** o EA informa sem sinal e não prepara uma ordem acionável
 
-#### Scenario: Backend retorna direção inválida
-- **WHEN** a resposta não corresponde à direção esperada ou seus campos essenciais são inválidos
-- **THEN** o EA rejeita a boleta e bloqueia o envio
+#### Scenario: Backend retorna direção ou tipo inválido ou fora dos permitidos
+- **WHEN** a resposta não corresponde à direção esperada (`BUY`/`SELL`), tem `entry_type` fora de `MARKET`/`LIMIT`/`STOP`, tem `entry_price` não positivo ou fora de `tick_size`, ou tem `entry_type` acionável fora da máscara configurada na boleta
+- **THEN** o EA rejeita a boleta, grava motivo de rejeição quando aplicável e bloqueia o envio (nunca executa como mercado)
 
 ### Requirement: Boleta respeita limites do símbolo e risco configurado
-Antes de qualquer envio automático, o EA SHALL derivar entrada, stop loss e take profit da cotação viva e da distância de stop configurada, e validar quantidade contra volume mínimo, máximo e passo do símbolo, preços contra tick size e stops level, distância de stop em pontos de mercado e retorno líquido após o custo configurado. Um ponto de mercado SHALL equivaler a 1,0 unidade de preço; distâncias configuradas e executadas SHALL respeitar incrementos negociáveis do símbolo. Não SHALL exigir limite financeiro por operação.
+Antes de enviar entrada manual ou automática, o EA SHALL validar volume (mín/máx/passo do símbolo), preços contra tick size e stops level, distância de stop em pontos de mercado (1 ponto = 1,0 unidade de preço, alinhada ao tick negociável) e retorno líquido após o custo configurado, sem exigir limite financeiro por operação. Em `MARKET` deriva SL/TP da cotação viva; em `LIMIT`/`STOP` exige `PendingTriggerIsValid` para o gatilho contra a cotação viva e deriva SL/TP dele via `ExecutionLevels`.
 
 #### Scenario: Quantidade fora dos limites do símbolo
 - **WHEN** a quantidade é inferior, superior ou incompatível com o passo permitido pelo broker
@@ -85,7 +89,7 @@ O EA SHALL iniciar a automação conforme variável configurável no código-fon
 
 #### Scenario: Cliente desliga a automação
 - **WHEN** o cliente desliga a automação pelo painel
-- **THEN** o EA cancela polling futuro e não envia novas ordens automáticas, preservando stops e alvos existentes
+- **THEN** o EA cancela polling futuro e não envia novas ordens automáticas, preservando stops e alvos de posições existentes e mantendo ordens pendentes já colocadas no broker (sem cancelá-las automaticamente)
 
 #### Scenario: Conta do terminal não permite a operação
 - **WHEN** negociação algorítmica ou negociação para o símbolo ou conta está desabilitada
@@ -131,7 +135,7 @@ O EA SHALL apurar localmente o resultado líquido em pontos-contrato de mercado 
 
 #### Scenario: Limite diário atingido
 - **WHEN** o resultado acumulado alcança ou ultrapassa a perda diária em pontos-contrato
-- **THEN** o EA desliga a automação e informa o motivo sem fechar posições existentes
+- **THEN** o EA desliga a automação e informa o motivo sem fechar posições existentes nem remover SL/TP, e cancela por `TRADE_ACTION_REMOVE` somente ordens pendentes com `ORDER_SYMBOL` igual ao símbolo configurado e `ORDER_MAGIC` igual a `InpMagicNumber` dos tipos Buy Limit, Sell Limit, Buy Stop ou Sell Stop (nunca tocando em ordens manuais ou de outro Magic); falha/ambiguidade na remoção seta `g_execution_blocked = true`, mantém a trava diária e orienta cancelamento manual no MT5
 
 #### Scenario: Operações de outros sistemas
 - **WHEN** existem operações que não pertencem a este EA ou símbolo
@@ -150,11 +154,11 @@ O EA SHALL apurar localmente o resultado líquido em pontos-contrato de mercado 
 - **THEN** mantém a automação desligada e informa a indisponibilidade
 
 ### Requirement: Cliente aplica manualmente uma recomendação vigente
-Com a automação desligada, o EA SHALL permitir que o cliente aplique explicitamente uma recomendação acionável, válida e correspondente ao símbolo atual, usando a quantidade e os limites de risco configurados no terminal, por meio do botão **APLICAR ANÁLISE** na aba **Início** da boleta.
+Com a automação desligada, o EA SHALL permitir que o cliente aplique explicitamente uma recomendação acionável, válida, habilitada nos tipos da boleta e correspondente ao símbolo atual, usando a quantidade e os limites de risco configurados no terminal, por meio do botão **APLICAR ANÁLISE** (para `MARKET`) ou **COLOCAR ORDEM PENDENTE** (para `LIMIT`/`STOP`) na aba **Início** da boleta.
 
 #### Scenario: Aplicar recomendação válida
-- **WHEN** o cliente aciona o botão Aplicar análise para uma recomendação ainda vigente e válida, com automação desligada e sem posição ou ordem ativa no símbolo
-- **THEN** o EA executa as validações existentes de volume, risco, preços, permissão de negociação e bloqueios e envia a ordem a mercado somente se todas forem aprovadas
+- **WHEN** o cliente aciona o botão de aplicação vigente (`APLICAR ANÁLISE` ou `COLOCAR ORDEM PENDENTE`) para uma recomendação ainda vigente e válida com `entry_type` habilitado na máscara da boleta, com automação desligada e sem posição ou ordem ativa no símbolo
+- **THEN** o EA executa as validações de volume, risco, preços/gatilho, permissão de negociação e bloqueios e envia a ordem a mercado (`TRADE_ACTION_DEAL` para `MARKET`) ou pendente (`TRADE_ACTION_PENDING` para `LIMIT`/`STOP`) somente se todas forem aprovadas
 
 #### Scenario: Recomendação sem sinal, vencida ou inválida
 - **WHEN** o cliente tenta aplicar uma recomendação que não é acionável, está vencida, foi rejeitada na validação ou não corresponde ao símbolo atual
@@ -210,3 +214,38 @@ O EA SHALL oferecer **Feedback de posição** na aba **Configurações** (botão
 #### Scenario: Alternar botão não tem efeitos colaterais operacionais
 - **WHEN** o operador clica no botão Feedback de posição em Configurações
 - **THEN** apenas a opção em memória muda, a análise atual é invalidada e o estado é registrado em log, sem confirmar histórico, sem alterar a automação e sem consultar backend ou enviar ordem
+
+### Requirement: Boleta executa ordens pendentes Limit e Stop sem conversão nem deslocamento de gatilho
+O EA SHALL enviar `LIMIT`/`STOP` só por `TRADE_ACTION_PENDING` (Buy/Sell Limit ou Buy/Sell Stop, nunca Stop Limit) com `ORDER_FILLING_RETURN`, gatilho `entry_price` revalidado na cotação viva, SL/TP do gatilho anexados e `OrderCheck` antes de `OrderSend`. `type_time` segue `SYMBOL_EXPIRATION_MODE`: `ORDER_TIME_SPECIFIED` -> `ORDER_TIME_DAY` -> `ORDER_TIME_GTC`. O EA SHALL NOT mover o gatilho nem converter pendente inválida em ordem a mercado.
+
+#### Scenario: Pendente válida colocada no broker
+- **WHEN** `ValidateAndSendPendingOrder` passa nas validações locais e `OrderCheck` e `OrderSend` retornam `TRADE_RETCODE_PLACED` com `result.order > 0`, a ordem está ativa no terminal e `result.deal == 0`
+- **THEN** o EA grava `pending_order_placed`/`manual_pending_order_placed` com gatilho, SL/TP e expiração (salvando valores antes de zerar `g_analysis`), libera o lock de execução, mantém `g_execution_pending = false` e `g_manual_execution_pending = false`, consome a recomendação e mostra status de ordem pendente colocada
+
+#### Scenario: Pendente respeita lados de referência e distância mínima
+- **WHEN** `PendingTriggerIsValid` valida o `order_price` contra `bid`/`ask` e `min_distance = stops_level * SYMBOL_POINT`
+- **THEN** exige `> 0` e no tick, com Buy Limit `< ask` (`ask - price >= min_distance`), Sell Limit `> bid` (`price - bid >= min_distance`), Buy Stop `> ask` (`price - ask >= min_distance`) e Sell Stop `< bid` (`bid - price >= min_distance`)
+
+#### Scenario: Preço vivo cruzou gatilho ou entrou em stops level
+- **WHEN** `order_price` de `entry_price` não passa em `PendingTriggerIsValid` frente ao `bid`/`ask` vivo e ao `stops_level` (mercado já ultrapassou o gatilho ou está mais perto que a distância mínima), ou `OrderCheck` rejeita
+- **THEN** o EA não chama `OrderSend` (ou não prossegue após rejeição) e informa no status o motivo pedindo nova análise, sem alterar `entry_price` e sem enviar ordem a mercado
+
+#### Scenario: Validade da ordem na bolsa difere da validade da análise
+- **WHEN** uma ordem pendente é colocada com sucesso antes de `analysis.expires_at`
+- **THEN** `analysis.expires_at` apenas limitava o envio; a ordem permanece ativa no servidor do broker até `ORDER_TIME_EXPIRATION` (padrão 15 min via `InpPendingOrderExpirationMinutes` quando `SYMBOL_EXPIRATION_SPECIFIED` existe) ou validade de dia/GTC do fallback, disparo ou cancelamento
+
+#### Scenario: Pendente ativa pausa polling e botões e expiração retoma
+- **WHEN** há ordem pendente ativa no símbolo sem posição aberta
+- **THEN** polling de entrada, análise manual de entrada e feedback ficam pausados, os botões manuais ficam desabilitados com rótulo `ORDEM PENDENTE ATIVA`, `POLL` e `POSITION` exibem o resumo da pendente lido do terminal; quando a ordem expira ou é cancelada sem abrir posição, o polling automático pode retomar no próximo timer conforme as demais travas
+
+#### Scenario: Envio de pendente com resultado ambíguo
+- **WHEN** `OrderSend` de uma pendente retorna falso, `TIMEOUT`, `CONNECTION` ou `PLACED` sem confirmação de ticket ativo
+- **THEN** o EA seta `g_execution_blocked = true`, desliga `g_automation_enabled` (`PanelSetAutomation(false)`), registra `manual_order_ambiguous`/`order_result_ambiguous`, retém estado de lock para conferência e não repete a ordem automaticamente
+
+#### Scenario: Pendente dispara depois de a recomendação ter expirado
+- **WHEN** uma pendente colocada pelo EA dispara minutos depois (já sem `g_analysis` válida) e chega transação com `DEAL_ENTRY_IN` do `InpMagicNumber` no símbolo
+- **THEN** `OnTradeTransaction` localiza a posição por `DEAL_POSITION_ID`, exige `POSITION_SL`/`POSITION_TP` positivos e (com `HistoryOrderSelect` + `HistoryOrderGetDouble` disponível) iguais a `ORDER_SL`/`ORDER_TP` da ordem dentro de 1 tick: em sucesso grava `pending_order_filled`; em falta/divergência grava `protection_missing`, seta `g_execution_blocked = true` e desliga a automação sem fechar a posição. A varredura `ManagedPositionProtectionMissing` mantém essa proteção independente de `g_analysis`
+
+#### Scenario: Mudança de tipos ou remoção do EA não cancela pendentes
+- **WHEN** o operador desliga a automação, altera os botões de tipos permitidos ou remove/recompila o EA com pendentes já colocadas no broker
+- **THEN** nenhuma chamada `TRADE_ACTION_REMOVE` é feita por essas ações; as pendentes permanecem no servidor com SL/TP e validade até disparar, expirar ou ser canceladas manualmente. Ao iniciar o EA com ordem ativa/pendente pré-existente no símbolo, `OnInit` seta `g_execution_blocked = true` para conferência (sem impedir `UpdateDailyRisk` de cancelar pendentes do EA se o limite diário já estiver ativo)

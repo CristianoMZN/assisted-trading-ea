@@ -9,14 +9,17 @@ struct AnalysisData
    string request_id;
    string symbol;
    string direction;
+   string entry_type;
+   double entry_price;
    string risk_reward;
    string reason_code;
    string reason;
    string scenario;
    string confidence;
    double reference_price;
-   // Effective levels derived from the live quote at execution time; the
-   // backend no longer sends stop_loss/take_profit (contract 1.5).
+   // MARKET: derived from the live quote at send time. LIMIT/STOP: order_price
+   // (trigger) and SL/TP derived from it and submitted on the pending order.
+   // The backend never sends stop_loss/take_profit (contract 1.5).
    double execution_entry;
    double execution_sl;
    double execution_tp;

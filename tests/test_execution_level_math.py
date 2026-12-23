@@ -19,6 +19,8 @@ class ExecutionLevelMathTests(unittest.TestCase):
 // Shims for the MQL5 built-ins used by the header under test.
 static bool MathIsValidNumber(double value) { return std::isfinite(value); }
 static double MathFloor(double value) { return std::floor(value); }
+static double MathAbs(double value) { return std::fabs(value); }
+static double MathRound(double value) { return std::floor(value + 0.5); }
 #include "ExecutionLevelMath.mqh"
 int main() {
 """ + body + """
@@ -79,6 +81,41 @@ int main() {
   ExecutionLevels(false, 5422.0, 7.5, 0.5, 3, sl, tp, effective);
   if (std::abs((sl - 5422.0) - effective) > 1e-9) return 5;
   if (std::abs((5422.0 - tp) - effective * 3) > 1e-9) return 6;
+""")
+
+    def test_pending_trigger_is_valid_enforces_side_tick_and_min_distance(self):
+        self.run_source("""
+  // bid 5422.0, ask 5422.5, min_distance 1.0, tick 0.5
+  // Buy Limit: below ask by >= 1.0 -> 5421.5 valid (0.5 away fails), 5422.0 fails side
+  if (!PendingTriggerIsValid(true, true, 5421.5, 5422.0, 5422.5, 1.0, 0.5)) return 1;
+  if (PendingTriggerIsValid(true, true, 5422.0, 5422.0, 5422.5, 1.0, 0.5)) return 2;
+  if (PendingTriggerIsValid(true, true, 5423.0, 5422.0, 5422.5, 1.0, 0.5)) return 3;
+  if (PendingTriggerIsValid(true, true, 5421.3, 5422.0, 5422.5, 1.0, 0.5)) return 4; // off tick
+  // Sell Limit: above bid by >= 1.0
+  if (!PendingTriggerIsValid(false, true, 5423.0, 5422.0, 5422.5, 1.0, 0.5)) return 5;
+  if (PendingTriggerIsValid(false, true, 5422.5, 5422.0, 5422.5, 1.0, 0.5)) return 6;
+  if (PendingTriggerIsValid(false, true, 5421.0, 5422.0, 5422.5, 1.0, 0.5)) return 7;
+  // Buy Stop: above ask by >= 1.0 -> >= 5423.5
+  if (!PendingTriggerIsValid(true, false, 5423.5, 5422.0, 5422.5, 1.0, 0.5)) return 8;
+  if (PendingTriggerIsValid(true, false, 5423.0, 5422.0, 5422.5, 1.0, 0.5)) return 9;
+  if (PendingTriggerIsValid(true, false, 5421.0, 5422.0, 5422.5, 1.0, 0.5)) return 10;
+  // Sell Stop: below bid by >= 1.0 -> <= 5421.0
+  if (!PendingTriggerIsValid(false, false, 5421.0, 5422.0, 5422.5, 1.0, 0.5)) return 11;
+  if (PendingTriggerIsValid(false, false, 5421.5, 5422.0, 5422.5, 1.0, 0.5)) return 12;
+  if (PendingTriggerIsValid(false, false, 5423.0, 5422.0, 5422.5, 1.0, 0.5)) return 13;
+  // Invalid inputs fail closed
+  if (PendingTriggerIsValid(true, true, 0.0, 5422.0, 5422.5, 1.0, 0.5)) return 14;
+  if (PendingTriggerIsValid(true, true, 5420.0, 0.0, 5422.5, 1.0, 0.5)) return 15;
+  if (PendingTriggerIsValid(true, true, 5420.0, 5422.0, 5422.5, 1.0, 0.0)) return 16;
+""")
+
+    def test_sl_tp_derived_from_pending_trigger_match_execution_levels(self):
+        self.run_source("""
+  double sl = 0, tp = 0, effective = 0;
+  ExecutionLevels(true, 5420.0, 10.0, 0.5, 2, sl, tp, effective);
+  if (std::abs(sl - 5410.0) > 1e-9 || std::abs(tp - 5440.0) > 1e-9) return 1;
+  ExecutionLevels(false, 5426.5, 10.0, 0.5, 3, sl, tp, effective);
+  if (std::abs(sl - 5436.5) > 1e-9 || std::abs(tp - 5396.5) > 1e-9) return 2;
 """)
 
 
